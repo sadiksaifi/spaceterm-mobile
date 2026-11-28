@@ -12,9 +12,8 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import kotlin.coroutines.resume
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.android.awaitFrame
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -76,9 +75,18 @@ internal class PageCover private constructor(
   suspend fun awaitShown(timeoutMs: Long) {
     withTimeoutOrNull(timeoutMs) {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        suspendCancellableCoroutine { continuation ->
-          page.viewTreeObserver.registerFrameCommitCallback { continuation.resume(Unit) }
+        val observer = page.viewTreeObserver
+        val committed = CompletableDeferred<Unit>()
+        val onCommit = Runnable { committed.complete(Unit) }
+        observer.registerFrameCommitCallback(onCommit)
+        try {
           page.invalidate()
+          committed.await()
+        } finally {
+          // A wait cut short leaves the callback with the window, and this cover with it, until the
+          // next frame. The observer belongs to the main thread, where this coroutine resumes; a
+          // cancellation handler can run on the timeout's thread.
+          if (observer.isAlive) observer.unregisterFrameCommitCallback(onCommit)
         }
       } else {
         // Two frames: one draws the picture, and the next shows it.

@@ -1,4 +1,3 @@
-import addIcon from "@expo/material-symbols/add.xml";
 import closeIcon from "@expo/material-symbols/close.xml";
 import {
   Box,
@@ -8,7 +7,6 @@ import {
   Icon,
   IconButton,
   Row,
-  Shape,
   Surface,
   Text,
   useMaterialColors,
@@ -23,7 +21,6 @@ import {
   fillMaxWidth,
   height as fixedHeight,
   padding,
-  semantics,
   Shapes,
   size,
   weight,
@@ -76,24 +73,19 @@ export type Card = {
 };
 
 /**
- * Cards two to a row, each a title row over its snapshot, then the outlined tile that adds one
- * more. The grid of Tabs and the Panes sheet share it, and the cards take their size from the
- * width it is given. A card swipes to the left to close, the same as its close button, and stays
+ * Cards two to a row, each a title row over its snapshot. The grid of Tabs and the Panes sheet
+ * share it, and the cards take their size from the width it is given. A card swipes to the left to close, the same as its close button, and stays
  * aside while its close is `closing`.
  */
 export function CardGrid({
   cards,
   screens,
-  addLabel,
-  onAdd,
   closing,
   onSwiped,
 }: {
   cards: readonly Card[];
   /** The Panes' last screens, by Pane. */
   screens: Screens;
-  addLabel: string;
-  onAdd: (() => void) | undefined;
   /** Whether the close of the card `key` waits on the person or the Machine. */
   closing: (key: string) => boolean;
   /** After a swipe, once the card's slide off has settled and its close went out. */
@@ -124,7 +116,6 @@ export function CardGrid({
           <CardView card={card} screens={screens} />
         </SwipeToClose>
       ))}
-      <AddTile key="add" label={addLabel} onAdd={onAdd} />
     </SwipeGrid>
   );
 }
@@ -156,18 +147,11 @@ function CardView({ card, screens }: { card: Card; screens: Screens }) {
           ]}
         >
           <Column modifiers={[fillMaxSize()]}>
+            {/* Close at the top start, away from the name, which sits at the top end. */}
             <Row
               verticalAlignment="center"
-              modifiers={[fillMaxWidth(), fixedHeight(TITLE_HEIGHT), padding(16, 0, 0, 0)]}
+              modifiers={[fillMaxWidth(), fixedHeight(TITLE_HEIGHT), padding(0, 0, 16, 0)]}
             >
-              <Text
-                maxLines={1}
-                overflow="ellipsis"
-                style={{ typography: "titleSmall" }}
-                modifiers={[weight(1)]}
-              >
-                {card.name}
-              </Text>
               <IconButton onClick={card.onClose}>
                 <Icon
                   source={closeIcon}
@@ -175,6 +159,14 @@ function CardView({ card, screens }: { card: Card; screens: Screens }) {
                   modifiers={[size(CLOSE_SIZE, CLOSE_SIZE)]}
                 />
               </IconButton>
+              <Text
+                maxLines={1}
+                overflow="ellipsis"
+                style={{ typography: "titleSmall", textAlign: "end" }}
+                modifiers={[weight(1)]}
+              >
+                {card.name}
+              </Text>
             </Row>
             <Box
               modifiers={[
@@ -215,32 +207,6 @@ function CardView({ card, screens }: { card: Card; screens: Screens }) {
         ))}
       </DropdownMenu.Items>
     </DropdownMenu>
-  );
-}
-
-/** The last tile: an outline with a plus over its label, in the primary color. */
-function AddTile({ label, onAdd }: { label: string; onAdd: (() => void) | undefined }) {
-  const material = useMaterialColors();
-  return (
-    <Surface
-      color="#00000000"
-      contentColor={material.primary}
-      enabled={!!onAdd}
-      onClick={onAdd}
-      // The Surface's own shape and border, so the outline follows the rounded corners.
-      shape={Shape.RoundedCorner({
-        cornerRadii: { topStart: CORNER, topEnd: CORNER, bottomStart: CORNER, bottomEnd: CORNER },
-      })}
-      border={{ width: 1, color: material.outlineVariant }}
-      modifiers={[fillMaxSize(), semantics({ contentDescription: label })]}
-    >
-      <Column horizontalAlignment="center" verticalArrangement="center" modifiers={[fillMaxSize()]}>
-        <Icon source={addIcon} tint={material.primary} size={24} />
-        <Text style={{ typography: "titleSmall" }} color={material.primary}>
-          {label}
-        </Text>
-      </Column>
-    </Surface>
   );
 }
 

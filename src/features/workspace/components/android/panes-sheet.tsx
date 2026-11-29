@@ -1,12 +1,16 @@
+import addIcon from "@expo/material-symbols/add.xml";
 import {
   Box,
   Column,
+  FilledIconButton,
+  Icon,
   ModalBottomSheet,
+  Row,
   Text,
   useMaterialColors,
   type ModalBottomSheetRef,
 } from "@expo/ui/jetpack-compose";
-import { fillMaxWidth, padding, verticalScroll } from "@expo/ui/jetpack-compose/modifiers";
+import { fillMaxWidth, padding, verticalScroll, weight } from "@expo/ui/jetpack-compose/modifiers";
 import { useRef, useState, type ReactNode } from "react";
 
 import { heading } from "@/modules/compose-modifiers";
@@ -22,7 +26,8 @@ import { CardGrid } from "./card-grid";
 const SHEET_BOTTOM = 16;
 
 /**
- * The Panes of one Tab, in the grid the Tabs use, with New Pane last. It stays open as Panes
+ * The Panes of one Tab, in the grid the Tabs use, under a header with New Pane at its end, level
+ * with the sheet's title. It stays open as Panes
  * come and go, and closes when its Tab does, or as the swiped card of its last Pane leaves.
  */
 export function PanesSheet({
@@ -55,9 +60,22 @@ export function PanesSheet({
           verticalArrangement={{ spacedBy: 16 }}
           modifiers={[fillMaxWidth(), verticalScroll(), padding(0, 0, 0, SHEET_BOTTOM)]}
         >
-          <Text style={{ typography: "titleLarge" }} modifiers={[padding(24, 0, 24, 0), heading()]}>
-            {text.panes}
-          </Text>
+          <Row verticalAlignment="center" modifiers={[fillMaxWidth(), padding(24, 0, 16, 0)]}>
+            <Text style={{ typography: "titleLarge" }} modifiers={[weight(1), heading()]}>
+              {text.panes}
+            </Text>
+            {/* As the bar's New Tab, so the two plus buttons look alike. */}
+            <FilledIconButton
+              enabled={!ending}
+              onClick={() => commands.newPane(tab)}
+              colors={{
+                containerColor: material.surfaceContainerHigh,
+                contentColor: material.onSurface,
+              }}
+            >
+              <Icon source={addIcon} contentDescription={text.newPane} />
+            </FilledIconButton>
+          </Row>
           <CardGrid
             screens={screens}
             cards={tab.panes.map((pane) => {
@@ -74,8 +92,6 @@ export function PanesSheet({
                 menu: [{ label: text.closePane, control: { onPress: close } }],
               };
             })}
-            addLabel={text.newPane}
-            onAdd={ending ? undefined : () => commands.newPane(tab)}
             // Closing the last Pane closes its Tab, which may ask first.
             closing={(key) => commands.closing(key) || commands.closing(tab.id)}
             onSwiped={(card) => {

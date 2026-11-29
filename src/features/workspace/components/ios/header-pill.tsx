@@ -34,7 +34,7 @@ const MIN_WIDTH = 160;
  * The Workspace's name is left out and VoiceOver says it. The capsule fits its line, no narrower
  * than `MIN_WIDTH` and no wider than the room the bar's buttons leave with `CLEARANCE` on either
  * side, where a long name truncates. A tap opens the Worktree menu. While the Machine is not
- * connected, the pill is disabled, as Android's Worktree button is.
+ * connected, the pill is disabled, as Android's title button is.
  */
 export function HeaderPill({ name, menu }: { name: string; menu: WorktreeMenu }) {
   const maxWidth = useWindowDimensions().width - 2 * (BAR_BUTTON_EDGE + CLEARANCE);
@@ -49,7 +49,7 @@ export function HeaderPill({ name, menu }: { name: string; menu: WorktreeMenu })
         glassEffect({ glass: { variant: "regular", interactive: true }, shape: "capsule" }),
       ]}
     >
-      {/* The symbol of Android's Worktree button, as small as the chevron so the name leads. */}
+      {/* The symbol Android's title shows, as small as the chevron so the name leads. */}
       <Image
         systemName="arrow.triangle.branch"
         modifiers={[

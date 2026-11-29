@@ -1,3 +1,4 @@
+import addIcon from "@expo/material-symbols/add.xml";
 import stacksIcon from "@expo/material-symbols/stacks.xml";
 import { FilledIconButton, Icon, useMaterialColors } from "@expo/ui/jetpack-compose";
 import { size, type ModifierConfig } from "@expo/ui/jetpack-compose/modifiers";
@@ -9,16 +10,14 @@ import type { RowAlerts } from "@/features/home/row-alerts";
 import { PillBar, type PillAction } from "@/modules/pill-bar/jetpack-compose";
 
 import { text } from "../../text";
-import type { WorktreeMenu } from "../../worktree-menu";
-import { WorktreeButton } from "./worktree-button";
 
 /** The bar's metrics from the mockups. */
 export const BAR_HEIGHT = 56;
 const SIDE = 16;
 
 /**
- * The Worktree menu at the left in a repository, the Workspaces Home lists as pills in the middle
- * with the one on screen on the indicator, and Workspaces at the right. A tap or a sideways drag of
+ * Workspaces at the left, the Workspaces Home lists as pills in the middle with the one on screen
+ * on the indicator, and New Tab at the right, under the thumb. A tap or a sideways drag of
  * the indicator changes Workspace; the pills scroll by themselves when they do not fit. Touch and
  * hold a pill for the menu of its Workspace row. The Workspace's content fills the view under the
  * bar and comes in from the side of the pill it changed to.
@@ -29,10 +28,10 @@ export function WorkspaceBar({
   alerts,
   bottom,
   modifiers,
-  worktree,
   children,
   onSwitch,
   onWorkspaces,
+  onNewTab,
 }: {
   rows: readonly WorkspaceRow[];
   selected: string;
@@ -40,14 +39,24 @@ export function WorkspaceBar({
   /** The bar's distance from the bottom edge. */
   bottom: number;
   modifiers?: ModifierConfig[];
-  /** Null outside a repository, where the pills take its room. */
-  worktree: WorktreeMenu | null;
   /** The selected Workspace's content. */
   children: ReactNode;
   onSwitch: (row: WorkspaceRow) => void;
   onWorkspaces: () => void;
+  /** Absent while the Machine is not connected. */
+  onNewTab: (() => void) | undefined;
 }) {
   const material = useMaterialColors();
+  const button = (icon: number, label: string, onClick: (() => void) | undefined) => (
+    <FilledIconButton
+      enabled={!!onClick}
+      onClick={onClick}
+      colors={{ containerColor: material.surfaceContainerHigh, contentColor: material.onSurface }}
+      modifiers={[size(BAR_HEIGHT, BAR_HEIGHT)]}
+    >
+      <Icon source={icon} contentDescription={label} />
+    </FilledIconButton>
+  );
   const commands = new Map(
     rows.map((row) => [
       row.key,
@@ -81,23 +90,8 @@ export function WorkspaceBar({
       }}
     >
       <PillBar.Content>{children}</PillBar.Content>
-      {worktree !== null && (
-        <PillBar.Leading>
-          <WorktreeButton menu={worktree} diameter={BAR_HEIGHT} />
-        </PillBar.Leading>
-      )}
-      <PillBar.Trailing>
-        <FilledIconButton
-          onClick={onWorkspaces}
-          colors={{
-            containerColor: material.surfaceContainerHigh,
-            contentColor: material.onSurface,
-          }}
-          modifiers={[size(BAR_HEIGHT, BAR_HEIGHT)]}
-        >
-          <Icon source={stacksIcon} contentDescription={text.workspaces} />
-        </FilledIconButton>
-      </PillBar.Trailing>
+      <PillBar.Leading>{button(stacksIcon, text.workspaces, onWorkspaces)}</PillBar.Leading>
+      <PillBar.Trailing>{button(addIcon, text.newTab, onNewTab)}</PillBar.Trailing>
     </PillBar>
   );
 }

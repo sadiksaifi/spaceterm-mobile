@@ -51,8 +51,8 @@ function titleOf(screen: WorkspaceScreenProps) {
   return headerTitle(screen.view, worktreeMenu(screen));
 }
 
-describe("the iOS header title", () => {
-  it("is a pill that opens the Worktree menu in a repository", () => {
+describe("the header title", () => {
+  it("is the control that opens the Worktree menu in a repository", () => {
     const title = titleOf(
       props(workspace({ repository }), { worktrees: [main, fix], active: fix }),
     );
@@ -63,7 +63,7 @@ describe("the iOS header title", () => {
     expect(title.menu.choices.map((choice) => choice.worktree.name)).toEqual(["main", "fix/login"]);
   });
 
-  it("stays a pill, its menu disabled, while the Machine is not connected", () => {
+  it("stays that control, its menu disabled, while the Machine is not connected", () => {
     const title = titleOf(
       props(workspace({ repository }), { connected: false, worktrees: [main, fix] }),
     );

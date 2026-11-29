@@ -1,26 +1,28 @@
 import addIcon from "@expo/material-symbols/add.xml";
+import dropDownIcon from "@expo/material-symbols/arrow_drop_down.xml";
 import checkIcon from "@expo/material-symbols/check.xml";
 import deleteIcon from "@expo/material-symbols/delete.xml";
 import branchIcon from "@expo/material-symbols/graph_1.xml";
 import {
   DropdownMenu,
   DropdownMenuItem,
-  FilledIconButton,
+  FilledTonalButton,
   HorizontalDivider,
   Icon,
   Text,
   useMaterialColors,
 } from "@expo/ui/jetpack-compose";
 import {
-  alpha,
   background,
   clip,
   defaultMinSize,
   padding,
+  semantics,
   Shapes,
-  size,
 } from "@expo/ui/jetpack-compose/modifiers";
 import { useState } from "react";
+
+import { hiddenFromAccessibility, shrinkToFit } from "@/modules/compose-modifiers";
 
 import { text } from "../../text";
 import type { WorktreeMenu } from "../../worktree-menu";
@@ -30,14 +32,20 @@ const MENU_ELEVATION = 3;
 const MENU_WIDTH = 220;
 /** The active Worktree's band, inset 4 dp in the menu. */
 const BAND_CORNER = 12;
-/** An unavailable button takes Material's disabled opacity. */
-const UNAVAILABLE = 0.38;
+/** Material's small icon in a button, which keeps the name leading. */
+const SYMBOL = 18;
+/** The arrow's glyph draws inside its box, so the box sits close to the button's end. */
+const PADDING = { start: 16, top: 0, end: 8, bottom: 0 };
 
 /**
- * The bar's Worktree button, a circle as wide as the bar is tall, which opens the Worktree menu:
+ * The top app bar's title in a Workspace with Worktrees: a tonal button with the Worktree symbol,
+ * the active Worktree's name in the title's type, and a dropdown arrow. It sits where Material puts
+ * a title, at the start, and fits its name up to the room the bar leaves, where a long name
+ * truncates. The Workspace's name is left out, and TalkBack says it. A tap opens the Worktree menu:
  * New Worktree and Remove Worktree, then the Worktrees with the active one filled. No item is red.
+ * While the Machine is not connected, the button is disabled.
  */
-export function WorktreeButton({ menu, diameter }: { menu: WorktreeMenu; diameter: number }) {
+export function HeaderTitle({ name, menu }: { name: string; menu: WorktreeMenu }) {
   const [expanded, setExpanded] = useState(false);
   const material = useMaterialColors();
   const { connected, choices, onPick, onNewWorktree, onRemoveWorktree } = menu;
@@ -58,19 +66,33 @@ export function WorktreeButton({ menu, diameter }: { menu: WorktreeMenu; diamete
       shadowElevation={MENU_ELEVATION}
     >
       <DropdownMenu.Trigger>
-        <FilledIconButton
+        <FilledTonalButton
           enabled={connected}
           onClick={() => setExpanded(true)}
+          // The bar's buttons take this fill, so the title reads as one of its controls.
           colors={{
             containerColor: material.surfaceContainerHigh,
             contentColor: material.onSurface,
-            disabledContainerColor: material.surfaceContainerHigh,
-            disabledContentColor: material.onSurface,
           }}
-          modifiers={[size(diameter, diameter), ...(connected ? [] : [alpha(UNAVAILABLE)])]}
+          contentPadding={PADDING}
+          modifiers={[
+            semantics({
+              contentDescription: `${name}, ${text.worktree} ${menu.active.name}. ${text.pickWorktreeHint}`,
+            }),
+          ]}
         >
-          <Icon source={branchIcon} contentDescription={`${text.worktree}, ${menu.active.name}`} />
-        </FilledIconButton>
+          <Icon source={branchIcon} size={SYMBOL} contentDescription={undefined} />
+          <Text
+            maxLines={1}
+            overflow="ellipsis"
+            style={{ typography: "titleLarge" }}
+            // The button's description says the name with the Workspace's.
+            modifiers={[padding(8, 0, 0, 0), shrinkToFit(), hiddenFromAccessibility()]}
+          >
+            {menu.active.name}
+          </Text>
+          <Icon source={dropDownIcon} contentDescription={undefined} />
+        </FilledTonalButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Items>
         <DropdownMenuItem

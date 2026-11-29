@@ -56,12 +56,15 @@ export function PanesSheet({
                 // A Pane fills the screen when picked; that screen is not built yet.
                 onPress: () => {},
                 closeLabel: text.closePane,
+                asks: commands.asks(tab, pane),
                 onClose: close,
                 menu: [{ label: text.closePane, control: { onPress: close } }],
               };
             })}
             addLabel={text.newPane}
             onAdd={() => commands.newPane(tab)}
+            // Closing the last Pane closes its Tab, which may ask first.
+            closing={(key) => commands.closing(key) || commands.closing(tab.id)}
           />
         </Column>
         {snackbar}

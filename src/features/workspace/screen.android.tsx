@@ -114,6 +114,7 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
                         split: splitOf(tab.panes),
                         onPress: () => commands.openTab(tab),
                         closeLabel: text.closeTab,
+                        asks: commands.asks(tab),
                         onClose: () => commands.closeTab(tab),
                         menu: [
                           { label: text.newTab, control: { onPress: commands.newTab } },
@@ -138,6 +139,7 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
                     })}
                     addLabel={text.newTab}
                     onAdd={commands.newTab}
+                    closing={commands.closing}
                   />
                 </Column>
               ) : (

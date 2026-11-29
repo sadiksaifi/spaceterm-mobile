@@ -11,6 +11,8 @@ export function TabDialogs({ commands }: { commands: TabCommands }) {
   return (
     <ConfirmDialog
       title={title}
+      // The title carries the Tab's or Pane's name, which can be any length.
+      titleLines={2}
       body={body}
       cancel={text.cancel}
       action={action}

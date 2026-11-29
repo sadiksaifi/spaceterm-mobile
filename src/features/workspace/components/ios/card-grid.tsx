@@ -5,14 +5,11 @@ import {
   Image,
   Overlay,
   Rectangle,
-  Spacer,
   Text,
   VStack,
   ZStack,
 } from "@expo/ui/swift-ui";
 import {
-  accessibilityAddTraits,
-  accessibilityElement,
   accessibilityHidden,
   accessibilityLabel,
   background,
@@ -39,6 +36,7 @@ import { Color } from "expo-router";
 import type { ReactNode } from "react";
 import { useWindowDimensions, type ColorValue } from "react-native";
 
+import { cardAccessibility, SwipeGrid, SwipeToClose } from "@/modules/swipe-grid/swift-ui";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
@@ -46,6 +44,7 @@ import { secondary } from "@/shared/ui/ios/modifiers";
 
 import type { Split } from "../../layout";
 import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
+import type { CardSwipes } from "../../swipe-close";
 import { useTerminalColors } from "../../terminal";
 import type { Screens } from "../../use-pane-previews";
 
@@ -70,6 +69,8 @@ export type Card = {
   onPress: () => void;
   closeLabel: string;
   onClose: () => void;
+  /** Its close asks first, so a swiped card keeps its place until it comes back or leaves. */
+  asks: boolean;
   /** The touch and hold menu's items. */
   menu: ReactNode;
 };
@@ -87,16 +88,18 @@ function cardWidthIn(width: number): number {
 
 /**
  * Cards two to a row, each a snapshot over its name, then the tile that adds one more. The grid
- * of Tabs and the Panes sheet share it.
+ * of Tabs and the Panes sheet share it. A card swipes to the left to close, the same as its close
+ * button, and stays aside as `swipes` says.
  */
 export function CardGrid({
-  cards,
+  swipes,
   screens,
   addLabel,
   onAdd,
   width,
 }: {
-  cards: readonly Card[];
+  /** The cards, from `useSwipeToClose`, so the caller can size around the cards it draws. */
+  swipes: CardSwipes<Card>;
   /** The Panes' last screens, by Pane. */
   screens: Screens;
   addLabel: string;
@@ -107,30 +110,23 @@ export function CardGrid({
   const window = useWindowDimensions();
   const cardWidth = cardWidthIn(width ?? window.width);
   const cardHeight = cardWidth * ASPECT;
-  const tiles: ReactNode[] = [
-    ...cards.map((card) => (
-      <CardView
-        key={card.key}
-        card={card}
-        screens={screens}
-        width={cardWidth}
-        height={cardHeight}
-      />
-    )),
-    <AddTile key="add" label={addLabel} onAdd={onAdd} width={cardWidth} height={cardHeight} />,
-  ];
-  const rows: ReactNode[][] = [];
-  for (let at = 0; at < tiles.length; at += 2) rows.push(tiles.slice(at, at + 2));
 
   return (
-    <VStack alignment="leading" spacing={ROW_GAP} modifiers={[padding({ horizontal: SIDE })]}>
-      {rows.map((pair, index) => (
-        <HStack key={index} alignment="top" spacing={GAP}>
-          {pair}
-          {pair.length === 1 && <Spacer />}
-        </HStack>
+    <SwipeGrid spacing={GAP} rowSpacing={ROW_GAP} modifiers={[padding({ horizontal: SIDE })]}>
+      {swipes.shown.map((card, index) => (
+        <SwipeToClose
+          key={card.key}
+          cardKey={card.key}
+          keepsPlace={swipes.keepsPlace(card.key, card.asks)}
+          resetToken={swipes.resetToken(card.key)}
+          onSwipe={() => swipes.onSwipe(card, index)}
+          onOff={() => swipes.onOff(card.key)}
+        >
+          <CardView card={card} screens={screens} width={cardWidth} height={cardHeight} />
+        </SwipeToClose>
       ))}
-    </VStack>
+      <AddTile key="add" label={addLabel} onAdd={onAdd} width={cardWidth} height={cardHeight} />
+    </SwipeGrid>
   );
 }
 
@@ -161,10 +157,6 @@ function CardView({
         }),
         contentShape(shapes.roundedRectangle({ cornerRadius: CORNER })),
         onTapGesture(card.onPress),
-        // One element for the card, not one per Pane of a split.
-        accessibilityElement("ignore"),
-        accessibilityLabel(card.name),
-        accessibilityAddTraits(["isButton"]),
       ]}
     >
       {card.split && (
@@ -183,10 +175,18 @@ function CardView({
       {/* The close button sits beside the touch and hold menu, not in it, so the menu's press
           does not take its taps and the lifted card shows without it. */}
       <ZStack alignment="topTrailing" modifiers={[frame({ width, height })]}>
-        <ContextMenu>
-          <ContextMenu.Items>{card.menu}</ContextMenu.Items>
-          <ContextMenu.Trigger>{snapshot}</ContextMenu.Trigger>
-        </ContextMenu>
+        {/* One VoiceOver element for the card, not one per Pane of a split, that opens it, with
+            the swipe's twin as its action. It wraps the menu, as an action inside a context
+            menu's trigger does not reach VoiceOver, in a ZStack, as the menu does not pass its
+            modifiers' events on. */}
+        <ZStack
+          modifiers={[cardAccessibility(card.name, card.closeLabel, card.onPress, card.onClose)]}
+        >
+          <ContextMenu>
+            <ContextMenu.Items>{card.menu}</ContextMenu.Items>
+            <ContextMenu.Trigger>{snapshot}</ContextMenu.Trigger>
+          </ContextMenu>
+        </ZStack>
         <Button
           onPress={card.onClose}
           modifiers={[buttonStyle("plain"), accessibilityLabel(card.closeLabel)]}

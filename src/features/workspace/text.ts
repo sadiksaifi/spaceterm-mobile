@@ -33,19 +33,26 @@ export const text = {
   current: "Current",
 };
 
-/** The alert that asks before a close, on both platforms. */
+/**
+ * The alert that asks before a close, on both platforms. It names the Tab or Pane, as Home's
+ * Kill Workspace names its Workspace, so it says which one it is about while it covers the grid.
+ */
 export function closeAlertText(alert: TabAlert): { title: string; body: string; action: string } {
   return alert.kind === "close-tab"
     ? {
-        title: cased("Close This Tab?", "Close this Tab?"),
+        title: closeTitle(alert.tab.name),
         body: sessionsBody(alert.tab.panes.length),
         action: text.closeTab,
       }
     : {
-        title: cased("Close This Pane?", "Close this Pane?"),
+        title: closeTitle(alert.pane.name),
         body: sessionsBody(1),
         action: text.closePane,
       };
+}
+
+function closeTitle(name: string): string {
+  return cased(`Close “${name}”?`, `Close ${name}?`);
 }
 
 /** One Terminal Session per Pane. */

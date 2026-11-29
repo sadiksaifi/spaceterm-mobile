@@ -31,6 +31,9 @@ export type TabAlert =
   | { kind: "close-tab"; tab: Tab }
   | { kind: "close-pane"; tab: Tab; pane: Pane };
 
+/** Where the Workspace's Kill Workspace stands: its alert is open, it was sent, or it was refused. */
+export type KillState = "none" | "asking" | "underway" | "refused";
+
 /** A command the Machine refused, or did not answer. */
 export type TabFailure =
   /** `asked`: the person agreed to the close, so Try Again closes without asking again. */
@@ -55,6 +58,17 @@ export type TabCommands = {
   alert: TabAlert | null;
   /** The last refusal, until Try Again or Cancel, and while what it names is still listed. */
   failure: TabFailure | null;
+  /**
+   * Whether a close of the Tab or Pane `id` waits on the person or the Machine: its alert, or the
+   * Kill Workspace that closing the last Tab asks for, is open or under way; the Machine has not
+   * answered; or the Machine closed it, or killed the Workspace, and still lists it.
+   */
+  closing: (id: string) => boolean;
+  /**
+   * Whether closing `tab`, or its Pane `pane`, asks first: its own alert, or Kill Workspace for the
+   * last Tab.
+   */
+  asks: (tab: Tab, pane?: Pane) => boolean;
   /** A Tab with several Panes opens the Panes sheet. A Tab with one Pane is only remembered. */
   openTab: (tab: Tab) => void;
   closePanes: () => void;
@@ -94,11 +108,16 @@ export function useTabCommands({
   machineId,
   workspace,
   onKill,
+  kill,
+  connected,
 }: {
   client: TabClient;
   machineId: string;
   workspace: Workspace;
   onKill: () => void;
+  kill: KillState;
+  /** Whether the Machine is connected. Leaving it closes the alert. */
+  connected: boolean;
 }): TabCommands {
   const key = `${machineId}/${workspace.id}`;
   const [state, updateGrid] = useGridState(key);
@@ -118,6 +137,25 @@ export function useTabCommands({
   // mounted when it changes Workspace, so each id names its Workspace.
   const inFlight = useRef(new Set<string>());
   const underway = (failure: TabFailure) => inFlight.current.has(`${key}/${flightId(failure)}`);
+  // The Tabs and Panes a close was sent for, by Workspace, until the Machine refuses it. One the
+  // Machine closed stays until it is no longer listed, where `closing` stops reading it.
+  const [sentCloses, setSentCloses] = useState<ReadonlySet<string>>(new Set());
+  const markClosing = (id: string, sent: boolean) =>
+    setSentCloses((all) => {
+      const next = new Set(all);
+      if (sent) next.add(`${key}/${id}`);
+      else next.delete(`${key}/${id}`);
+      return next;
+    });
+  // The Machine answers a Kill before it stops listing the Workspace. A Kill it did not refuse
+  // stays pending until then, so the swiped card does not come back on its way out.
+  const [lastKill, setLastKill] = useState({ key, kill, killed: false });
+  const killed =
+    lastKill.key === key && kill === "none" && (lastKill.killed || lastKill.kill === "underway");
+  if (lastKill.key !== key || lastKill.kill !== kill || lastKill.killed !== killed) {
+    setLastKill({ key, kill, killed });
+  }
+  const killing = kill === "asking" || kill === "underway" || killed;
   const grid = gridView(workspace, state);
   const listedTab = (id: string) => workspace.tabs.find((each) => each.id === id);
 
@@ -159,14 +197,22 @@ export function useTabCommands({
         : { ...grid, expecting: null },
     );
 
-  const sendCloseTab = (tab: Tab, asked: boolean) =>
-    run({ command: "close-tab", tab, asked }, () =>
-      client.closeTab(machineId, workspace, tab, asked),
+  const sendCloseTab = (tab: Tab, asked: boolean) => {
+    markClosing(tab.id, true);
+    run(
+      { command: "close-tab", tab, asked },
+      () => client.closeTab(machineId, workspace, tab, asked),
+      (result) => result.kind === "failed" && markClosing(tab.id, false),
     );
-  const sendClosePane = (tab: Tab, pane: Pane, asked: boolean) =>
-    run({ command: "close-pane", tab, pane, asked }, () =>
-      client.closePane(machineId, workspace, tab, pane, asked),
+  };
+  const sendClosePane = (tab: Tab, pane: Pane, asked: boolean) => {
+    markClosing(pane.id, true);
+    run(
+      { command: "close-pane", tab, pane, asked },
+      () => client.closePane(machineId, workspace, tab, pane, asked),
+      (result) => result.kind === "failed" && markClosing(pane.id, false),
     );
+  };
 
   const closeTab = (tab: Tab) => {
     const step = closeTabStep(workspace, tab);
@@ -238,11 +284,26 @@ export function useTabCommands({
   const failure =
     local.failure !== null && stillListed(workspace, local.failure) ? local.failure : null;
 
+  // An alert asks about the Tab or Pane as it was then. Once that has gone or changed, or the
+  // Machine has left, the alert closes, as its answer would act on something the person has not
+  // seen.
+  const alert = local.alert !== null && connected ? current(workspace, local.alert) : null;
+  if (alert === null && local.alert !== null)
+    change((stored) => (stored.alert === local.alert ? { ...stored, alert: null } : stored));
+  const asking = (id: string) =>
+    alert !== null && (alert.kind === "close-tab" ? alert.tab.id === id : alert.pane.id === id);
+  const listed = (id: string) =>
+    workspace.tabs.some((tab) => tab.id === id || tab.panes.some((pane) => pane.id === id));
+
   return {
     grid,
     panes: local.panes === null ? null : (listedTab(local.panes) ?? null),
-    alert: local.alert,
+    alert,
     failure,
+    closing: (id) => asking(id) || killing || (sentCloses.has(`${key}/${id}`) && listed(id)),
+    asks: (tab, pane) =>
+      (pane === undefined ? closeTabStep(workspace, tab) : closePaneStep(workspace, tab, pane)) !==
+      "close",
     openTab(tab) {
       updateGrid((grid) => remember(grid, tab.id));
       if (tab.panes.length > 1) change((current) => ({ ...current, panes: tab.id }));
@@ -255,7 +316,6 @@ export function useTabCommands({
     moveTab,
     pickWorktree,
     confirm() {
-      const { alert } = local;
       if (alert === null) return;
       change((current) => ({ ...current, alert: null }));
       if (alert.kind === "close-tab") sendCloseTab(alert.tab, true);
@@ -325,6 +385,21 @@ function flightId(failure: TabFailure): string {
     case "switch":
       return "new-tab";
   }
+}
+
+/**
+ * `alert` with the Tab or Pane as listed now, or `null` once it has gone or changed. A name is not
+ * a change: a running program can retitle its Tab many times a second, so the alert keeps up with
+ * the name rather than closing before the person can answer.
+ */
+function current(workspace: Workspace, alert: TabAlert): TabAlert | null {
+  const tab = workspace.tabs.find((each) => each.id === alert.tab.id);
+  if (tab === undefined || (alert.kind === "close-tab" && tab.revision !== alert.tab.revision))
+    return null;
+  if (alert.kind === "close-tab") return tab.name === alert.tab.name ? alert : { ...alert, tab };
+  const pane = tab.panes.find((each) => each.id === alert.pane.id);
+  if (pane === undefined || pane.revision !== alert.pane.revision) return null;
+  return pane.name === alert.pane.name ? alert : { ...alert, tab, pane };
 }
 
 /** A refusal for a Tab or Pane that has gone offers nothing to try again. */

@@ -28,18 +28,20 @@ import {
   size,
   weight,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { useState, type ReactNode } from "react";
-import { useWindowDimensions, type ColorValue } from "react-native";
+import { useState } from "react";
+import type { ColorValue } from "react-native";
 
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
 import { absolutePadding, hiddenFromAccessibility } from "@/modules/compose-modifiers";
+import { closeAction, SwipeGrid, SwipeToClose } from "@/modules/swipe-grid/jetpack-compose";
 
 import type { Control } from "@/features/home/actions";
 
 import type { Split } from "../../layout";
 import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
+import { useSwipeToClose } from "../../swipe-close";
 import { useTerminalColors } from "../../terminal";
 import type { Screens } from "../../use-pane-previews";
 
@@ -67,66 +69,63 @@ export type Card = {
   onPress: () => void;
   closeLabel: string;
   onClose: () => void;
+  /** Its close asks first, so a swiped card keeps its place until it comes back or leaves. */
+  asks: boolean;
   /** The touch and hold menu, which opens at the card. */
   menu: readonly CardMenuItem[];
 };
 
 /**
  * Cards two to a row, each a title row over its snapshot, then the outlined tile that adds one
- * more. The grid of Tabs and the Panes sheet share it.
+ * more. The grid of Tabs and the Panes sheet share it, and the cards take their size from the
+ * width it is given. A card swipes to the left to close, the same as its close button, and stays
+ * aside while its close is `closing`.
  */
 export function CardGrid({
   cards,
   screens,
   addLabel,
   onAdd,
+  closing,
 }: {
   cards: readonly Card[];
   /** The Panes' last screens, by Pane. */
   screens: Screens;
   addLabel: string;
   onAdd: (() => void) | undefined;
+  /** Whether the close of the card `key` waits on the person or the Machine. */
+  closing: (key: string) => boolean;
 }) {
-  const { width } = useWindowDimensions();
-  const cardWidth = (width - 2 * SIDE - GAP) / 2;
-  const cardHeight = cardWidth * ASPECT;
-  const tiles: ReactNode[] = [
-    ...cards.map((card) => (
-      <CardView
-        key={card.key}
-        card={card}
-        screens={screens}
-        width={cardWidth}
-        height={cardHeight}
-      />
-    )),
-    <AddTile key="add" label={addLabel} onAdd={onAdd} width={cardWidth} height={cardHeight} />,
-  ];
-  const rows: ReactNode[][] = [];
-  for (let at = 0; at < tiles.length; at += 2) rows.push(tiles.slice(at, at + 2));
+  const swipes = useSwipeToClose(cards, closing);
 
   return (
-    <Column verticalArrangement={{ spacedBy: GAP }} modifiers={[padding(SIDE, 0, SIDE, 0)]}>
-      {rows.map((pair, index) => (
-        <Row key={index} horizontalArrangement={{ spacedBy: GAP }}>
-          {pair}
-        </Row>
+    <SwipeGrid
+      spacing={GAP}
+      rowSpacing={GAP}
+      aspect={ASPECT}
+      modifiers={[padding(SIDE, 0, SIDE, 0)]}
+    >
+      {cards.map((card, index) => (
+        <SwipeToClose
+          key={card.key}
+          keepsPlace={swipes.keepsPlace(card.key, card.asks)}
+          cornerRadius={CORNER}
+          resetToken={swipes.resetToken(card.key)}
+          onSwipe={() => {
+            swipes.onSwipe(card, index);
+            // The card reports the swipe once its slide off has settled, so it is off already.
+            swipes.onOff(card.key);
+          }}
+        >
+          <CardView card={card} screens={screens} />
+        </SwipeToClose>
       ))}
-    </Column>
+      <AddTile key="add" label={addLabel} onAdd={onAdd} />
+    </SwipeGrid>
   );
 }
 
-function CardView({
-  card,
-  screens,
-  width,
-  height,
-}: {
-  card: Card;
-  screens: Screens;
-  width: number;
-  height: number;
-}) {
+function CardView({ card, screens }: { card: Card; screens: Screens }) {
   const colors = useColors();
   const material = useMaterialColors();
   const terminal = useTerminalColors();
@@ -145,9 +144,11 @@ function CardView({
           color={held ? material.surfaceContainerHighest : material.surfaceContainer}
           contentColor={colors.text}
           modifiers={[
-            size(width, height),
+            fillMaxSize(),
             clip(Shapes.RoundedCorner(CORNER)),
             combinedClickable({ onClick: card.onPress, onLongClick: () => setHeld(true) }),
+            // The swipe's twin for TalkBack, beside the close button.
+            closeAction(card.closeLabel, card.onClose),
           ]}
         >
           <Column modifiers={[fillMaxSize()]}>
@@ -214,17 +215,7 @@ function CardView({
 }
 
 /** The last tile: an outline with a plus over its label, in the primary color. */
-function AddTile({
-  label,
-  onAdd,
-  width,
-  height,
-}: {
-  label: string;
-  onAdd: (() => void) | undefined;
-  width: number;
-  height: number;
-}) {
+function AddTile({ label, onAdd }: { label: string; onAdd: (() => void) | undefined }) {
   const material = useMaterialColors();
   return (
     <Surface
@@ -237,7 +228,7 @@ function AddTile({
         cornerRadii: { topStart: CORNER, topEnd: CORNER, bottomStart: CORNER, bottomEnd: CORNER },
       })}
       border={{ width: 1, color: material.outlineVariant }}
-      modifiers={[size(width, height), semantics({ contentDescription: label })]}
+      modifiers={[fillMaxSize(), semantics({ contentDescription: label })]}
     >
       <Column horizontalAlignment="center" verticalArrangement="center" modifiers={[fillMaxSize()]}>
         <Icon source={addIcon} tint={material.primary} size={24} />

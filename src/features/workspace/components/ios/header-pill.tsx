@@ -37,18 +37,18 @@ const HEIGHT = 44;
 
 /**
  * The header's title in a Workspace with Worktrees: its name over the active Worktree's, with a
- * chevron, in one glass capsule as wide as its text, up to the room the bar's buttons leave with
- * `CLEARANCE` on either side. A tap opens the Worktree menu. While the Machine is not connected,
+ * chevron, centered in one glass capsule as wide as the room the bar's buttons leave with
+ * `CLEARANCE` on either side, whatever the names' length. A tap opens the Worktree menu. While the Machine is not connected,
  * the pill is disabled, as Android's Worktree button is.
  */
 export function HeaderPill({ name, menu }: { name: string; menu: WorktreeMenu }) {
-  const maxWidth = useWindowDimensions().width - 2 * (BAR_BUTTON_EDGE + CLEARANCE);
+  const width = useWindowDimensions().width - 2 * (BAR_BUTTON_EDGE + CLEARANCE);
   const label = (
     <VStack
       spacing={0}
       modifiers={[
         padding({ horizontal: 16, vertical: 3 }),
-        frame({ minHeight: HEIGHT }),
+        frame({ minWidth: width, maxWidth: width, minHeight: HEIGHT }),
         // As the pill bar's capsule, and it answers a touch.
         glassEffect({ glass: { variant: "regular", interactive: true }, shape: "capsule" }),
       ]}
@@ -67,9 +67,8 @@ export function HeaderPill({ name, menu }: { name: string; menu: WorktreeMenu })
   );
 
   return (
-    // A header title that matches its contents gets no size, so the host takes the pill's
-    // largest size and centers the capsule in it, as the bar centers a title.
-    <Host alignment="center" style={{ width: maxWidth, height: HEIGHT }}>
+    // A header title that matches its contents gets no size, so the host takes the pill's size.
+    <Host alignment="center" style={{ width, height: HEIGHT }}>
       <Menu
         label={label}
         modifiers={[

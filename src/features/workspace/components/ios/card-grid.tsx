@@ -10,8 +10,6 @@ import {
   ZStack,
 } from "@expo/ui/swift-ui";
 import {
-  accessibilityAddTraits,
-  accessibilityElement,
   accessibilityHidden,
   accessibilityLabel,
   background,
@@ -38,7 +36,7 @@ import { Color } from "expo-router";
 import type { ReactNode } from "react";
 import { useWindowDimensions, type ColorValue } from "react-native";
 
-import { closeAction, SwipeGrid, SwipeToClose } from "@/modules/swipe-grid/swift-ui";
+import { cardAccessibility, SwipeGrid, SwipeToClose } from "@/modules/swipe-grid/swift-ui";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
@@ -88,8 +86,8 @@ function cardWidthIn(width: number): number {
 
 /**
  * Cards two to a row, each a snapshot over its name, then the tile that adds one more. The grid
- * of Tabs and the Panes sheet share it. A card swipes toward the leading edge to close, the same
- * as its close button, and stays aside while its close is `closing`.
+ * of Tabs and the Panes sheet share it. A card swipes to the left to close, the same as its close
+ * button, and stays aside while its close is `closing`.
  */
 export function CardGrid({
   cards,
@@ -160,12 +158,6 @@ function CardView({
         }),
         contentShape(shapes.roundedRectangle({ cornerRadius: CORNER })),
         onTapGesture(card.onPress),
-        // One element for the card, not one per Pane of a split.
-        accessibilityElement("ignore"),
-        accessibilityLabel(card.name),
-        accessibilityAddTraits(["isButton"]),
-        // The swipe's twin for VoiceOver, beside the close button.
-        closeAction(card.closeLabel, card.onClose),
       ]}
     >
       {card.split && (
@@ -184,7 +176,10 @@ function CardView({
       {/* The close button sits beside the touch and hold menu, not in it, so the menu's press
           does not take its taps and the lifted card shows without it. */}
       <ZStack alignment="topTrailing" modifiers={[frame({ width, height })]}>
-        <ContextMenu>
+        {/* One VoiceOver element for the card, not one per Pane of a split, with the swipe's twin
+            as its action. It wraps the menu: an action inside a context menu's trigger does not
+            reach VoiceOver. */}
+        <ContextMenu modifiers={[cardAccessibility(card.name, card.closeLabel, card.onClose)]}>
           <ContextMenu.Items>{card.menu}</ContextMenu.Items>
           <ContextMenu.Trigger>{snapshot}</ContextMenu.Trigger>
         </ContextMenu>

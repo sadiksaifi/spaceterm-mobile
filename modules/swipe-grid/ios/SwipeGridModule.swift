@@ -7,13 +7,13 @@ public class SwipeGridModule: Module {
     Name("SpaceTermSwipeGrid")
 
     OnCreate {
-      ViewModifierRegistry.register(CloseActionModifier.type) { params, appContext, eventDispatcher in
-        try CloseActionModifier(from: params, appContext: appContext, eventDispatcher: eventDispatcher)
+      ViewModifierRegistry.register(CardAccessibilityModifier.type) { params, appContext, eventDispatcher in
+        try CardAccessibilityModifier(from: params, appContext: appContext, eventDispatcher: eventDispatcher)
       }
     }
 
     OnDestroy {
-      ViewModifierRegistry.unregister(CloseActionModifier.type)
+      ViewModifierRegistry.unregister(CardAccessibilityModifier.type)
     }
 
     ExpoUIView(SwipeGridView.self)

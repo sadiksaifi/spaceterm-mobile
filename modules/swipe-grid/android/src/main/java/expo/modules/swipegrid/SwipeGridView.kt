@@ -8,9 +8,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -21,18 +23,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
+import androidx.compose.ui.zIndex
 import expo.modules.kotlin.views.ComposeProps
 import expo.modules.kotlin.views.FunctionalComposableScope
 import expo.modules.kotlin.views.OptimizedComposeProps
 import expo.modules.ui.ModifierList
 import expo.modules.ui.ModifierRegistry
 import expo.modules.ui.UIComposableScope
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 @OptimizedComposeProps
@@ -41,14 +46,28 @@ data class SwipeGridProps(
   val spacing: Float = 0f,
   /** The space between rows. */
   val rowSpacing: Float = 0f,
+  /** Each child's height as a share of its column's width. */
+  val aspect: Float = 1f,
   val modifiers: ModifierList = emptyList()
 ) : ComposeProps
 
+/** What a card in the grid tells the grid. */
+class SwipeSlot {
+  /** It moves, so it draws above the cards it passes. */
+  var raised by mutableStateOf(false)
+
+  /** It is on its way off, so the cards after it take its place. */
+  var leaving by mutableStateOf(false)
+}
+
+/** The slot of the grid a card sits in, if it sits in one. */
+val LocalSwipeSlot = compositionLocalOf<SwipeSlot?> { null }
+
 /**
- * Its children two to a row from the start edge, each row as tall as its taller child. Each
- * child keeps its identity wherever it moves, so when one leaves or arrives, the others slide to
- * their new places. The system's animation scale applies, so Remove animations puts them there at
- * once.
+ * Its children two to a row, left to right, each as wide as half the grid and `aspect` times as
+ * tall. Each child keeps its identity wherever it moves, so when one leaves or arrives, the others
+ * slide to their new places. A card on its way off gives up its place at once. The system's
+ * animation scale applies, so Remove animations puts them there at once.
  */
 @Composable
 fun FunctionalComposableScope.SwipeGridContent(props: SwipeGridProps) {
@@ -74,29 +93,35 @@ fun FunctionalComposableScope.SwipeGridContent(props: SwipeGridProps) {
     content = {
       for (index in 0 until minOf(children, view.childCount)) {
         key(view.getChildAt(index)) {
-          Box(Modifier.animatePlacement()) {
-            Child(UIComposableScope(), index)
+          val slot = remember { SwipeSlot() }
+          CompositionLocalProvider(LocalSwipeSlot provides slot) {
+            Box(
+              Modifier.layoutId(slot).zIndex(if (slot.raised) 1f else 0f).animatePlacement(),
+              propagateMinConstraints = true
+            ) {
+              Child(UIComposableScope(), index)
+            }
           }
         }
       }
     }
   ) { measurables, constraints ->
-    val placeables = measurables.map { it.measure(Constraints()) }
-    val column = placeables.maxOfOrNull { it.width } ?: 0
     val spacing = props.spacing.dp.roundToPx()
     val rowSpacing = props.rowSpacing.dp.roundToPx()
-    val rows = placeables.chunked(2).map { row -> row.maxOf { it.height } }
-    val content = if (placeables.size > 1) 2 * column + spacing else column
-    val width = if (constraints.hasBoundedWidth) constraints.maxWidth else content
-    val height = rows.sum() + (rows.size - 1).coerceAtLeast(0) * rowSpacing
-    layout(width, height) {
-      var y = 0
-      placeables.chunked(2).forEachIndexed { row, pair ->
-        pair.forEachIndexed { side, placeable ->
-          // Relative, so a right-to-left layout starts at the right.
-          placeable.placeRelative(side * (column + spacing), y)
-        }
-        y += rows[row] + rowSpacing
+    // The columns share the width the grid is given, which a sheet may cap below the window's.
+    val column = ((constraints.maxWidth - spacing) / 2).coerceAtLeast(0)
+    val height = (column * props.aspect).roundToInt()
+    val placeables = measurables.map { it.measure(Constraints.fixed(column, height)) }
+    val staying = measurables.map { (it.layoutId as? SwipeSlot)?.leaving != true }
+    val rows = (staying.count { it } + 1) / 2
+    val total = rows * height + (rows - 1).coerceAtLeast(0) * rowSpacing
+    val at = { index: Int -> IntOffset((index % 2) * (column + spacing), (index / 2) * (height + rowSpacing)) }
+    layout(constraints.maxWidth, total) {
+      var next = 0
+      placeables.forEachIndexed { index, placeable ->
+        // A card on its way off keeps the place it had until it leaves the list.
+        val place = if (staying[index]) at(next++) else at(index)
+        placeable.place(place)
       }
     }
   }
@@ -108,7 +133,8 @@ private fun Modifier.animatePlacement(): Modifier = composed {
   var target by remember { mutableStateOf(IntOffset.Zero) }
   var animatable by remember { mutableStateOf<Animatable<IntOffset, AnimationVector2D>?>(null) }
   onPlaced { target = it.positionInParent().round() }
-    .offset {
+    // Absolute, as the grid places its children from the left in every layout direction.
+    .absoluteOffset {
       val moving = animatable ?: Animatable(target, IntOffset.VectorConverter).also { animatable = it }
       if (moving.targetValue != target) {
         scope.launch {

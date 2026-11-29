@@ -18,7 +18,7 @@ export type SwipeGridProps = CommonViewModifierProps & {
 export type SwipeToCloseProps = CommonViewModifierProps & {
   /** A card that is off does not move. @default true */
   enabled?: boolean;
-  /** Called when a swipe toward the leading edge closes the card. The card stays aside. */
+  /** Called when a swipe to the left closes the card. The card stays aside. */
   onSwipe?: () => void;
   /** Each new value puts a card that went aside back. */
   resetToken?: number;
@@ -33,8 +33,8 @@ const NativeSwipeToClose = requireNativeView<SwipeToCloseProps>(
 );
 
 /**
- * Children two to a row, for SwiftUI inside an Expo UI `Host`. When a child leaves or arrives,
- * the others slide to their new places.
+ * Children two to a row, for SwiftUI inside an Expo UI `Host`. When a child leaves or arrives, or
+ * a card is on its way off, the others slide to their new places.
  */
 export function SwipeGrid({ modifiers, ...props }: SwipeGridProps) {
   return (
@@ -47,7 +47,7 @@ export function SwipeGrid({ modifiers, ...props }: SwipeGridProps) {
 }
 
 /**
- * A card that a drag toward the leading edge closes, as a tab card in Safari's tab overview. It
+ * A card that a drag to the left picks up and closes, as a tab card in Safari's tab overview. It
  * follows the finger, and past the threshold or after a fling it slides off and stays aside until
  * the next `resetToken`. Short of that it springs back.
  */
@@ -61,6 +61,9 @@ export function SwipeToClose({ modifiers, ...props }: SwipeToCloseProps) {
   );
 }
 
-/** A VoiceOver action named `label`, the swipe's twin for a card that is one element. */
-export const closeAction = (label: string, onClose: () => void) =>
-  createModifierWithEventListener("spaceTermCloseAction", onClose, { label });
+/**
+ * Makes the card one VoiceOver element: a button named `label`, with an action named
+ * `closeLabel` that runs `onClose`, the swipe's twin.
+ */
+export const cardAccessibility = (label: string, closeLabel: string, onClose: () => void) =>
+  createModifierWithEventListener("spaceTermCardAccessibility", onClose, { label, closeLabel });

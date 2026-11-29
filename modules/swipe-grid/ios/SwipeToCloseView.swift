@@ -12,48 +12,66 @@ final class SwipeToCloseProps: UIBaseViewProps {
 }
 
 /**
- * A card that a horizontal drag toward the leading edge moves, as a tab card in Safari's tab
- * overview. Let go past `closeFraction` of its width, or flung faster than `flingSpeed`, it
- * slides off the screen, stays there, and reports `onSwipe`; short of that it springs back. A
- * drag that starts toward the trailing edge, or mostly up or down, never moves it, so the scroll
- * view, a sheet's swipe down, and the system's back swipe keep it. The caller puts the card back
- * with a new `resetToken`. Under Reduce Motion the card fades where the finger left it instead of
- * sliding off.
+ * A card that a drag to the left picks up and closes, as a tab card in Safari's tab overview. As
+ * the drag starts the card grows a little, casts a shadow and draws above its neighbors; it follows
+ * the finger sideways and drifts a little up or down with it. Let go past `closeFraction` of its
+ * width, or flung faster than `flingSpeed`, it slides off the screen, stays there, and reports
+ * `onSwipe`; short of that it springs back and settles in the same spring. A drag that starts to
+ * the right, or mostly up or down, never moves it, so the scroll view, a sheet's swipe down, and
+ * the system's back swipe keep it. The caller puts the card back with a new `resetToken`. Under
+ * Reduce Motion the card neither grows nor drifts, and it fades where the finger left it instead
+ * of sliding off.
  */
 struct SwipeToCloseView: ExpoSwiftUI.View {
   @ObservedObject var props: SwipeToCloseProps
-  @Environment(\.layoutDirection) private var layoutDirection
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  /** How far the card is toward the leading edge. */
+  /** How far the card is to the left. */
   @State private var lead: CGFloat = 0
+  /** How far the card is below its place. */
+  @State private var drift: CGFloat = 0
+  /** The card is picked up. */
+  @State private var lifted = false
+  /** The card draws above its neighbors, from when it is picked up until it settles. */
+  @State private var raised = false
   /** The card went aside and waits for `resetToken`. */
   @State private var aside = false
   @State private var width: CGFloat = 0
 
   private static let closeFraction: CGFloat = 0.4
-  /** Points a second toward the leading edge. */
+  /** Points a second to the left. */
   private static let flingSpeed: CGFloat = 600
-  /** A fling back toward the trailing edge this fast keeps the card. */
+  /** A fling back to the right this fast keeps the card. */
   private static let keepSpeed: CGFloat = 300
   /** The card slides this many of its widths, which takes it past the edge from either column. */
   private static let away: CGFloat = 2.5
   /** How far a drag past the resting place moves the card, as a share of the drag. */
   private static let resistance: CGFloat = 0.2
+  /** Measured from Safari's tab overview: a picked-up card is 9% larger. */
+  private static let liftScale: CGFloat = 1.09
+  /** Measured from Safari's tab overview: the card is fully picked up about 85 ms into the drag. */
+  private static let lift = Animation.spring(duration: 0.12, bounce: 0)
+  /** The most the card drifts up or down, and the share of the finger's movement it starts at. */
+  private static let driftLimit: CGFloat = 40
+  private static let driftShare: CGFloat = 0.4
 
   var body: some View {
     ZStack {
       Children()
     }
-    // A right-to-left layout mirrors the offset, so the card moves toward its leading edge.
-    .offset(x: -lead)
+    .scaleEffect(lifted && !reduceMotion ? Self.liftScale : 1)
+    .shadow(color: .black.opacity(lifted ? 0.3 : 0), radius: 16, y: 8)
+    .offset(x: -lead, y: reduceMotion ? 0 : drift)
     .opacity(reduceMotion && aside ? 0 : 1)
     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
     .gesture(
-      LeadingPan(
-        rightToLeft: layoutDirection == .rightToLeft,
+      LeftPan(
         enabled: props.enabled && !aside,
-        onChange: { drag in lead = drag >= 0 ? drag : drag * Self.resistance },
+        onBegin: pickUp,
+        onChange: { left, down in
+          lead = left >= 0 ? left : left * Self.resistance
+          drift = Self.driftLimit * tanh(down * Self.driftShare / Self.driftLimit)
+        },
         onEnd: release,
         onCancel: { comeBack(speed: 0) }
       )
@@ -63,11 +81,17 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
     .onChange(of: props.resetToken) {
       if aside || lead != 0 { comeBack(speed: 0) }
     }
+    .preference(key: SwipeSlotKey.self, value: SwipeSlotState(raised: raised, leaving: aside))
   }
 
-  private func release(drag: CGFloat, speed: CGFloat) {
-    let far = drag >= width * Self.closeFraction && speed > -Self.keepSpeed
-    let flung = drag > 0 && speed >= Self.flingSpeed
+  private func pickUp() {
+    raised = true
+    withAnimation(Self.lift) { lifted = true }
+  }
+
+  private func release(left: CGFloat, speed: CGFloat) {
+    let far = left >= width * Self.closeFraction && speed > -Self.keepSpeed
+    let flung = left > 0 && speed >= Self.flingSpeed
     guard width > 0, far || flung else { return comeBack(speed: speed) }
     if reduceMotion {
       // It fades where the finger left it.
@@ -85,32 +109,52 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
   }
 
   private func comeBack(speed: CGFloat) {
+    let settled = {
+      if !lifted { raised = false }
+    }
     if reduceMotion {
+      if aside {
+        // It faded out where the finger left it, so it fades back in at its place.
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) {
+          lead = 0
+          drift = 0
+        }
+      }
       withAnimation(.easeOut(duration: 0.2)) {
         aside = false
         lead = 0
+        drift = 0
+        lifted = false
+      } completion: {
+        settled()
       }
     } else {
       let relative = lead == 0 ? 0 : -speed / lead
       withAnimation(.interpolatingSpring(duration: 0.4, bounce: 0.15, initialVelocity: relative)) {
         aside = false
         lead = 0
+        drift = 0
+        lifted = false
+      } completion: {
+        settled()
       }
     }
   }
 }
 
 /**
- * A pan that begins only for a drag mostly along the row and toward the leading edge. A scroll
- * view's pan waits for it to fail, so a drag that starts on a card scrolls only once this pan
- * has seen it is not a swipe.
+ * A pan that begins only for a drag mostly sideways and to the left. A scroll view's pan waits for
+ * it to fail, so a drag that starts on a card scrolls only once this pan has seen it is not a
+ * swipe.
  */
-private struct LeadingPan: UIGestureRecognizerRepresentable {
-  var rightToLeft: Bool
+private struct LeftPan: UIGestureRecognizerRepresentable {
   var enabled: Bool
-  /** How far the finger is toward the leading edge. */
-  var onChange: (CGFloat) -> Void
-  /** How far the finger is toward the leading edge, and its speed that way, in points a second. */
+  var onBegin: () -> Void
+  /** How far the finger is to the left, and how far down. */
+  var onChange: (CGFloat, CGFloat) -> Void
+  /** How far the finger is to the left, and its speed that way, in points a second. */
   var onEnd: (CGFloat, CGFloat) -> Void
   var onCancel: () -> Void
 
@@ -126,24 +170,24 @@ private struct LeadingPan: UIGestureRecognizerRepresentable {
   }
 
   func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
-    context.coordinator.rightToLeft = rightToLeft
     context.coordinator.enabled = enabled
   }
 
   func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-    let toward: CGFloat = rightToLeft ? 1 : -1
-    let drag = recognizer.translation(in: recognizer.view).x * toward
-    let speed = recognizer.velocity(in: recognizer.view).x * toward
+    let moved = recognizer.translation(in: recognizer.view)
+    let speed = -recognizer.velocity(in: recognizer.view).x
     switch recognizer.state {
-    case .began, .changed: onChange(drag)
-    case .ended: onEnd(drag, speed)
+    case .began:
+      onBegin()
+      onChange(-moved.x, moved.y)
+    case .changed: onChange(-moved.x, moved.y)
+    case .ended: onEnd(-moved.x, speed)
     case .cancelled, .failed: onCancel()
     default: break
     }
   }
 
   final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-    var rightToLeft = false
     var enabled = true
 
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
@@ -151,8 +195,7 @@ private struct LeadingPan: UIGestureRecognizerRepresentable {
       let moved = pan.translation(in: pan.view)
       // A pan that begins with no movement yet reads its direction from the speed.
       let step = moved == .zero ? pan.velocity(in: pan.view) : moved
-      let towardLeading = rightToLeft ? step.x > 0 : step.x < 0
-      return towardLeading && abs(step.x) > abs(step.y)
+      return step.x < 0 && abs(step.x) > abs(step.y)
     }
 
     func gestureRecognizer(
@@ -165,11 +208,15 @@ private struct LeadingPan: UIGestureRecognizerRepresentable {
   }
 }
 
-/** A VoiceOver action, named `label`, that reports itself as `type`. */
-struct CloseActionModifier: ViewModifier, Record {
-  static let type = "spaceTermCloseAction"
+/**
+ * The card as one VoiceOver element: a button named `label`, with an action named `closeLabel`
+ * that reports itself as `type`, the swipe's twin.
+ */
+struct CardAccessibilityModifier: ViewModifier, Record {
+  static let type = "spaceTermCardAccessibility"
 
   @Field var label: String = ""
+  @Field var closeLabel: String = ""
   var eventDispatcher: EventDispatcher?
 
   init() {}
@@ -180,8 +227,12 @@ struct CloseActionModifier: ViewModifier, Record {
   }
 
   func body(content: Content) -> some View {
-    content.accessibilityAction(named: Text(label)) {
-      eventDispatcher?([Self.type: [:]])
-    }
+    content
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(label))
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction(named: Text(closeLabel)) {
+        eventDispatcher?([Self.type: [:]])
+      }
   }
 }

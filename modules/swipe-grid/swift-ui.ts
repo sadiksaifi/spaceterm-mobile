@@ -1,5 +1,5 @@
 export {
-  closeAction,
+  cardAccessibility,
   SwipeGrid,
   SwipeToClose,
   type SwipeGridProps,

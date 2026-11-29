@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react-native";
 
 import type { CommandResult, NewTabResult, Pane, Tab, Workspace } from "@/shared/machines/model";
 
-import { useTabCommands, type TabClient } from "./use-tab-commands";
+import { useTabCommands, type KillState, type TabClient } from "./use-tab-commands";
 
 const MAIN = "/srv/api";
 const FIX = "/srv/api-fix";
@@ -62,8 +62,15 @@ async function render(client: Partial<TabClient>, tabs: Tab[] = [idle, busy]) {
     ...client,
   };
   const hook = await renderHook(
-    ({ listed }: { listed: Workspace }) =>
-      useTabCommands({ client: full, machineId, workspace: listed, onKill, killing: false }),
+    ({
+      listed,
+      kill = "none",
+      connected = true,
+    }: {
+      listed: Workspace;
+      kill?: KillState;
+      connected?: boolean;
+    }) => useTabCommands({ client: full, machineId, workspace: listed, onKill, kill, connected }),
     { initialProps: { listed: workspace(tabs) } },
   );
   return { ...hook, onKill, machineId };
@@ -103,6 +110,89 @@ describe("a close that waits", () => {
 
     await rerender({ listed: workspace([busy]) });
     expect(result.current.closing(idle.id)).toBe(false);
+  });
+
+  it("waits through Kill Workspace and the Machine's answer, until the Workspace leaves", async () => {
+    const { result, rerender } = await render({}, [idle]);
+    const listed = workspace([idle]);
+
+    await rerender({ listed, kill: "asking" });
+    expect(result.current.closing(idle.id)).toBe(true);
+    await rerender({ listed, kill: "underway" });
+    expect(result.current.closing(idle.id)).toBe(true);
+    // The Machine answers before its list drops the Workspace.
+    await rerender({ listed, kill: "none" });
+    expect(result.current.closing(idle.id)).toBe(true);
+    await rerender({ listed: workspace([]), kill: "none" });
+    expect(result.current.closing(idle.id)).toBe(true);
+  });
+
+  it("does not wait once Kill Workspace is cancelled or refused", async () => {
+    const { result, rerender } = await render({}, [idle]);
+    const listed = workspace([idle]);
+
+    await rerender({ listed, kill: "asking" });
+    await rerender({ listed, kill: "none" });
+    expect(result.current.closing(idle.id)).toBe(false);
+
+    await rerender({ listed, kill: "asking" });
+    await rerender({ listed, kill: "underway" });
+    await rerender({ listed, kill: "refused" });
+    expect(result.current.closing(idle.id)).toBe(false);
+    // Dismissing the refusal is not the Machine killing it.
+    await rerender({ listed, kill: "none" });
+    expect(result.current.closing(idle.id)).toBe(false);
+  });
+
+  it("closes the alert, and stops waiting, once its Tab is gone", async () => {
+    const { result, rerender } = await render({});
+
+    await act(async () => result.current.closeTab(busy));
+    await rerender({ listed: workspace([idle]) });
+
+    expect(result.current.alert).toBeNull();
+    expect(result.current.closing(busy.id)).toBe(false);
+  });
+
+  it("closes the alert, and stops waiting, once its Tab changes", async () => {
+    const before = { ...busy, revision: "1" };
+    const { result, rerender } = await render({}, [idle, before]);
+
+    await act(async () => result.current.closeTab(before));
+    // A Pane replaced on the Machine changes what Close Tab ends.
+    await rerender({ listed: workspace([idle, { ...before, revision: "2" }]) });
+
+    expect(result.current.alert).toBeNull();
+    expect(result.current.closing(before.id)).toBe(false);
+  });
+
+  it("closes the alert, and stops waiting, once its Pane changes", async () => {
+    const running = pane("y", { running: true, revision: "1" });
+    const split = tab("split", [pane("x"), running]);
+    const { result, rerender } = await render({}, [idle, split]);
+
+    await act(async () => result.current.closePane(split, running));
+    expect(result.current.closing(running.id)).toBe(true);
+    await rerender({
+      listed: workspace([idle, { ...split, panes: [pane("x"), { ...running, revision: "2" }] }]),
+    });
+
+    expect(result.current.alert).toBeNull();
+    expect(result.current.closing(running.id)).toBe(false);
+  });
+
+  it("closes the alert, and stops waiting, once the Machine disconnects", async () => {
+    const { result, rerender } = await render({});
+    const listed = workspace([idle, busy]);
+
+    await act(async () => result.current.closeTab(busy));
+    await rerender({ listed, connected: false });
+    expect(result.current.alert).toBeNull();
+    expect(result.current.closing(busy.id)).toBe(false);
+
+    // The alert stays closed when the Machine comes back.
+    await rerender({ listed, connected: true });
+    expect(result.current.alert).toBeNull();
   });
 
   it("waits for a Pane until the Machine answers", async () => {

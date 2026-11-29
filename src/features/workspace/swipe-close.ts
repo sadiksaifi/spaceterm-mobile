@@ -156,24 +156,5 @@ export function useSwipeToClose<T extends SwipeCard>(
   };
 }
 
-/**
- * `useSwipeToClose` for a sheet that shows the `cards` of one `scope`, such as the Panes of a Tab.
- * Once `scope` is `null`, as when the Machine removes the Tab after a swipe on its last Pane, the
- * sheet keeps the last scope while a card swiped in it slides off, until `onOff` or the fallback.
- * `shown` is the scope the sheet shows, and `null` once it closes. `dismiss` drops the last scope
- * at once, for a sheet the person closed.
- */
-export function useSheetSwipes<S extends { id: string }, T extends SwipeCard>(
-  scope: S | null,
-  cards: readonly T[],
-  waits: (key: string) => boolean,
-) {
-  const [last, setLast] = useState(scope);
-  const swipes = useSwipeToClose(cards, waits, (scope ?? last)?.id);
-  const shown = scope ?? (swipes.shown.length > 0 ? last : null);
-  if (shown !== last) setLast(shown);
-  return { shown, swipes, dismiss: () => setLast(null) };
-}
-
 /** What `useSwipeToClose` gives the grid that draws its cards. */
 export type CardSwipes<T extends SwipeCard> = ReturnType<typeof useSwipeToClose<T>>;

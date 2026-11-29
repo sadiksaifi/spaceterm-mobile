@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { Tab } from "@/shared/machines/model";
 
-import { useSheetSwipes } from "../../swipe-close";
+import { usePanesSheet } from "../../panes-sheet";
 import { text } from "../../text";
 import type { Screens } from "../../use-pane-previews";
 import type { TabCommands } from "../../use-tab-commands";
@@ -30,15 +30,18 @@ const SHEET_INSET = 8;
 
 /**
  * The Panes of one Tab, in the grid the Tabs use, with New Pane last. It stays open as Panes
- * come and go, and closes when its Tab does, once the swiped card of its last Pane is off.
+ * come and go, and closes when its Tab does, or as the swiped card of its last Pane leaves.
  */
 export function PanesSheet({
   tab,
+  within,
   commands,
   screens,
   alertsView,
 }: {
   tab: Tab | null;
+  /** The Workspace on the screen while its Machine is connected, else `null`. */
+  within: string | null;
   commands: TabCommands;
   /** The Panes' last screens, by Pane. */
   screens: Screens;
@@ -65,16 +68,11 @@ export function PanesSheet({
       menu: menuItem(text.closePane, "xmark", close, true),
     };
   });
-  const { shown, swipes, dismiss } = useSheetSwipes(
-    tab,
-    cards,
-    // Closing the last Pane closes its Tab, which may ask first.
-    (key) => commands.closing(key) || (tab !== null && commands.closing(tab.id)),
-  );
+  const { shown, swipes, onAdd, dismiss } = usePanesSheet(tab, cards, commands, within);
   const full = shown !== null && fullFor === shown.id;
   // From the cards the grid draws, so a Pane that leaves mid-slide resizes the sheet only once
   // its card is off.
-  const fit =
+  const fitting =
     shown &&
     PADDING_TOP +
       HEADER +
@@ -82,6 +80,14 @@ export function PanesSheet({
       cardGridHeight(swipes.shown.length, width) +
       PADDING_BOTTOM -
       bottom;
+  // The Tab and height the sheet showed last. A closing sheet keeps both, so it slides away as it
+  // was, and does not grow to the full height or draw an empty grid on its way out.
+  const [seen, setSeen] = useState<{ tab: Tab; fit: number } | null>(null);
+  if (shown && fitting && (seen?.tab !== shown || seen.fit !== fitting)) {
+    setSeen({ tab: shown, fit: fitting });
+  }
+  const drawn = shown ?? seen?.tab ?? null;
+  const fit = fitting || seen?.fit;
   return (
     <BottomSheet
       isPresented={shown !== null}
@@ -103,7 +109,7 @@ export function PanesSheet({
           presentationDragIndicator("visible"),
         ]}
       >
-        {shown &&
+        {drawn &&
           alertsView(
             // A picked-up card grows and drifts past the scroll view's edges; the sheet's own
             // edges clip it, and the sheet has no header for a scrolled card to cross.
@@ -125,7 +131,7 @@ export function PanesSheet({
                   width={width}
                   swipes={swipes}
                   addLabel={text.newPane}
-                  onAdd={() => commands.newPane(shown)}
+                  onAdd={onAdd}
                 />
               </VStack>
             </ScrollView>,

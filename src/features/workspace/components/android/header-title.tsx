@@ -1,15 +1,14 @@
 import addIcon from "@expo/material-symbols/add.xml";
-import dropDownIcon from "@expo/material-symbols/arrow_drop_down.xml";
 import checkIcon from "@expo/material-symbols/check.xml";
 import deleteIcon from "@expo/material-symbols/delete.xml";
-import branchIcon from "@expo/material-symbols/graph_1.xml";
+import chevronIcon from "@expo/material-symbols/keyboard_arrow_down.xml";
 import {
   DropdownMenu,
   DropdownMenuItem,
-  FilledTonalButton,
   HorizontalDivider,
   Icon,
   Text,
+  TextButton,
   useMaterialColors,
 } from "@expo/ui/jetpack-compose";
 import {
@@ -32,14 +31,12 @@ const MENU_ELEVATION = 3;
 const MENU_WIDTH = 220;
 /** The active Worktree's band, inset 4 dp in the menu. */
 const BAND_CORNER = 12;
-/** Material's small icon in a button, which keeps the name leading. */
-const SYMBOL = 18;
-/** The arrow's glyph draws inside its box, so the box sits close to the button's end. */
-const PADDING = { start: 16, top: 0, end: 8, bottom: 0 };
+/** The chevron's glyph draws inside its box, so the box sits close to the button's end. */
+const PADDING = { start: 12, top: 0, end: 4, bottom: 0 };
 
 /**
- * The top app bar's title in a Workspace with Worktrees: a tonal button with the Worktree symbol,
- * the active Worktree's name in the title's type, and a dropdown arrow. It sits where Material puts
+ * The top app bar's title in a Workspace with Worktrees: a text button with the active Worktree's
+ * name in the title's type and a chevron. It has no fill at rest; its ripple answers a touch. It sits where Material puts
  * a title, at the start, and fits its name up to the room the bar leaves, where a long name
  * truncates. The Workspace's name is left out, and TalkBack says it. A tap opens the Worktree menu:
  * New Worktree and Remove Worktree, then the Worktrees with the active one filled. No item is red.
@@ -66,14 +63,11 @@ export function HeaderTitle({ name, menu }: { name: string; menu: WorktreeMenu }
       shadowElevation={MENU_ELEVATION}
     >
       <DropdownMenu.Trigger>
-        <FilledTonalButton
+        <TextButton
           enabled={connected}
           onClick={() => setExpanded(true)}
-          // The bar's buttons take this fill, so the title reads as one of its controls.
-          colors={{
-            containerColor: material.surfaceContainerHigh,
-            contentColor: material.onSurface,
-          }}
+          // In the title's color, not the accent a text button takes.
+          colors={{ contentColor: material.onSurface }}
           contentPadding={PADDING}
           modifiers={[
             semantics({
@@ -81,18 +75,21 @@ export function HeaderTitle({ name, menu }: { name: string; menu: WorktreeMenu }
             }),
           ]}
         >
-          <Icon source={branchIcon} size={SYMBOL} contentDescription={undefined} />
           <Text
             maxLines={1}
             overflow="ellipsis"
             style={{ typography: "titleLarge" }}
             // The button's description says the name with the Workspace's.
-            modifiers={[padding(8, 0, 0, 0), shrinkToFit(), hiddenFromAccessibility()]}
+            modifiers={[padding(0, 0, 4, 0), shrinkToFit(), hiddenFromAccessibility()]}
           >
             {menu.active.name}
           </Text>
-          <Icon source={dropDownIcon} contentDescription={undefined} />
-        </FilledTonalButton>
+          <Icon
+            source={chevronIcon}
+            tint={material.onSurfaceVariant}
+            contentDescription={undefined}
+          />
+        </TextButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Items>
         <DropdownMenuItem

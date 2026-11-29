@@ -22,21 +22,21 @@ describe("a card swiped aside", () => {
 
     const settled = settle(swipes, ["a", "b"], waiting());
 
-    expect(settled).toEqual({ aside: [], back: { a: 1 } });
+    expect(settled).toEqual({ aside: [], kept: [], back: { a: 1 } });
   });
 
   it("comes back at once when its close waits on nothing", () => {
     const settled = settle(swipedAside(NO_SWIPES, "a"), ["a"], waiting());
 
-    expect(settled).toEqual({ aside: [], back: { a: 1 } });
+    expect(settled).toEqual({ aside: [], kept: [], back: { a: 1 } });
   });
 
   it("does not come back once it leaves the list, and is forgotten", () => {
-    const swipes: Swipes = { aside: ["a"], back: { a: 2, b: 1 } };
+    const swipes: Swipes = { aside: ["a"], kept: ["a"], back: { a: 2, b: 1 } };
 
     const settled = settle(swipes, ["b"], waiting());
 
-    expect(settled).toEqual({ aside: [], back: { b: 1 } });
+    expect(settled).toEqual({ aside: [], kept: [], back: { b: 1 } });
   });
 
   it("comes back again after a second swipe", () => {
@@ -52,6 +52,28 @@ describe("a card swiped aside", () => {
 
     const settled = settle(swipes, ["a", "b"], waiting("b"));
 
-    expect(settled).toEqual({ aside: ["b"], back: { a: 1 } });
+    expect(settled).toEqual({ aside: ["b"], kept: [], back: { a: 1 } });
+  });
+});
+
+describe("a card whose close asked", () => {
+  it("keeps its place while aside, though its close stops asking", () => {
+    const swipes = settle(swipedAside(NO_SWIPES, "a", true), ["a", "b"], waiting("a"));
+
+    expect(swipes.kept).toEqual(["a"]);
+  });
+
+  it("gives up its place record once it comes back, as on Cancel", () => {
+    const swipes = settle(swipedAside(NO_SWIPES, "a", true), ["a"], waiting("a"));
+
+    const settled = settle(swipes, ["a"], waiting());
+
+    expect(settled).toEqual({ aside: [], kept: [], back: { a: 1 } });
+  });
+
+  it("is forgotten once it leaves the list", () => {
+    const swipes = settle(swipedAside(NO_SWIPES, "a", true), ["a"], waiting("a"));
+
+    expect(settle(swipes, [], waiting("a"))).toEqual({ aside: [], kept: [], back: {} });
   });
 });

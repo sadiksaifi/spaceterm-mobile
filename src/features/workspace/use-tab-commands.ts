@@ -388,12 +388,18 @@ function flightId(failure: TabFailure): string {
   }
 }
 
-/** Whether what `alert` asks about is listed, unchanged. */
+/**
+ * Whether what `alert` asks about is listed, unchanged, under the name the alert shows. A command
+ * that ends can rename the Tab or Pane without changing its revision.
+ */
 function current(workspace: Workspace, alert: TabAlert): boolean {
   const tab = workspace.tabs.find((each) => each.id === alert.tab.id);
-  if (alert.kind === "close-tab") return tab !== undefined && tab.revision === alert.tab.revision;
+  if (alert.kind === "close-tab")
+    return tab !== undefined && tab.revision === alert.tab.revision && tab.name === alert.tab.name;
   const pane = tab?.panes.find((each) => each.id === alert.pane.id);
-  return pane !== undefined && pane.revision === alert.pane.revision;
+  return (
+    pane !== undefined && pane.revision === alert.pane.revision && pane.name === alert.pane.name
+  );
 }
 
 /** A refusal for a Tab or Pane that has gone offers nothing to try again. */

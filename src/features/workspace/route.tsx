@@ -8,7 +8,7 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Workspace } from "@/shared/machines/model";
 
 import { newTabAction, takeNewTab } from "./entry";
-import { killState } from "./kill-state";
+import { killState, staleKill } from "./kill-state";
 import { workspaceView } from "./model";
 import WorkspaceScreen from "./screen";
 import { usePanePreviews } from "./use-pane-previews";
@@ -59,18 +59,18 @@ export default function WorkspaceRoute() {
           workspace: shown,
           connection: view.kind === "unreachable" ? view.state : "connected",
         });
-  const kill = killState(alerts, row, view.kind === "tabs");
+  // A Kill alert from the Workspaces sheet may name another Workspace than this one.
+  const stale = staleKill(alerts.alert, rows);
   const closeStaleKill = useEffectEvent(() => alerts.cancel());
   useEffect(() => {
-    if (kill === "stale") closeStaleKill();
-  }, [kill]);
+    if (stale) closeStaleKill();
+  }, [stale]);
   const commands = useTabCommands({
     client,
     machineId,
     workspace: shown ?? EMPTY,
     onKill: () => row && alerts.handlers.onKillWorkspace?.(row),
-    // A stale Kill alert is closing, so the card swiped toward it comes back.
-    kill: kill === "stale" ? "none" : kill,
+    kill: killState(alerts, row, stale),
     connected: view.kind === "tabs",
   });
 

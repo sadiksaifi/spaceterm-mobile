@@ -181,6 +181,34 @@ describe("a close that waits", () => {
     expect(result.current.closing(running.id)).toBe(false);
   });
 
+  it("closes the alert, and stops waiting, once the name it shows changes", async () => {
+    const running = pane("y", { name: "expo start", running: true, revision: "1" });
+    const named = { ...tab("named", [running]), name: "expo start", revision: "1" };
+    const { result, rerender } = await render({}, [idle, named]);
+
+    await act(async () => result.current.closeTab(named));
+    expect(result.current.closing(named.id)).toBe(true);
+    // The command ends: the Tab and its Pane take the shell's name at the same revisions.
+    const ended = { ...running, name: "zsh", running: false };
+    await rerender({ listed: workspace([idle, { ...named, name: "zsh", panes: [ended] }]) });
+
+    expect(result.current.alert).toBeNull();
+    expect(result.current.closing(named.id)).toBe(false);
+  });
+
+  it("closes a Pane's alert once the Pane's name changes", async () => {
+    const running = pane("y", { name: "expo start", running: true, revision: "1" });
+    const split = tab("split", [pane("x"), running]);
+    const { result, rerender } = await render({}, [idle, split]);
+
+    await act(async () => result.current.closePane(split, running));
+    await rerender({
+      listed: workspace([idle, { ...split, panes: [pane("x"), { ...running, name: "zsh" }] }]),
+    });
+
+    expect(result.current.alert).toBeNull();
+  });
+
   it("closes the alert, and stops waiting, once the Machine disconnects", async () => {
     const { result, rerender } = await render({});
     const listed = workspace([idle, busy]);

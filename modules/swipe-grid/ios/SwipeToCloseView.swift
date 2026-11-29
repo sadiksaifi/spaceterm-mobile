@@ -17,8 +17,9 @@ final class SwipeToCloseProps: UIBaseViewProps {
  * A card that a drag to the left picks up and closes, as a tab card in Safari's tab overview. As
  * the drag starts the card grows a little, casts a shadow and draws above its neighbors; it follows
  * the finger sideways and drifts a little up or down with it. Let go past `closeFraction` of its
- * width, or flung faster than `flingSpeed`, it slides off the screen, stays there, and reports
- * `onSwipe`; once it is off, the cards after it close up, unless it `keepsPlace`. Short of that it
+ * width, or flung faster than `flingSpeed`, it slides off the screen and stays there. Once it is
+ * off, it reports `onSwipe` and the cards after it close up, unless it `keepsPlace`, so a close the
+ * Machine answers fast cannot cut the slide short. Short of that it
  * springs back and settles in the same spring, and a drag that catches it on the way picks it up
  * where it is drawn. A drag that starts to the right, or mostly up or down, never moves it, so the
  * scroll view, a sheet's swipe down, and the system's back swipe keep it. The caller puts the card
@@ -42,6 +43,8 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
   /** The card went aside and is off the screen, or faded out. */
   @State private var off = false
   @State private var width: CGFloat = 0
+  /** Where the card's right edge rests, in the window, from which it is off once it passes x 0. */
+  @State private var right: CGFloat = 0
   /** Counts the card's motions, so a motion that was replaced does nothing when it ends. */
   @State private var motion = 0
   /** Where the card is drawn, and where the drag under way started. Read, never drawn. */
@@ -56,6 +59,8 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
   private static let away: CGFloat = 2.5
   /** How far a drag past the resting place moves the card, as a share of the drag. */
   private static let resistance: CGFloat = 0.2
+  /** How far the lifted card's shadow reaches past its edge. */
+  private static let shadowReach: CGFloat = 16
   /** Measured from Safari's tab overview: a picked-up card is 9% larger. */
   private static let liftScale: CGFloat = 1.09
   /** Measured from Safari's tab overview: the card is fully picked up about 85 ms into the drag. */
@@ -69,10 +74,11 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
       Children()
     }
     .scaleEffect(lifted && !reduceMotion ? Self.liftScale : 1)
-    .shadow(color: .black.opacity(lifted ? 0.3 : 0), radius: 16, y: 8)
+    .shadow(color: .black.opacity(lifted ? 0.3 : 0), radius: Self.shadowReach, y: 8)
     .modifier(Offsetting(lead: lead, drift: reduceMotion ? 0 : drift, drawn: drawn))
     .opacity(reduceMotion && aside ? 0 : 1)
     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+    .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).maxX }) { right = $0 }
     .gesture(
       LeftPan(
         enabled: props.enabled && !aside,
@@ -119,13 +125,22 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
     guard width > 0, far || flung else { return comeBack(speed: speed) }
     motion += 1
     let mine = motion
-    // Measured from Safari's tab overview: the other cards move once the card is off the screen.
-    let gone = { if motion == mine { off = true } }
+    // Measured from Safari's tab overview: the other cards move within a few frames of the card
+    // leaving the screen. The close goes out then too.
+    let gone = {
+      guard motion == mine, !off else { return }
+      off = true
+      props.onSwipe()
+    }
     if reduceMotion {
       // It fades where the finger left it.
       withAnimation(.easeOut(duration: 0.2)) { aside = true } completion: { gone() }
     } else {
       let target = width * Self.away
+      // The spring's tail runs long after the card has left, so the card reports leaving from the
+      // frame that draws it past the edge, and the completion only backs that up.
+      drawn.offAt = right + width * (Self.liftScale - 1) / 2 + Self.shadowReach
+      drawn.onOff = gone
       // The slide starts at the finger's speed.
       let relative = speed / max(target - lead, 1)
       withAnimation(.interpolatingSpring(duration: 0.35, bounce: 0, initialVelocity: relative)) {
@@ -135,13 +150,14 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
         gone()
       }
     }
-    props.onSwipe()
   }
 
   private func comeBack(speed: CGFloat) {
     motion += 1
     let mine = motion
     off = false
+    drawn.offAt = nil
+    drawn.onOff = nil
     let settled = {
       if motion == mine { raised = false }
     }
@@ -177,15 +193,20 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
   }
 }
 
-/** Where the card is drawn, frame by frame, and where the drag under way started, in finger terms. */
+/**
+ * Where the card is drawn, frame by frame, and where the drag under way started, in finger terms.
+ * `onOff` runs once, from the first frame that draws the card `offAt` or further to the left.
+ */
 private final class Drawn {
   var lead: CGFloat = 0
   var drift: CGFloat = 0
   var startLeft: CGFloat = 0
   var startDown: CGFloat = 0
+  var offAt: CGFloat?
+  var onOff: (() -> Void)?
 }
 
-/** Offsets the card and notes where each frame of an animation draws it. */
+/** Offsets the card, notes where each frame of an animation draws it, and runs `onOff`. */
 private struct Offsetting: ViewModifier, Animatable {
   var lead: CGFloat
   var drift: CGFloat
@@ -202,6 +223,12 @@ private struct Offsetting: ViewModifier, Animatable {
   func body(content: Content) -> some View {
     drawn.lead = lead
     drawn.drift = drift
+    if let at = drawn.offAt, lead >= at, let then = drawn.onOff {
+      drawn.offAt = nil
+      drawn.onOff = nil
+      // State changes wait until this frame is drawn.
+      DispatchQueue.main.async(execute: then)
+    }
     return content.offset(x: -lead, y: drift)
   }
 }

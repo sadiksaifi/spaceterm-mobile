@@ -344,6 +344,20 @@ describe("the Panes sheet", () => {
     await rerender({ listed: workspace([idle, tab("other")]) });
     expect(result.current.panes).toBeNull();
   });
+
+  it("ignores a late close of an earlier Tab's sheet", async () => {
+    const other = tab("other", [pane("o1"), pane("o2")]);
+    const { result } = await render({}, [idle, busy, other]);
+
+    await act(async () => result.current.openTab(busy));
+    await act(async () => result.current.closePanes(busy.id));
+    await act(async () => result.current.openTab(other));
+    await act(async () => result.current.closePanes(busy.id));
+    expect(result.current.panes?.id).toBe("other");
+
+    await act(async () => result.current.closePanes(other.id));
+    expect(result.current.panes).toBeNull();
+  });
 });
 
 describe("picking a Worktree", () => {

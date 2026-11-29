@@ -45,7 +45,8 @@ export function PanesSheet({
   return (
     <ModalBottomSheet
       ref={sheet}
-      onDismissRequest={commands.closePanes}
+      // Both closes name their Tab, so a late one cannot close the sheet of the next Tab.
+      onDismissRequest={() => commands.closePanes(tab.id)}
       containerColor={material.surfaceContainerLow}
       skipPartiallyExpanded
     >
@@ -80,7 +81,9 @@ export function PanesSheet({
             onSwiped={(card) => {
               if (!endsSheet(tab, card)) return;
               setEnding(true);
-              void (sheet.current?.hide() ?? Promise.resolve()).then(commands.closePanes);
+              void (sheet.current?.hide() ?? Promise.resolve()).then(() =>
+                commands.closePanes(tab.id),
+              );
             }}
           />
         </Column>

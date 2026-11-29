@@ -69,7 +69,6 @@ export function PanesSheet({
     };
   });
   const { shown, swipes, onAdd, dismiss } = usePanesSheet(tab, cards, commands, within);
-  const full = shown !== null && fullFor === shown.id;
   // From the cards the grid draws, so a Pane that leaves mid-slide resizes the sheet only once
   // its card is off.
   const fitting =
@@ -88,6 +87,8 @@ export function PanesSheet({
   }
   const drawn = shown ?? seen?.tab ?? null;
   const fit = fitting || seen?.fit;
+  // A closing sheet the person pulled to the full height stays there on its way out.
+  const full = drawn !== null && fullFor === drawn.id;
   return (
     <BottomSheet
       isPresented={shown !== null}

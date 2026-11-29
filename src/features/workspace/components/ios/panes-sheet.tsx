@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { Tab } from "@/shared/machines/model";
 
-import { useSwipeToClose } from "../../swipe-close";
+import { useSheetSwipes } from "../../swipe-close";
 import { text } from "../../text";
 import type { Screens } from "../../use-pane-previews";
 import type { TabCommands } from "../../use-tab-commands";
@@ -30,7 +30,7 @@ const SHEET_INSET = 8;
 
 /**
  * The Panes of one Tab, in the grid the Tabs use, with New Pane last. It stays open as Panes
- * come and go, and closes when its Tab does.
+ * come and go, and closes when its Tab does, once the swiped card of its last Pane is off.
  */
 export function PanesSheet({
   tab,
@@ -51,7 +51,6 @@ export function PanesSheet({
   // As tall as its Panes, up to the full height.
   // The Tab whose sheet the person pulled to the full height; it stays there for that Tab.
   const [fullFor, setFullFor] = useState<string | null>(null);
-  const full = tab !== null && fullFor === tab.id;
   const cards: Card[] = (tab === null ? [] : tab.panes).map((pane) => {
     const close = { onPress: () => tab !== null && commands.closePane(tab, pane) };
     return {
@@ -66,16 +65,17 @@ export function PanesSheet({
       menu: menuItem(text.closePane, "xmark", close, true),
     };
   });
-  const swipes = useSwipeToClose(
+  const { shown, swipes, dismiss } = useSheetSwipes(
+    tab,
     cards,
     // Closing the last Pane closes its Tab, which may ask first.
     (key) => commands.closing(key) || (tab !== null && commands.closing(tab.id)),
-    tab?.id,
   );
+  const full = shown !== null && fullFor === shown.id;
   // From the cards the grid draws, so a Pane that leaves mid-slide resizes the sheet only once
   // its card is off.
   const fit =
-    tab &&
+    shown &&
     PADDING_TOP +
       HEADER +
       SPACING +
@@ -84,10 +84,11 @@ export function PanesSheet({
       bottom;
   return (
     <BottomSheet
-      isPresented={tab !== null}
+      isPresented={shown !== null}
       onIsPresentedChange={(presented) => {
         if (presented) return;
         setFullFor(null);
+        dismiss();
         commands.closePanes();
       }}
     >
@@ -97,12 +98,12 @@ export function PanesSheet({
             // Selected explicitly, so a grid that grows a row takes the new height.
             selection: full || !fit ? "large" : { height: fit },
             onSelectionChange: (detent) =>
-              setFullFor(detent === "large" ? (tab?.id ?? null) : null),
+              setFullFor(detent === "large" ? (shown?.id ?? null) : null),
           }),
           presentationDragIndicator("visible"),
         ]}
       >
-        {tab &&
+        {shown &&
           alertsView(
             // A picked-up card grows and drifts past the scroll view's edges; the sheet's own
             // edges clip it, and the sheet has no header for a scrolled card to cross.
@@ -124,7 +125,7 @@ export function PanesSheet({
                   width={width}
                   swipes={swipes}
                   addLabel={text.newPane}
-                  onAdd={() => commands.newPane(tab)}
+                  onAdd={() => commands.newPane(shown)}
                 />
               </VStack>
             </ScrollView>,

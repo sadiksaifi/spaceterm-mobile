@@ -18,6 +18,7 @@ import {
   clipShape,
   clipped,
   contentShape,
+  disabled,
   fixedSize,
   font,
   foregroundStyle,
@@ -228,7 +229,10 @@ function AddTile({
   height: number;
 }) {
   return (
-    <Button onPress={onAdd} modifiers={[buttonStyle("plain"), accessibilityLabel(label)]}>
+    <Button
+      onPress={onAdd}
+      modifiers={[buttonStyle("plain"), disabled(!onAdd), accessibilityLabel(label)]}
+    >
       {/* The whole tile takes taps, not only what it draws. */}
       <VStack
         alignment="leading"

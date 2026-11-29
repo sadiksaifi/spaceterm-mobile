@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 /**
  * The cards a swipe sent aside, and how many times each came back. A native card stays aside
@@ -90,8 +90,11 @@ const OFF_DEADLINE_MS = 1000;
 type Held<T> = {
   scope: string;
   swipes: Swipes;
-  /** The cards as they were swiped, and where, for one that leaves the list while it slides. */
-  swiped: Readonly<Record<string, { card: T; index: number }>>;
+  /**
+   * The cards as they were swiped, and where, for one that leaves the list while it slides.
+   * `attempt` names the swipe, so a fallback lets go only the swipe that set it.
+   */
+  swiped: Readonly<Record<string, { card: T; index: number; attempt: number }>>;
 };
 
 /**
@@ -108,6 +111,7 @@ export function useSwipeToClose<T extends SwipeCard>(
   scope = "",
 ) {
   const [held, setHeld] = useState<Held<T>>({ scope, swipes: NO_SWIPES, swiped: {} });
+  const attempts = useRef(0);
   const current: Held<T> = held.scope === scope ? held : { scope, swipes: NO_SWIPES, swiped: {} };
   const keys = cards.map((card) => card.key);
   // Settled during render, so a close that waits on nothing brings its card back in the render
@@ -117,8 +121,11 @@ export function useSwipeToClose<T extends SwipeCard>(
   const leaving = settled.sliding.flatMap((key) =>
     !keys.includes(key) && current.swiped[key] ? [current.swiped[key]] : [],
   );
-  const off = (key: string) =>
+  // Without `attempt`, any swipe of the card; with it, only that swipe, so the fallback of a swipe
+  // the Machine refused does not let go of the next swipe of the same card.
+  const off = (key: string, attempt?: number) =>
     setHeld((all) => {
+      if (attempt !== undefined && all.swiped[key]?.attempt !== attempt) return all;
       if (!(key in all.swiped) && !all.swipes.sliding.includes(key)) return all;
       const swiped = { ...all.swiped };
       delete swiped[key];
@@ -128,16 +135,17 @@ export function useSwipeToClose<T extends SwipeCard>(
     shown: withLeaving(cards, leaving),
     /** As the card at `index` is let go past the threshold; its close goes out at once. */
     onSwipe(card: T, index: number) {
+      const attempt = ++attempts.current;
       setHeld((all) => ({
         ...all,
         swipes: swipedAside(all.swipes, card.key, card.asks),
-        swiped: { ...all.swiped, [card.key]: { card, index } },
+        swiped: { ...all.swiped, [card.key]: { card, index, attempt } },
       }));
-      setTimeout(() => off(card.key), OFF_DEADLINE_MS);
+      setTimeout(() => off(card.key, attempt), OFF_DEADLINE_MS);
       card.onClose();
     },
     /** Once the card is off the screen, or faded out. */
-    onOff: off,
+    onOff: (key: string) => off(key),
     resetToken: (key: string) => settled.back[key] ?? 0,
     /**
      * Before the swipe, whether the card's close `asks`; after it, whether it asked. A card whose

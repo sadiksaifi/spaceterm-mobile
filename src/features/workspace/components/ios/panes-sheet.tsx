@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { Tab } from "@/shared/machines/model";
 
-import { useSwipeToClose } from "../../swipe-close";
+import { usePanesSheet } from "../../panes-sheet";
 import { text } from "../../text";
 import type { Screens } from "../../use-pane-previews";
 import type { TabCommands } from "../../use-tab-commands";
@@ -30,15 +30,18 @@ const SHEET_INSET = 8;
 
 /**
  * The Panes of one Tab, in the grid the Tabs use, with New Pane last. It stays open as Panes
- * come and go, and closes when its Tab does.
+ * come and go, and closes when its Tab does, or as the swiped card of its last Pane leaves.
  */
 export function PanesSheet({
   tab,
+  within,
   commands,
   screens,
   alertsView,
 }: {
   tab: Tab | null;
+  /** The Workspace on the screen while its Machine is connected, else `null`. */
+  within: string | null;
   commands: TabCommands;
   /** The Panes' last screens, by Pane. */
   screens: Screens;
@@ -51,7 +54,6 @@ export function PanesSheet({
   // As tall as its Panes, up to the full height.
   // The Tab whose sheet the person pulled to the full height; it stays there for that Tab.
   const [fullFor, setFullFor] = useState<string | null>(null);
-  const full = tab !== null && fullFor === tab.id;
   const cards: Card[] = (tab === null ? [] : tab.panes).map((pane) => {
     const close = { onPress: () => tab !== null && commands.closePane(tab, pane) };
     return {
@@ -66,28 +68,34 @@ export function PanesSheet({
       menu: menuItem(text.closePane, "xmark", close, true),
     };
   });
-  const swipes = useSwipeToClose(
-    cards,
-    // Closing the last Pane closes its Tab, which may ask first.
-    (key) => commands.closing(key) || (tab !== null && commands.closing(tab.id)),
-    tab?.id,
-  );
+  const { shown, swipes, onAdd, dismiss } = usePanesSheet(tab, cards, commands, within);
   // From the cards the grid draws, so a Pane that leaves mid-slide resizes the sheet only once
   // its card is off.
-  const fit =
-    tab &&
+  const fitting =
+    shown &&
     PADDING_TOP +
       HEADER +
       SPACING +
       cardGridHeight(swipes.shown.length, width) +
       PADDING_BOTTOM -
       bottom;
+  // The Tab and height the sheet showed last. A closing sheet keeps both, so it slides away as it
+  // was, and does not grow to the full height or draw an empty grid on its way out.
+  const [seen, setSeen] = useState<{ tab: Tab; fit: number } | null>(null);
+  if (shown && fitting && (seen?.tab !== shown || seen.fit !== fitting)) {
+    setSeen({ tab: shown, fit: fitting });
+  }
+  const drawn = shown ?? seen?.tab ?? null;
+  const fit = fitting || seen?.fit;
+  // A closing sheet the person pulled to the full height stays there on its way out.
+  const full = drawn !== null && fullFor === drawn.id;
   return (
     <BottomSheet
-      isPresented={tab !== null}
+      isPresented={shown !== null}
       onIsPresentedChange={(presented) => {
         if (presented) return;
         setFullFor(null);
+        dismiss();
         commands.closePanes();
       }}
     >
@@ -97,12 +105,12 @@ export function PanesSheet({
             // Selected explicitly, so a grid that grows a row takes the new height.
             selection: full || !fit ? "large" : { height: fit },
             onSelectionChange: (detent) =>
-              setFullFor(detent === "large" ? (tab?.id ?? null) : null),
+              setFullFor(detent === "large" ? (shown?.id ?? null) : null),
           }),
           presentationDragIndicator("visible"),
         ]}
       >
-        {tab &&
+        {drawn &&
           alertsView(
             // A picked-up card grows and drifts past the scroll view's edges; the sheet's own
             // edges clip it, and the sheet has no header for a scrolled card to cross.
@@ -124,7 +132,7 @@ export function PanesSheet({
                   width={width}
                   swipes={swipes}
                   addLabel={text.newPane}
-                  onAdd={() => commands.newPane(tab)}
+                  onAdd={onAdd}
                 />
               </VStack>
             </ScrollView>,

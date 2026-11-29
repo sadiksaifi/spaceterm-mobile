@@ -87,6 +87,7 @@ export function CardGrid({
   addLabel,
   onAdd,
   closing,
+  onSwiped,
 }: {
   cards: readonly Card[];
   /** The Panes' last screens, by Pane. */
@@ -95,6 +96,8 @@ export function CardGrid({
   onAdd: (() => void) | undefined;
   /** Whether the close of the card `key` waits on the person or the Machine. */
   closing: (key: string) => boolean;
+  /** After a swipe, once the card's slide off has settled and its close went out. */
+  onSwiped?: (card: Card) => void;
 }) {
   const swipes = useSwipeToClose(cards, closing);
 
@@ -115,6 +118,7 @@ export function CardGrid({
             swipes.onSwipe(card, index);
             // The card reports the swipe once its slide off has settled, so it is off already.
             swipes.onOff(card.key);
+            onSwiped?.(card);
           }}
         >
           <CardView card={card} screens={screens} />

@@ -145,6 +145,7 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
       <PanesSheet
         screens={props.screens}
         tab={panes}
+        within={connected ? row.key : null}
         commands={commands}
         alertsView={alertsView(panes !== null && !sheet)}
       />

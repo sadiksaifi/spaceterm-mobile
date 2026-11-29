@@ -71,7 +71,8 @@ export type TabCommands = {
   asks: (tab: Tab, pane?: Pane) => boolean;
   /** A Tab with several Panes opens the Panes sheet. A Tab with one Pane is only remembered. */
   openTab: (tab: Tab) => void;
-  closePanes: () => void;
+  /** Closes the Panes sheet, or with `tab`, only while it shows that Tab. */
+  closePanes: (tab?: string) => void;
   newTab: () => void;
   newPane: (tab: Tab) => void;
   closeTab: (tab: Tab) => void;
@@ -308,7 +309,10 @@ export function useTabCommands({
       updateGrid((grid) => remember(grid, tab.id));
       if (tab.panes.length > 1) change((current) => ({ ...current, panes: tab.id }));
     },
-    closePanes: () => change((current) => ({ ...current, panes: null })),
+    closePanes: (tab) =>
+      change((current) =>
+        tab === undefined || current.panes === tab ? { ...current, panes: null } : current,
+      ),
     newTab,
     newPane,
     closeTab,

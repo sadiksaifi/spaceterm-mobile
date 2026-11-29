@@ -1,10 +1,18 @@
-import { Box, Column, ModalBottomSheet, Text, useMaterialColors } from "@expo/ui/jetpack-compose";
+import {
+  Box,
+  Column,
+  ModalBottomSheet,
+  Text,
+  useMaterialColors,
+  type ModalBottomSheetRef,
+} from "@expo/ui/jetpack-compose";
 import { fillMaxWidth, padding, verticalScroll } from "@expo/ui/jetpack-compose/modifiers";
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { heading } from "@/modules/compose-modifiers";
 import type { Tab } from "@/shared/machines/model";
 
+import { endsSheet } from "../../panes-sheet";
 import { text } from "../../text";
 import type { Screens } from "../../use-pane-previews";
 import type { TabCommands } from "../../use-tab-commands";
@@ -15,7 +23,7 @@ const SHEET_BOTTOM = 16;
 
 /**
  * The Panes of one Tab, in the grid the Tabs use, with New Pane last. It stays open as Panes
- * come and go, and closes when its Tab does.
+ * come and go, and closes when its Tab does, or as the swiped card of its last Pane leaves.
  */
 export function PanesSheet({
   tab,
@@ -31,9 +39,14 @@ export function PanesSheet({
   snackbar: ReactNode;
 }) {
   const material = useMaterialColors();
+  const sheet = useRef<ModalBottomSheetRef>(null);
+  // The sheet slides away after a swipe that `endsSheet`; New Pane waits for nothing meanwhile.
+  const [ending, setEnding] = useState(false);
   return (
     <ModalBottomSheet
-      onDismissRequest={commands.closePanes}
+      ref={sheet}
+      // Both closes name their Tab, so a late one cannot close the sheet of the next Tab.
+      onDismissRequest={() => commands.closePanes(tab.id)}
       containerColor={material.surfaceContainerLow}
       skipPartiallyExpanded
     >
@@ -62,9 +75,16 @@ export function PanesSheet({
               };
             })}
             addLabel={text.newPane}
-            onAdd={() => commands.newPane(tab)}
+            onAdd={ending ? undefined : () => commands.newPane(tab)}
             // Closing the last Pane closes its Tab, which may ask first.
             closing={(key) => commands.closing(key) || commands.closing(tab.id)}
+            onSwiped={(card) => {
+              if (!endsSheet(tab, card)) return;
+              setEnding(true);
+              void (sheet.current?.hide() ?? Promise.resolve()).then(() =>
+                commands.closePanes(tab.id),
+              );
+            }}
           />
         </Column>
         {snackbar}

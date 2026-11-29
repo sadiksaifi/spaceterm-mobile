@@ -2,7 +2,7 @@ import ExpoModulesCore
 import ExpoUI
 import SwiftUI
 
-/** An entry of a pill's menu or a button's menu. */
+/** An entry of a pill's menu. */
 struct PillAction: Record {
   @Field var id: String = ""
   @Field var label: String = ""
@@ -12,8 +12,6 @@ struct PillAction: Record {
   @Field var disabled: Bool = false
   /** A divider goes above it. */
   @Field var divided: Bool = false
-  /** Present for one of a set of choices, which the menu shows with a check while true. */
-  @Field var checked: Bool?
 }
 
 struct Pill: Record {
@@ -22,11 +20,10 @@ struct Pill: Record {
   @Field var actions: [PillAction] = []
 }
 
-/** A round glass button beside the pills. With a menu, it opens the menu instead of acting. */
+/** A round glass button beside the pills. */
 struct BarButton: Record {
   @Field var systemImage: String = ""
   @Field var label: String = ""
-  @Field var menu: [PillAction]?
   @Field var disabled: Bool = false
 }
 
@@ -42,8 +39,6 @@ final class PillBarProps: UIBaseViewProps {
   var onAction = EventDispatcher()
   var onLeading = EventDispatcher()
   var onTrailing = EventDispatcher()
-  var onLeadingAction = EventDispatcher()
-  var onTrailingAction = EventDispatcher()
 }
 
 /**
@@ -190,14 +185,14 @@ struct PillBarView: ExpoSwiftUI.View {
     let held = drag != nil
     return HStack(spacing: 0) {
       if let leading = props.leading {
-        button(leading) { props.onLeading() } choose: { props.onLeadingAction(["action": $0]) }
+        button(leading) { props.onLeading() }
           .frame(width: held ? 0 : Self.height + Self.gap, alignment: .leading)
           .offset(x: held ? -(Self.height + Self.gap) : 0)
           .opacity(held ? 0 : 1)
       }
       capsule
       if let trailing = props.trailing {
-        button(trailing) { props.onTrailing() } choose: { props.onTrailingAction(["action": $0]) }
+        button(trailing) { props.onTrailing() }
           .frame(width: held ? 0 : Self.height + Self.gap, alignment: .trailing)
           .offset(x: held ? Self.height + Self.gap : 0)
           .opacity(held ? 0 : 1)
@@ -211,27 +206,17 @@ struct PillBarView: ExpoSwiftUI.View {
   }
 
   /** A held capsule takes the buttons' room, so they slide off to the sides. */
-  private func button(
-    _ button: BarButton, action: @escaping () -> Void, choose: @escaping (String) -> Void
-  ) -> some View {
+  private func button(_ button: BarButton, action: @escaping () -> Void) -> some View {
     // An icon-only label names the control, so the symbol is not read as a second element.
     let icon = Label(button.label, systemImage: button.systemImage)
       .labelStyle(.iconOnly)
       .font(.system(size: 20, weight: .medium))
       .frame(width: Self.height - 16, height: Self.height - 16)
-    return Group {
-      if let menu = button.menu {
-        Menu { entries(menu, choose: choose) } label: { icon }
-          .menuStyle(.button)
-          .menuIndicator(.hidden)
-      } else {
-        Button(action: action) { icon }
-      }
-    }
-    .buttonStyle(.glass)
-    .buttonBorderShape(.circle)
-    .disabled(button.disabled)
-    .frame(width: Self.height, height: Self.height)
+    return Button(action: action) { icon }
+      .buttonStyle(.glass)
+      .buttonBorderShape(.circle)
+      .disabled(button.disabled)
+      .frame(width: Self.height, height: Self.height)
   }
 
   private var capsule: some View {
@@ -371,21 +356,16 @@ struct PillBarView: ExpoSwiftUI.View {
   private func entries(_ actions: [PillAction], choose: @escaping (String) -> Void) -> some View {
     ForEach(actions, id: \.id) { action in
       if action.divided { Divider() }
-      if let checked = action.checked {
-        Toggle(action.label, isOn: Binding(get: { checked }, set: { _ in choose(action.id) }))
-          .disabled(action.disabled)
-      } else {
-        Button(role: action.destructive ? .destructive : nil) {
-          choose(action.id)
-        } label: {
-          if action.systemImage.isEmpty {
-            Text(action.label)
-          } else {
-            Label(action.label, systemImage: action.systemImage)
-          }
+      Button(role: action.destructive ? .destructive : nil) {
+        choose(action.id)
+      } label: {
+        if action.systemImage.isEmpty {
+          Text(action.label)
+        } else {
+          Label(action.label, systemImage: action.systemImage)
         }
-        .disabled(action.disabled)
       }
+      .disabled(action.disabled)
     }
   }
 

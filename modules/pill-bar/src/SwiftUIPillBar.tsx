@@ -3,7 +3,7 @@ import { createViewModifierEventListener } from "@expo/ui/swift-ui/modifiers";
 import { requireNativeView } from "expo";
 import type { ReactNode } from "react";
 
-/** An entry of a pill's menu or a button's menu. */
+/** An entry of a pill's menu. */
 export type PillAction = {
   id: string;
   label: string;
@@ -13,26 +13,20 @@ export type PillAction = {
   disabled?: boolean;
   /** A divider goes above it. */
   divided?: boolean;
-  /** Present for one of a set of choices, which the menu shows with a check while true. */
-  checked?: boolean;
 };
 
 export type Pill = { key: string; name: string; actions: readonly PillAction[] };
 
-/** A round glass button beside the pills, which acts on a tap or opens its menu. */
+/** A round glass button beside the pills, which acts on a tap. */
 export type BarButton = {
   /** An SF Symbol. */
   systemImage: string;
   label: string;
   disabled?: boolean;
-} & (
-  | { onPress: () => void; menu?: never; onAction?: never }
-  | { menu: readonly PillAction[]; onAction: (action: string) => void; onPress?: never }
-);
-
-type NativeButton = Pick<BarButton, "systemImage" | "label" | "disabled"> & {
-  menu?: readonly PillAction[];
+  onPress: () => void;
 };
+
+type NativeButton = Omit<BarButton, "onPress">;
 
 export type PillBarProps = CommonViewModifierProps & {
   pills: readonly Pill[];
@@ -64,8 +58,6 @@ type NativeProps = CommonViewModifierProps & {
   onAction: (event: { nativeEvent: { key: string; action: string } }) => void;
   onLeading: () => void;
   onTrailing: () => void;
-  onLeadingAction: (event: { nativeEvent: { action: string } }) => void;
-  onTrailingAction: (event: { nativeEvent: { action: string } }) => void;
 };
 
 const NativePillBar = requireNativeView<NativeProps>("SpaceTermPillBar", "PillBarView");
@@ -94,15 +86,13 @@ export function PillBar({
       trailing={trailing && native(trailing)}
       onSelect={({ nativeEvent }) => onSelect(nativeEvent.key)}
       onAction={({ nativeEvent }) => onAction(nativeEvent.key, nativeEvent.action)}
-      onLeading={() => leading?.onPress?.()}
-      onTrailing={() => trailing?.onPress?.()}
-      onLeadingAction={({ nativeEvent }) => leading?.onAction?.(nativeEvent.action)}
-      onTrailingAction={({ nativeEvent }) => trailing?.onAction?.(nativeEvent.action)}
+      onLeading={() => leading?.onPress()}
+      onTrailing={() => trailing?.onPress()}
     />
   );
 }
 
-/** The button without its callbacks, which the native view cannot take. */
-function native({ systemImage, label, disabled, menu }: BarButton): NativeButton {
-  return { systemImage, label, disabled, menu };
+/** The button without its callback, which the native view cannot take. */
+function native({ systemImage, label, disabled }: BarButton): NativeButton {
+  return { systemImage, label, disabled };
 }

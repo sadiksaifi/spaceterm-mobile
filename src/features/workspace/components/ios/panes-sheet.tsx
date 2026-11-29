@@ -89,16 +89,12 @@ export function PanesSheet({
     };
   });
   const { shown, swipes, onAdd, dismiss } = usePanesSheet(tab, cards, commands, within);
-  // From the cards the grid draws, so a Pane that leaves mid-slide resizes the sheet only once
-  // its card is off.
+  // From the cards that hold a place in the grid, so the sheet shrinks as a card's slide off ends,
+  // with the grid, and not when the Machine drops its Pane. With none, the sheet is closing.
   const fitting =
     shown &&
-    PADDING_TOP +
-      HEADER +
-      SPACING +
-      cardGridHeight(swipes.shown.length, width) +
-      PADDING_BOTTOM -
-      bottom;
+    swipes.placed > 0 &&
+    PADDING_TOP + HEADER + SPACING + cardGridHeight(swipes.placed, width) + PADDING_BOTTOM - bottom;
   // The Tab and height the sheet showed last. A closing sheet keeps both, so it slides away as it
   // was, and does not grow to the full height or draw an empty grid on its way out.
   const [seen, setSeen] = useState<{ tab: Tab; fit: number } | null>(null);

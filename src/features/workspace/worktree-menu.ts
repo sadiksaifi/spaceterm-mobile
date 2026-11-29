@@ -16,17 +16,10 @@ export type WorktreeMenu = {
 };
 
 /**
- * The branch the header shows under the Workspace's name: the active Worktree's, or the branch the
- * Machine reports while it lists no Worktrees. Home rows leave the branch to this header.
- */
-export function headerBranch(view: WorkspaceScreenProps["view"], menu: WorktreeMenu | null) {
-  return menu?.active.name ?? view.workspace.branch ?? null;
-}
-
-/**
  * What the header's title shows. In a Workspace with Worktrees to pick, a control with the active
  * Worktree's name, which opens the Worktree menu; `name` is the Workspace's, for screen readers.
- * Elsewhere the system's title, with the branch under it when the Machine reports one.
+ * Elsewhere the system's title, with the branch under it when the Machine reports one. Home rows
+ * leave the branch to this header.
  */
 export type HeaderTitle =
   | { kind: "pill"; name: string; menu: WorktreeMenu }
@@ -38,7 +31,7 @@ export function headerTitle(
 ): HeaderTitle {
   const name = view.workspace.name;
   return menu === null
-    ? { kind: "plain", name, subtitle: headerBranch(view, null) }
+    ? { kind: "plain", name, subtitle: view.workspace.branch ?? null }
     : { kind: "pill", name, menu };
 }
 

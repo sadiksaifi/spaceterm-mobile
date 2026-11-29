@@ -138,6 +138,7 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
                     })}
                     addLabel={text.newTab}
                     onAdd={commands.newTab}
+                    closing={commands.closing}
                   />
                 </Column>
               ) : (

@@ -5,7 +5,6 @@ import {
   Image,
   Overlay,
   Rectangle,
-  Spacer,
   Text,
   VStack,
   ZStack,
@@ -39,6 +38,7 @@ import { Color } from "expo-router";
 import type { ReactNode } from "react";
 import { useWindowDimensions, type ColorValue } from "react-native";
 
+import { closeAction, SwipeGrid, SwipeToClose } from "@/modules/swipe-grid/swift-ui";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
@@ -46,6 +46,7 @@ import { secondary } from "@/shared/ui/ios/modifiers";
 
 import type { Split } from "../../layout";
 import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
+import { useSwipeToClose } from "../../swipe-close";
 import { useTerminalColors } from "../../terminal";
 import type { Screens } from "../../use-pane-previews";
 
@@ -87,13 +88,15 @@ function cardWidthIn(width: number): number {
 
 /**
  * Cards two to a row, each a snapshot over its name, then the tile that adds one more. The grid
- * of Tabs and the Panes sheet share it.
+ * of Tabs and the Panes sheet share it. A card swipes toward the leading edge to close, the same
+ * as its close button, and stays aside while its close is `closing`.
  */
 export function CardGrid({
   cards,
   screens,
   addLabel,
   onAdd,
+  closing,
   width,
 }: {
   cards: readonly Card[];
@@ -101,36 +104,32 @@ export function CardGrid({
   screens: Screens;
   addLabel: string;
   onAdd: (() => void) | undefined;
+  /** Whether the close of the card `key` waits on the person or the Machine. */
+  closing: (key: string) => boolean;
   /** The width the grid fills. */
   width?: number;
 }) {
   const window = useWindowDimensions();
   const cardWidth = cardWidthIn(width ?? window.width);
   const cardHeight = cardWidth * ASPECT;
-  const tiles: ReactNode[] = [
-    ...cards.map((card) => (
-      <CardView
-        key={card.key}
-        card={card}
-        screens={screens}
-        width={cardWidth}
-        height={cardHeight}
-      />
-    )),
-    <AddTile key="add" label={addLabel} onAdd={onAdd} width={cardWidth} height={cardHeight} />,
-  ];
-  const rows: ReactNode[][] = [];
-  for (let at = 0; at < tiles.length; at += 2) rows.push(tiles.slice(at, at + 2));
+  const swipes = useSwipeToClose(
+    cards.map((card) => card.key),
+    closing,
+  );
 
   return (
-    <VStack alignment="leading" spacing={ROW_GAP} modifiers={[padding({ horizontal: SIDE })]}>
-      {rows.map((pair, index) => (
-        <HStack key={index} alignment="top" spacing={GAP}>
-          {pair}
-          {pair.length === 1 && <Spacer />}
-        </HStack>
+    <SwipeGrid spacing={GAP} rowSpacing={ROW_GAP} modifiers={[padding({ horizontal: SIDE })]}>
+      {cards.map((card) => (
+        <SwipeToClose
+          key={card.key}
+          resetToken={swipes.resetToken(card.key)}
+          onSwipe={() => swipes.onSwipe(card.key, card.onClose)}
+        >
+          <CardView card={card} screens={screens} width={cardWidth} height={cardHeight} />
+        </SwipeToClose>
       ))}
-    </VStack>
+      <AddTile key="add" label={addLabel} onAdd={onAdd} width={cardWidth} height={cardHeight} />
+    </SwipeGrid>
   );
 }
 
@@ -165,6 +164,8 @@ function CardView({
         accessibilityElement("ignore"),
         accessibilityLabel(card.name),
         accessibilityAddTraits(["isButton"]),
+        // The swipe's twin for VoiceOver, beside the close button.
+        closeAction(card.closeLabel, card.onClose),
       ]}
     >
       {card.split && (

@@ -63,6 +63,10 @@ export default function WorkspaceRoute() {
     machineId,
     workspace: shown ?? EMPTY,
     onKill: () => row && alerts.handlers.onKillWorkspace?.(row),
+    killing:
+      row !== null &&
+      ((alerts.alert?.kind === "kill" && alerts.alert.row.key === row.key) ||
+        alerts.underway.get(row.key) === "kill"),
   });
 
   // New Tab from Home or another Workspace's menu runs once the Tabs show.

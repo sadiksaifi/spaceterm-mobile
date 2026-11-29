@@ -111,6 +111,8 @@ export function PanesSheet({
                   })}
                   addLabel={text.newPane}
                   onAdd={() => commands.newPane(tab)}
+                  // Closing the last Pane closes its Tab, which may ask first.
+                  closing={(key) => commands.closing(key) || commands.closing(tab.id)}
                 />
               </VStack>
             </ScrollView>,

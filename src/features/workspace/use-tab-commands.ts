@@ -55,6 +55,12 @@ export type TabCommands = {
   alert: TabAlert | null;
   /** The last refusal, until Try Again or Cancel, and while what it names is still listed. */
   failure: TabFailure | null;
+  /**
+   * Whether a close of the Tab or Pane `id` waits on the person or the Machine: its alert, or the
+   * Kill Workspace that closing the last Tab asks for, is open or under way; the Machine has not
+   * answered; or the Machine closed it and still lists it.
+   */
+  closing: (id: string) => boolean;
   /** A Tab with several Panes opens the Panes sheet. A Tab with one Pane is only remembered. */
   openTab: (tab: Tab) => void;
   closePanes: () => void;
@@ -94,11 +100,14 @@ export function useTabCommands({
   machineId,
   workspace,
   onKill,
+  killing,
 }: {
   client: TabClient;
   machineId: string;
   workspace: Workspace;
   onKill: () => void;
+  /** Whether the Workspace's Kill Workspace alert is open or its Kill is under way. */
+  killing: boolean;
 }): TabCommands {
   const key = `${machineId}/${workspace.id}`;
   const [state, updateGrid] = useGridState(key);
@@ -118,6 +127,16 @@ export function useTabCommands({
   // mounted when it changes Workspace, so each id names its Workspace.
   const inFlight = useRef(new Set<string>());
   const underway = (failure: TabFailure) => inFlight.current.has(`${key}/${flightId(failure)}`);
+  // The Tabs and Panes a close was sent for, by Workspace, until the Machine refuses it. One the
+  // Machine closed stays until it is no longer listed, where `closing` stops reading it.
+  const [sentCloses, setSentCloses] = useState<ReadonlySet<string>>(new Set());
+  const markClosing = (id: string, sent: boolean) =>
+    setSentCloses((all) => {
+      const next = new Set(all);
+      if (sent) next.add(`${key}/${id}`);
+      else next.delete(`${key}/${id}`);
+      return next;
+    });
   const grid = gridView(workspace, state);
   const listedTab = (id: string) => workspace.tabs.find((each) => each.id === id);
 
@@ -159,14 +178,22 @@ export function useTabCommands({
         : { ...grid, expecting: null },
     );
 
-  const sendCloseTab = (tab: Tab, asked: boolean) =>
-    run({ command: "close-tab", tab, asked }, () =>
-      client.closeTab(machineId, workspace, tab, asked),
+  const sendCloseTab = (tab: Tab, asked: boolean) => {
+    markClosing(tab.id, true);
+    run(
+      { command: "close-tab", tab, asked },
+      () => client.closeTab(machineId, workspace, tab, asked),
+      (result) => result.kind === "failed" && markClosing(tab.id, false),
     );
-  const sendClosePane = (tab: Tab, pane: Pane, asked: boolean) =>
-    run({ command: "close-pane", tab, pane, asked }, () =>
-      client.closePane(machineId, workspace, tab, pane, asked),
+  };
+  const sendClosePane = (tab: Tab, pane: Pane, asked: boolean) => {
+    markClosing(pane.id, true);
+    run(
+      { command: "close-pane", tab, pane, asked },
+      () => client.closePane(machineId, workspace, tab, pane, asked),
+      (result) => result.kind === "failed" && markClosing(pane.id, false),
     );
+  };
 
   const closeTab = (tab: Tab) => {
     const step = closeTabStep(workspace, tab);
@@ -238,11 +265,18 @@ export function useTabCommands({
   const failure =
     local.failure !== null && stillListed(workspace, local.failure) ? local.failure : null;
 
+  const { alert } = local;
+  const asking = (id: string) =>
+    alert !== null && (alert.kind === "close-tab" ? alert.tab.id === id : alert.pane.id === id);
+  const listed = (id: string) =>
+    workspace.tabs.some((tab) => tab.id === id || tab.panes.some((pane) => pane.id === id));
+
   return {
     grid,
     panes: local.panes === null ? null : (listedTab(local.panes) ?? null),
-    alert: local.alert,
+    alert,
     failure,
+    closing: (id) => asking(id) || killing || (sentCloses.has(`${key}/${id}`) && listed(id)),
     openTab(tab) {
       updateGrid((grid) => remember(grid, tab.id));
       if (tab.panes.length > 1) change((current) => ({ ...current, panes: tab.id }));
@@ -255,7 +289,6 @@ export function useTabCommands({
     moveTab,
     pickWorktree,
     confirm() {
-      const { alert } = local;
       if (alert === null) return;
       change((current) => ({ ...current, alert: null }));
       if (alert.kind === "close-tab") sendCloseTab(alert.tab, true);

@@ -63,11 +63,62 @@ async function render(client: Partial<TabClient>, tabs: Tab[] = [idle, busy]) {
   };
   const hook = await renderHook(
     ({ listed }: { listed: Workspace }) =>
-      useTabCommands({ client: full, machineId, workspace: listed, onKill }),
+      useTabCommands({ client: full, machineId, workspace: listed, onKill, killing: false }),
     { initialProps: { listed: workspace(tabs) } },
   );
   return { ...hook, onKill, machineId };
 }
+
+describe("a close that waits", () => {
+  it("waits while its alert is open, and not after Cancel", async () => {
+    const { result } = await render({});
+
+    await act(async () => result.current.closeTab(busy));
+    expect(result.current.closing(busy.id)).toBe(true);
+    expect(result.current.closing(idle.id)).toBe(false);
+
+    await act(async () => result.current.cancel());
+    expect(result.current.closing(busy.id)).toBe(false);
+  });
+
+  it("waits for the Machine, and not once it refuses", async () => {
+    let answer: (result: CommandResult) => void = () => {};
+    const { result } = await render({
+      closeTab: () => new Promise((resolve) => (answer = resolve)),
+    });
+
+    await act(async () => result.current.closeTab(idle));
+    expect(result.current.closing(idle.id)).toBe(true);
+
+    await act(async () => answer({ kind: "failed" }));
+    expect(result.current.closing(idle.id)).toBe(false);
+    expect(result.current.failure).toEqual({ command: "close-tab", tab: idle, asked: false });
+  });
+
+  it("waits after the Machine closes it, until the Tab leaves the list", async () => {
+    const { result, rerender } = await render({});
+
+    await act(async () => result.current.closeTab(idle));
+    expect(result.current.closing(idle.id)).toBe(true);
+
+    await rerender({ listed: workspace([busy]) });
+    expect(result.current.closing(idle.id)).toBe(false);
+  });
+
+  it("waits for a Pane until the Machine answers", async () => {
+    let answer: (result: CommandResult) => void = () => {};
+    const { result } = await render({
+      closePane: () => new Promise((resolve) => (answer = resolve)),
+    });
+
+    await act(async () => result.current.closePane(busy, busy.panes[0]));
+    expect(result.current.closing(busy.panes[0].id)).toBe(true);
+    expect(result.current.closing(busy.id)).toBe(false);
+
+    await act(async () => answer({ kind: "failed" }));
+    expect(result.current.closing(busy.panes[0].id)).toBe(false);
+  });
+});
 
 describe("closing a Tab", () => {
   it("closes an idle Tab at once, and asks first for a Tab that runs a command", async () => {

@@ -9,6 +9,7 @@ import {
   frame,
   glassEffect,
   lineLimit,
+  offset,
   padding,
 } from "@expo/ui/swift-ui/modifiers";
 import { useWindowDimensions } from "react-native";
@@ -48,16 +49,22 @@ export function HeaderPill({ name, menu }: { name: string; menu: WorktreeMenu })
         glassEffect({ glass: { variant: "regular", interactive: true }, shape: "capsule" }),
       ]}
     >
-      {/* The symbol of Android's Worktree button. */}
+      {/* The symbol of Android's Worktree button, as small as the chevron so the name leads. */}
       <Image
         systemName="arrow.triangle.branch"
-        modifiers={[font({ textStyle: "headline" }), secondary, accessibilityHidden(true)]}
+        modifiers={[
+          font({ textStyle: "footnote", weight: "semibold" }),
+          secondary,
+          accessibilityHidden(true),
+        ]}
       />
       <Text modifiers={[font({ textStyle: "headline" }), lineLimit(1)]}>{menu.active.name}</Text>
       <Image
         systemName="chevron.down"
         modifiers={[
           font({ textStyle: "footnote", weight: "semibold" }),
+          // Centered by its bounds, the chevron's point sits high against the name.
+          offset({ y: 1.5 }),
           secondary,
           accessibilityHidden(true),
         ]}

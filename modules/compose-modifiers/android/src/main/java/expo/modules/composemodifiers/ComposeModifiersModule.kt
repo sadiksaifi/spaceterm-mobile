@@ -18,6 +18,7 @@ import expo.modules.kotlin.records.Record
 import expo.modules.kotlin.records.recordFromMap
 import expo.modules.kotlin.types.OptimizedRecord
 import expo.modules.ui.ModifierRegistry
+import expo.modules.ui.rowScope
 
 @OptimizedRecord
 data class MaxWidthFractionParams(@Field val fraction: Float = 1f) : Record
@@ -63,6 +64,10 @@ class ComposeModifiersModule : Module() {
         Modifier.clearAndSetSemantics {}
       }
       ModifierRegistry.register("disabled") { _, _, _, _ -> Modifier.semantics { disabled() } }
+      // Outside a Row, there is nothing to share, so the view keeps its own width.
+      ModifierRegistry.register("shrinkToFit") { _, scope, _, _ ->
+        scope?.rowScope?.run { Modifier.weight(1f, fill = false) } ?: Modifier
+      }
       ModifierRegistry.register("absolutePadding") { map, _, converterContext, _ ->
         val params = recordFromMap<AbsolutePaddingParams>(map, converterContext)
         Modifier.absolutePadding(params.left.dp, params.top.dp, params.right.dp, params.bottom.dp)
@@ -75,6 +80,7 @@ class ComposeModifiersModule : Module() {
       ModifierRegistry.unregister("radioSelected")
       ModifierRegistry.unregister("hiddenFromAccessibility")
       ModifierRegistry.unregister("disabled")
+      ModifierRegistry.unregister("shrinkToFit")
       ModifierRegistry.unregister("absolutePadding")
     }
   }

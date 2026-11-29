@@ -94,3 +94,34 @@ describe("a second swipe of a card whose close the Machine refused", () => {
     expect(result.current.shown).toEqual([]);
   });
 });
+
+describe("the cards that hold a place in the grid", () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it("leave out a card that is off, while the Machine still lists its Pane", async () => {
+    const [a, b, c] = [card("a"), card("b"), card("c")];
+    const { result, rerender } = await render({ cards: [a, b, c], scope: "s", waiting: ["c"] });
+
+    await act(async () => result.current.onSwipe(c, 2));
+    // Sliding off, the card keeps its place.
+    expect(result.current.placed).toBe(3);
+
+    await act(async () => result.current.onOff("c"));
+    expect(result.current.shown.map((each) => each.key)).toEqual(["a", "b", "c"]);
+    expect(result.current.placed).toBe(2);
+
+    // The Machine closes the Pane.
+    await rerender({ cards: [a, b], scope: "s", waiting: [] });
+    expect(result.current.placed).toBe(2);
+  });
+
+  it("keep a card whose close asked, which keeps its place while off", async () => {
+    const [a, b] = [card("a"), { ...card("b"), asks: true }];
+    const { result } = await render({ cards: [a, b], scope: "s", waiting: ["b"] });
+
+    await act(async () => result.current.onSwipe(b, 1));
+    await act(async () => result.current.onOff("b"));
+    expect(result.current.placed).toBe(2);
+  });
+});

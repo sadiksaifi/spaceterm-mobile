@@ -131,8 +131,17 @@ export function useSwipeToClose<T extends SwipeCard>(
       delete swiped[key];
       return { ...all, swipes: slidOff(all.swipes, key), swiped };
     });
+  const shown = withLeaving(cards, leaving);
+  // A card gives up its place once it is off, unless it keeps it, as the native grid lays it out.
+  const placeless = (key: string) =>
+    settled.aside.includes(key) && !settled.kept.includes(key) && !settled.sliding.includes(key);
   return {
-    shown: withLeaving(cards, leaving),
+    shown,
+    /**
+     * How many of `shown` hold a place in the grid. A card that is off and gives up its place holds
+     * none, though its Tab or Pane stays listed until the Machine closes it.
+     */
+    placed: shown.filter((card) => !placeless(card.key)).length,
     /** As the card at `index` is let go past the threshold; its close goes out at once. */
     onSwipe(card: T, index: number) {
       const attempt = ++attempts.current;

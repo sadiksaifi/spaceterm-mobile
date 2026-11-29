@@ -10,6 +10,8 @@ export const text = {
   /** What TalkBack says for the check beside the active Worktree. */
   selected: "Selected",
   worktree: "Worktree",
+  /** What VoiceOver says after the header's name and branch, where it opens the Worktree menu. */
+  pickWorktreeHint: "Picks a Worktree.",
   newWorktree: "New Worktree",
   removeWorktree: "Remove Worktree",
   ok: "OK",

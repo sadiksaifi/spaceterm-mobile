@@ -25,3 +25,9 @@ export const disabled = () => createModifier("disabled", {});
 /** Padding on the screen's left and right in both directions, for content that stays left to right. */
 export const absolutePadding = (left: number, top: number, right: number, bottom: number) =>
   createModifier("absolutePadding", { left, top, right, bottom });
+
+/**
+ * In a Row, measures the view after its siblings and gives it at most the width they leave, so a
+ * long text truncates before it pushes a sibling out. Unlike `weight`, it does not fill that width.
+ */
+export const shrinkToFit = () => createModifier("shrinkToFit", {});

@@ -35,6 +35,7 @@ import { ScreenHost } from "@/shared/ui/android/screen-host";
 import { SnackbarSlot, useSnackbar } from "@/shared/ui/android/snackbar";
 
 import { CardGrid } from "./components/android/card-grid";
+import { HeaderTitle } from "./components/android/header-title";
 import { PanesSheet } from "./components/android/panes-sheet";
 import { RemovalDialogs } from "./components/android/removal-dialogs";
 import { TabDialogs } from "./components/android/tab-dialogs";
@@ -46,7 +47,7 @@ import type { WorkspaceScreenProps } from "./props";
 import type ScreenContract from "./screen";
 import { failureText, text } from "./text";
 import type { TabFailure } from "./use-tab-commands";
-import { headerBranch, worktreeMenu } from "./worktree-menu";
+import { headerTitle, worktreeMenu } from "./worktree-menu";
 
 /** The bar sits this far above the gesture area. */
 const BAR_MARGIN = 16;
@@ -92,9 +93,9 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
               alerts={alerts}
               bottom={bottom}
               modifiers={[fillMaxWidth(), weight(1)]}
-              worktree={worktreeMenu(props)}
               onSwitch={props.onSwitch}
               onWorkspaces={() => setSheet(true)}
+              onNewTab={connected ? commands.newTab : undefined}
             >
               {connected ? (
                 <Column
@@ -137,8 +138,6 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
                         ],
                       };
                     })}
-                    addLabel={text.newTab}
-                    onAdd={commands.newTab}
                     closing={commands.closing}
                   />
                 </Column>
@@ -195,13 +194,14 @@ function isRowFailure(failure: TabFailure | RowFailure): failure is RowFailure {
 }
 
 /**
- * Back, the Workspace's name with its branch under it, and the Workspace menu. The top app
- * bar has no subtitle slot, so the title stacks both in the type Material gives a subtitle.
+ * Back, the title, and the Workspace menu. With Worktrees to pick, the title is the button that
+ * opens the Worktree menu. Otherwise it is the Workspace's name with its branch under it: the top
+ * app bar has no subtitle slot, so the title stacks both in the type Material gives a subtitle.
  */
 function Header(props: WorkspaceScreenProps) {
   const colors = useColors();
   const material = useMaterialColors();
-  const branch = headerBranch(props.view, worktreeMenu(props));
+  const title = headerTitle(props.view, worktreeMenu(props));
   return (
     <TopAppBar colors={{ containerColor: colors.background }}>
       <TopAppBar.NavigationIcon>
@@ -210,26 +210,30 @@ function Header(props: WorkspaceScreenProps) {
         </IconButton>
       </TopAppBar.NavigationIcon>
       <TopAppBar.Title>
-        <Column>
-          <Text
-            maxLines={1}
-            overflow="ellipsis"
-            style={{ typography: "titleLarge" }}
-            modifiers={[heading()]}
-          >
-            {props.view.workspace.name}
-          </Text>
-          {branch !== null && (
+        {title.kind === "pill" ? (
+          <HeaderTitle name={title.name} menu={title.menu} />
+        ) : (
+          <Column>
             <Text
               maxLines={1}
               overflow="ellipsis"
-              color={material.onSurfaceVariant}
-              style={{ typography: "labelMedium" }}
+              style={{ typography: "titleLarge" }}
+              modifiers={[heading()]}
             >
-              {branch}
+              {title.name}
             </Text>
-          )}
-        </Column>
+            {title.subtitle !== null && (
+              <Text
+                maxLines={1}
+                overflow="ellipsis"
+                color={material.onSurfaceVariant}
+                style={{ typography: "labelMedium" }}
+              >
+                {title.subtitle}
+              </Text>
+            )}
+          </Column>
+        )}
       </TopAppBar.Title>
       <TopAppBar.Actions>
         <WorkspaceMenu {...props} />

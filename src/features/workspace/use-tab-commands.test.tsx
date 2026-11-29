@@ -181,32 +181,34 @@ describe("a close that waits", () => {
     expect(result.current.closing(running.id)).toBe(false);
   });
 
-  it("closes the alert, and stops waiting, once the name it shows changes", async () => {
-    const running = pane("y", { name: "expo start", running: true, revision: "1" });
-    const named = { ...tab("named", [running]), name: "expo start", revision: "1" };
-    const { result, rerender } = await render({}, [idle, named]);
+  it("keeps the alert open, and its title on the current name, as the Tab's name changes", async () => {
+    const closeTab = jest.fn<TabClient["closeTab"]>(done);
+    const running = pane("y", { name: "Claude Code", running: true, revision: "1" });
+    const named = { ...tab("named", [running]), name: "⠋ Claude Code", revision: "1" };
+    const { result, rerender } = await render({ closeTab }, [idle, named]);
 
     await act(async () => result.current.closeTab(named));
-    expect(result.current.closing(named.id)).toBe(true);
-    // The command ends: the Tab and its Pane take the shell's name at the same revisions.
-    const ended = { ...running, name: "zsh", running: false };
-    await rerender({ listed: workspace([idle, { ...named, name: "zsh", panes: [ended] }]) });
+    // The program retitles its Tab at the same revision, as a spinner does.
+    const retitled = { ...named, name: "⠙ Claude Code" };
+    await rerender({ listed: workspace([idle, retitled]) });
 
-    expect(result.current.alert).toBeNull();
-    expect(result.current.closing(named.id)).toBe(false);
+    expect(result.current.alert).toEqual({ kind: "close-tab", tab: retitled });
+    expect(result.current.closing(named.id)).toBe(true);
+    await act(async () => result.current.confirm());
+    expect(closeTab).toHaveBeenCalledWith(expect.anything(), expect.anything(), retitled, true);
   });
 
-  it("closes a Pane's alert once the Pane's name changes", async () => {
+  it("keeps a Pane's alert open, and its title on the current name, as the name changes", async () => {
     const running = pane("y", { name: "expo start", running: true, revision: "1" });
     const split = tab("split", [pane("x"), running]);
     const { result, rerender } = await render({}, [idle, split]);
 
     await act(async () => result.current.closePane(split, running));
-    await rerender({
-      listed: workspace([idle, { ...split, panes: [pane("x"), { ...running, name: "zsh" }] }]),
-    });
+    const renamed = { ...running, name: "zsh" };
+    const listed = { ...split, panes: [pane("x"), renamed] };
+    await rerender({ listed: workspace([idle, listed]) });
 
-    expect(result.current.alert).toBeNull();
+    expect(result.current.alert).toEqual({ kind: "close-pane", tab: listed, pane: renamed });
   });
 
   it("closes the alert, and stops waiting, once the Machine disconnects", async () => {
@@ -252,6 +254,23 @@ describe("closing a Tab", () => {
     await act(async () => result.current.confirm());
     expect(closeTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), busy, true);
     expect(result.current.alert).toBeNull();
+  });
+
+  it("sends a swiped close at once, as listed then, though the person leaves before it answers", async () => {
+    let answer: (result: CommandResult) => void = () => {};
+    const closeTab = jest.fn<TabClient["closeTab"]>(() => new Promise((each) => (answer = each)));
+    const swiped = { ...idle, revision: "1" };
+    const { result, rerender } = await render({ closeTab }, [swiped, busy]);
+
+    // A swipe calls closeTab as it is let go, before its card has left the screen.
+    await act(async () => result.current.closeTab(swiped));
+    expect(closeTab).toHaveBeenCalledWith(expect.any(String), expect.anything(), swiped, false);
+
+    // The person switches Workspaces before the Machine answers, and the close still lands.
+    await rerender({ listed: workspace([tab("other")], "w-other") });
+    await act(async () => answer({ kind: "done" }));
+    expect(closeTab).toHaveBeenCalledTimes(1);
+    expect(result.current.failure).toBeNull();
   });
 
   it("asks to Kill Workspace for the last Tab", async () => {

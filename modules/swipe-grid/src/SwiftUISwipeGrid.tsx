@@ -18,8 +18,10 @@ export type SwipeGridProps = CommonViewModifierProps & {
 export type SwipeToCloseProps = CommonViewModifierProps & {
   /** A card that is off does not move. @default true */
   enabled?: boolean;
-  /** Called when a swipe to the left closes the card. The card stays aside. */
+  /** Called as a swipe to the left lets go of the card to close it. The card stays aside. */
   onSwipe?: () => void;
+  /** Called once the card that went aside is off the screen, or faded out. */
+  onOff?: () => void;
   /** Each new value puts a card that went aside back. */
   resetToken?: number;
   /**

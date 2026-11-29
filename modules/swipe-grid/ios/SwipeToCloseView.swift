@@ -11,20 +11,21 @@ final class SwipeToCloseProps: UIBaseViewProps {
   /** Aside, the card keeps its place, so the other cards stay until it leaves the list. */
   @Field var keepsPlace: Bool = false
   var onSwipe = EventDispatcher()
+  var onOff = EventDispatcher()
 }
 
 /**
  * A card that a drag to the left picks up and closes, as a tab card in Safari's tab overview. As
  * the drag starts the card grows a little, casts a shadow and draws above its neighbors; it follows
  * the finger sideways and drifts a little up or down with it. Let go past `closeFraction` of its
- * width, or flung faster than `flingSpeed`, it slides off the screen and stays there. Once it is
- * off, it reports `onSwipe` and the cards after it close up, unless it `keepsPlace`, so a close the
- * Machine answers fast cannot cut the slide short. Short of that it
- * springs back and settles in the same spring, and a drag that catches it on the way picks it up
- * where it is drawn. A drag that starts to the right, or mostly up or down, never moves it, so the
- * scroll view, a sheet's swipe down, and the system's back swipe keep it. The caller puts the card
- * back with a new `resetToken`. Under Reduce Motion the card neither grows nor drifts, and it
- * fades where the finger left it instead of sliding off.
+ * width, or flung faster than `flingSpeed`, it reports `onSwipe` at once, slides off the screen,
+ * and stays there. Once it is off, it reports `onOff` and the cards after it close up, unless it
+ * `keepsPlace`. The caller keeps the card until `onOff`, so a close the Machine answers fast cannot
+ * cut the slide short. Short of that it springs back and settles in the same spring, and a drag
+ * that catches it on the way picks it up where it is drawn. A drag that starts to the right, or
+ * mostly up or down, never moves it, so the scroll view, a sheet's swipe down, and the system's
+ * back swipe keep it. The caller puts the card back with a new `resetToken`. Under Reduce Motion
+ * the card neither grows nor drifts, and it fades where the finger left it instead of sliding off.
  */
 struct SwipeToCloseView: ExpoSwiftUI.View {
   @ObservedObject var props: SwipeToCloseProps
@@ -125,12 +126,15 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
     guard width > 0, far || flung else { return comeBack(speed: speed) }
     motion += 1
     let mine = motion
+    // Sent while the card is surely mounted, as switching Workspaces or closing the sheet can
+    // remove it before its slide ends.
+    props.onSwipe()
     // Measured from Safari's tab overview: the other cards move within a few frames of the card
-    // leaving the screen. The close goes out then too.
+    // leaving the screen.
     let gone = {
       guard motion == mine, !off else { return }
       off = true
-      props.onSwipe()
+      props.onOff()
     }
     if reduceMotion {
       // It fades where the finger left it.

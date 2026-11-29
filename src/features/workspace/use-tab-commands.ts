@@ -287,9 +287,8 @@ export function useTabCommands({
   // An alert asks about the Tab or Pane as it was then. Once that has gone or changed, or the
   // Machine has left, the alert closes, as its answer would act on something the person has not
   // seen.
-  const alert =
-    local.alert !== null && connected && current(workspace, local.alert) ? local.alert : null;
-  if (alert !== local.alert)
+  const alert = local.alert !== null && connected ? current(workspace, local.alert) : null;
+  if (alert === null && local.alert !== null)
     change((stored) => (stored.alert === local.alert ? { ...stored, alert: null } : stored));
   const asking = (id: string) =>
     alert !== null && (alert.kind === "close-tab" ? alert.tab.id === id : alert.pane.id === id);
@@ -389,17 +388,18 @@ function flightId(failure: TabFailure): string {
 }
 
 /**
- * Whether what `alert` asks about is listed, unchanged, under the name the alert shows. A command
- * that ends can rename the Tab or Pane without changing its revision.
+ * `alert` with the Tab or Pane as listed now, or `null` once it has gone or changed. A name is not
+ * a change: a running program can retitle its Tab many times a second, so the alert keeps up with
+ * the name rather than closing before the person can answer.
  */
-function current(workspace: Workspace, alert: TabAlert): boolean {
+function current(workspace: Workspace, alert: TabAlert): TabAlert | null {
   const tab = workspace.tabs.find((each) => each.id === alert.tab.id);
-  if (alert.kind === "close-tab")
-    return tab !== undefined && tab.revision === alert.tab.revision && tab.name === alert.tab.name;
-  const pane = tab?.panes.find((each) => each.id === alert.pane.id);
-  return (
-    pane !== undefined && pane.revision === alert.pane.revision && pane.name === alert.pane.name
-  );
+  if (tab === undefined || (alert.kind === "close-tab" && tab.revision !== alert.tab.revision))
+    return null;
+  if (alert.kind === "close-tab") return tab.name === alert.tab.name ? alert : { ...alert, tab };
+  const pane = tab.panes.find((each) => each.id === alert.pane.id);
+  if (pane === undefined || pane.revision !== alert.pane.revision) return null;
+  return pane.name === alert.pane.name ? alert : { ...alert, tab, pane };
 }
 
 /** A refusal for a Tab or Pane that has gone offers nothing to try again. */

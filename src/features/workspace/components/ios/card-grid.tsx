@@ -112,19 +112,17 @@ export function CardGrid({
   const window = useWindowDimensions();
   const cardWidth = cardWidthIn(width ?? window.width);
   const cardHeight = cardWidth * ASPECT;
-  const swipes = useSwipeToClose(
-    cards.map((card) => card.key),
-    closing,
-  );
+  const swipes = useSwipeToClose(cards, closing);
 
   return (
     <SwipeGrid spacing={GAP} rowSpacing={ROW_GAP} modifiers={[padding({ horizontal: SIDE })]}>
-      {cards.map((card) => (
+      {swipes.shown.map((card, index) => (
         <SwipeToClose
           key={card.key}
           keepsPlace={swipes.keepsPlace(card.key, card.asks)}
           resetToken={swipes.resetToken(card.key)}
-          onSwipe={() => swipes.onSwipe(card.key, card.onClose, card.asks)}
+          onSwipe={() => swipes.onSwipe(card, index)}
+          onOff={() => swipes.onOff(card.key)}
         >
           <CardView card={card} screens={screens} width={cardWidth} height={cardHeight} />
         </SwipeToClose>

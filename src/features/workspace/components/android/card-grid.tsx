@@ -96,10 +96,7 @@ export function CardGrid({
   /** Whether the close of the card `key` waits on the person or the Machine. */
   closing: (key: string) => boolean;
 }) {
-  const swipes = useSwipeToClose(
-    cards.map((card) => card.key),
-    closing,
-  );
+  const swipes = useSwipeToClose(cards, closing);
 
   return (
     <SwipeGrid
@@ -108,13 +105,17 @@ export function CardGrid({
       aspect={ASPECT}
       modifiers={[padding(SIDE, 0, SIDE, 0)]}
     >
-      {cards.map((card) => (
+      {cards.map((card, index) => (
         <SwipeToClose
           key={card.key}
           keepsPlace={swipes.keepsPlace(card.key, card.asks)}
           cornerRadius={CORNER}
           resetToken={swipes.resetToken(card.key)}
-          onSwipe={() => swipes.onSwipe(card.key, card.onClose, card.asks)}
+          onSwipe={() => {
+            swipes.onSwipe(card, index);
+            // The card reports the swipe once its slide off has settled, so it is off already.
+            swipes.onOff(card.key);
+          }}
         >
           <CardView card={card} screens={screens} />
         </SwipeToClose>

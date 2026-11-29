@@ -56,7 +56,7 @@ class SwipeSlot {
   /** It moves, so it draws above the cards it passes. */
   var raised by mutableStateOf(false)
 
-  /** It is on its way off, so the cards after it take its place. */
+  /** It went off, so the cards after it take its place. */
   var leaving by mutableStateOf(false)
 }
 
@@ -66,7 +66,7 @@ val LocalSwipeSlot = compositionLocalOf<SwipeSlot?> { null }
 /**
  * Its children two to a row, left to right, each as wide as half the grid and `aspect` times as
  * tall. Each child keeps its identity wherever it moves, so when one leaves or arrives, the others
- * slide to their new places. A card on its way off gives up its place at once. The system's
+ * slide to their new places. A card that went off gives up its place. The system's
  * animation scale applies, so Remove animations puts them there at once.
  */
 @Composable
@@ -119,7 +119,7 @@ fun FunctionalComposableScope.SwipeGridContent(props: SwipeGridProps) {
     layout(constraints.maxWidth, total) {
       var next = 0
       placeables.forEachIndexed { index, placeable ->
-        // A card on its way off keeps the place it had until it leaves the list.
+        // A card that went off keeps the place it had, drawn nowhere, until it leaves the list.
         val place = if (staying[index]) at(next++) else at(index)
         placeable.place(place)
       }

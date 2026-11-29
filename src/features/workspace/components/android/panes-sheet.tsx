@@ -56,6 +56,7 @@ export function PanesSheet({
                 // A Pane fills the screen when picked; that screen is not built yet.
                 onPress: () => {},
                 closeLabel: text.closePane,
+                asks: commands.asks(tab, pane),
                 onClose: close,
                 menu: [{ label: text.closePane, control: { onPress: close } }],
               };

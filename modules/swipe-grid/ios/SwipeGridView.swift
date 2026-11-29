@@ -11,8 +11,8 @@ final class SwipeGridProps: UIBaseViewProps {
 
 /**
  * Its children two to a row, in order. Each child keeps its identity wherever it moves, so when
- * one leaves or arrives, the others slide to their new places. A card on its way off gives up its
- * place at once, and the card it passes over draws below it. Reduce Motion puts them there at
+ * one leaves or arrives, the others slide to their new places. A card that went off gives up its
+ * place, and a card it passes over on its way draws below it. Reduce Motion puts them there at
  * once.
  */
 struct SwipeGridView: ExpoSwiftUI.View {
@@ -39,7 +39,7 @@ struct SwipeGridView: ExpoSwiftUI.View {
 struct SwipeSlotState: Equatable {
   /** It moves, so it draws above the cards it passes. */
   var raised = false
-  /** It is on its way off, so the cards after it take its place. */
+  /** It went off, so the cards after it take its place. */
   var leaving = false
 }
 

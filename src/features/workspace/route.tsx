@@ -2,17 +2,18 @@ import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "e
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
 
 import { workspaceRows, type WorkspaceRow } from "@/features/home/model";
-import { useRowAlerts, type RowAlerts } from "@/features/home/row-alerts";
+import { useRowAlerts } from "@/features/home/row-alerts";
 import { newWorkspaceHref } from "@/features/new-workspace/entry";
 import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Workspace } from "@/shared/machines/model";
 
 import { newTabAction, takeNewTab } from "./entry";
+import { killState } from "./kill-state";
 import { workspaceView } from "./model";
 import WorkspaceScreen from "./screen";
 import { usePanePreviews } from "./use-pane-previews";
 import { useRemoveWorktree } from "./use-remove-worktree";
-import { useTabCommands, type KillState } from "./use-tab-commands";
+import { useTabCommands } from "./use-tab-commands";
 
 type Params = { machineId: string; workspaceId: string; action?: string };
 
@@ -58,12 +59,18 @@ export default function WorkspaceRoute() {
           workspace: shown,
           connection: view.kind === "unreachable" ? view.state : "connected",
         });
+  const kill = killState(alerts, row, view.kind === "tabs");
+  const closeStaleKill = useEffectEvent(() => alerts.cancel());
+  useEffect(() => {
+    if (kill === "stale") closeStaleKill();
+  }, [kill]);
   const commands = useTabCommands({
     client,
     machineId,
     workspace: shown ?? EMPTY,
     onKill: () => row && alerts.handlers.onKillWorkspace?.(row),
-    kill: killState(alerts, row),
+    // A stale Kill alert is closing, so the card swiped toward it comes back.
+    kill: kill === "stale" ? "none" : kill,
     connected: view.kind === "tabs",
   });
 
@@ -138,15 +145,6 @@ export default function WorkspaceRoute() {
       }
     />
   );
-}
-
-/** Where Kill Workspace stands for `row`. */
-function killState(alerts: RowAlerts, row: WorkspaceRow | null): KillState {
-  if (row === null) return "none";
-  if (alerts.alert?.kind === "kill" && alerts.alert.row.key === row.key) return "asking";
-  if (alerts.underway.get(row.key) === "kill") return "underway";
-  if (alerts.failure?.command === "kill" && alerts.failure.row.key === row.key) return "refused";
-  return "none";
 }
 
 /** Stands in while the Workspace is gone, until the screen leaves. */

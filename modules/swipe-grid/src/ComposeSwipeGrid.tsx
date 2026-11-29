@@ -24,6 +24,11 @@ export type SwipeToCloseProps = PrimitiveBaseProps & {
   onSwipe?: () => void;
   /** Each new value puts a card that went aside back. */
   resetToken?: number;
+  /**
+   * The card keeps its place while it is aside, so the other cards stay where they are until it
+   * leaves the list. For a close that asks first, so the alert's card keeps its slot.
+   */
+  keepsPlace?: boolean;
   /** The card's corner radius, for the shadow it casts while it is picked up. */
   cornerRadius?: number;
   /** The card, as Expo UI Jetpack Compose views. */
@@ -38,7 +43,7 @@ const NativeSwipeToClose = requireNativeView<SwipeToCloseProps>(
 
 /**
  * Children two to a row, for Compose inside an Expo UI `Host`, sized from the width the grid is
- * given. When a child leaves or arrives, or a card is on its way off, the others slide to their new
+ * given. When a child leaves or arrives, or a card went off, the others slide to their new
  * places.
  */
 export function SwipeGrid({ modifiers, ...props }: SwipeGridProps) {

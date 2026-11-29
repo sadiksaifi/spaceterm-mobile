@@ -8,6 +8,8 @@ final class SwipeToCloseProps: UIBaseViewProps {
   @Field var enabled: Bool = true
   /** Each new value puts a card that went aside back. */
   @Field var resetToken: Int = 0
+  /** Aside, the card keeps its place, so the other cards stay until it leaves the list. */
+  @Field var keepsPlace: Bool = false
   var onSwipe = EventDispatcher()
 }
 
@@ -16,11 +18,12 @@ final class SwipeToCloseProps: UIBaseViewProps {
  * the drag starts the card grows a little, casts a shadow and draws above its neighbors; it follows
  * the finger sideways and drifts a little up or down with it. Let go past `closeFraction` of its
  * width, or flung faster than `flingSpeed`, it slides off the screen, stays there, and reports
- * `onSwipe`; short of that it springs back and settles in the same spring. A drag that starts to
- * the right, or mostly up or down, never moves it, so the scroll view, a sheet's swipe down, and
- * the system's back swipe keep it. The caller puts the card back with a new `resetToken`. Under
- * Reduce Motion the card neither grows nor drifts, and it fades where the finger left it instead
- * of sliding off.
+ * `onSwipe`; once it is off, the cards after it close up, unless it `keepsPlace`. Short of that it
+ * springs back and settles in the same spring, and a drag that catches it on the way picks it up
+ * where it is drawn. A drag that starts to the right, or mostly up or down, never moves it, so the
+ * scroll view, a sheet's swipe down, and the system's back swipe keep it. The caller puts the card
+ * back with a new `resetToken`. Under Reduce Motion the card neither grows nor drifts, and it
+ * fades where the finger left it instead of sliding off.
  */
 struct SwipeToCloseView: ExpoSwiftUI.View {
   @ObservedObject var props: SwipeToCloseProps
@@ -36,7 +39,13 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
   @State private var raised = false
   /** The card went aside and waits for `resetToken`. */
   @State private var aside = false
+  /** The card went aside and is off the screen, or faded out. */
+  @State private var off = false
   @State private var width: CGFloat = 0
+  /** Counts the card's motions, so a motion that was replaced does nothing when it ends. */
+  @State private var motion = 0
+  /** Where the card is drawn, and where the drag under way started. Read, never drawn. */
+  @State private var drawn = Drawn()
 
   private static let closeFraction: CGFloat = 0.4
   /** Points a second to the left. */
@@ -61,18 +70,15 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
     }
     .scaleEffect(lifted && !reduceMotion ? Self.liftScale : 1)
     .shadow(color: .black.opacity(lifted ? 0.3 : 0), radius: 16, y: 8)
-    .offset(x: -lead, y: reduceMotion ? 0 : drift)
+    .modifier(Offsetting(lead: lead, drift: reduceMotion ? 0 : drift, drawn: drawn))
     .opacity(reduceMotion && aside ? 0 : 1)
     .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
     .gesture(
       LeftPan(
         enabled: props.enabled && !aside,
         onBegin: pickUp,
-        onChange: { left, down in
-          lead = left >= 0 ? left : left * Self.resistance
-          drift = Self.driftLimit * tanh(down * Self.driftShare / Self.driftLimit)
-        },
-        onEnd: release,
+        onChange: follow,
+        onEnd: { left, speed in release(left: drawn.startLeft + left, speed: speed) },
         onCancel: { comeBack(speed: 0) }
       )
     )
@@ -81,21 +87,43 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
     .onChange(of: props.resetToken) {
       if aside || lead != 0 { comeBack(speed: 0) }
     }
-    .preference(key: SwipeSlotKey.self, value: SwipeSlotState(raised: raised, leaving: aside))
+    .preference(
+      key: SwipeSlotKey.self,
+      value: SwipeSlotState(raised: raised, leaving: off && !props.keepsPlace)
+    )
   }
 
+  /**
+   * Picks the card up where it is drawn, which is short of its place while it springs back, so
+   * the drag goes on from there.
+   */
   private func pickUp() {
+    motion += 1
     raised = true
+    drawn.startLeft = drawn.lead >= 0 ? drawn.lead : drawn.lead / Self.resistance
+    let share = min(max(drawn.drift / Self.driftLimit, -0.99), 0.99)
+    drawn.startDown = atanh(share) * Self.driftLimit / Self.driftShare
     withAnimation(Self.lift) { lifted = true }
+  }
+
+  /** Follows the finger, `left` to the left and `down` down since the drag began. */
+  private func follow(left: CGFloat, down: CGFloat) {
+    let finger = drawn.startLeft + left
+    lead = finger >= 0 ? finger : finger * Self.resistance
+    drift = Self.driftLimit * tanh((drawn.startDown + down) * Self.driftShare / Self.driftLimit)
   }
 
   private func release(left: CGFloat, speed: CGFloat) {
     let far = left >= width * Self.closeFraction && speed > -Self.keepSpeed
     let flung = left > 0 && speed >= Self.flingSpeed
     guard width > 0, far || flung else { return comeBack(speed: speed) }
+    motion += 1
+    let mine = motion
+    // Measured from Safari's tab overview: the other cards move once the card is off the screen.
+    let gone = { if motion == mine { off = true } }
     if reduceMotion {
       // It fades where the finger left it.
-      withAnimation(.easeOut(duration: 0.2)) { aside = true }
+      withAnimation(.easeOut(duration: 0.2)) { aside = true } completion: { gone() }
     } else {
       let target = width * Self.away
       // The slide starts at the finger's speed.
@@ -103,14 +131,19 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
       withAnimation(.interpolatingSpring(duration: 0.35, bounce: 0, initialVelocity: relative)) {
         aside = true
         lead = target
+      } completion: {
+        gone()
       }
     }
     props.onSwipe()
   }
 
   private func comeBack(speed: CGFloat) {
+    motion += 1
+    let mine = motion
+    off = false
     let settled = {
-      if !lifted { raised = false }
+      if motion == mine { raised = false }
     }
     if reduceMotion {
       if aside {
@@ -141,6 +174,35 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
         settled()
       }
     }
+  }
+}
+
+/** Where the card is drawn, frame by frame, and where the drag under way started, in finger terms. */
+private final class Drawn {
+  var lead: CGFloat = 0
+  var drift: CGFloat = 0
+  var startLeft: CGFloat = 0
+  var startDown: CGFloat = 0
+}
+
+/** Offsets the card and notes where each frame of an animation draws it. */
+private struct Offsetting: ViewModifier, Animatable {
+  var lead: CGFloat
+  var drift: CGFloat
+  let drawn: Drawn
+
+  var animatableData: AnimatablePair<CGFloat, CGFloat> {
+    get { AnimatablePair(lead, drift) }
+    set {
+      lead = newValue.first
+      drift = newValue.second
+    }
+  }
+
+  func body(content: Content) -> some View {
+    drawn.lead = lead
+    drawn.drift = drift
+    return content.offset(x: -lead, y: drift)
   }
 }
 
@@ -209,8 +271,8 @@ private struct LeftPan: UIGestureRecognizerRepresentable {
 }
 
 /**
- * The card as one VoiceOver element: a button named `label`, with an action named `closeLabel`
- * that reports itself as `type`, the swipe's twin.
+ * The card as one VoiceOver element: a button named `label`, whose default action reports `open`,
+ * with an action named `closeLabel` that reports `close`, the swipe's twin.
  */
 struct CardAccessibilityModifier: ViewModifier, Record {
   static let type = "spaceTermCardAccessibility"
@@ -231,8 +293,11 @@ struct CardAccessibilityModifier: ViewModifier, Record {
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(Text(label))
       .accessibilityAddTraits(.isButton)
-      .accessibilityAction(named: Text(closeLabel)) {
-        eventDispatcher?([Self.type: [:]])
-      }
+      .accessibilityAction { report("open") }
+      .accessibilityAction(named: Text(closeLabel)) { report("close") }
+  }
+
+  private func report(_ action: String) {
+    eventDispatcher?([Self.type: ["action": action]])
   }
 }

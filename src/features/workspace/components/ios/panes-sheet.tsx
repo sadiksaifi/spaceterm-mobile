@@ -5,6 +5,7 @@ import {
   padding,
   presentationDetents,
   presentationDragIndicator,
+  scrollClipDisabled,
 } from "@expo/ui/swift-ui/modifiers";
 import { useState, type ReactNode } from "react";
 import { useWindowDimensions } from "react-native";
@@ -80,7 +81,9 @@ export function PanesSheet({
       >
         {tab &&
           alertsView(
-            <ScrollView>
+            // A picked-up card grows and drifts past the scroll view's edges; the sheet's own
+            // edges clip it, and the sheet has no header for a scrolled card to cross.
+            <ScrollView modifiers={[scrollClipDisabled()]}>
               <VStack
                 spacing={SPACING}
                 modifiers={[padding({ top: PADDING_TOP, bottom: PADDING_BOTTOM })]}
@@ -105,6 +108,7 @@ export function PanesSheet({
                       // A Pane fills the screen when picked; that screen is not built yet.
                       onPress: () => {},
                       closeLabel: text.closePane,
+                      asks: commands.asks(tab, pane),
                       onClose: close.onPress,
                       menu: menuItem(text.closePane, "xmark", close, true),
                     };

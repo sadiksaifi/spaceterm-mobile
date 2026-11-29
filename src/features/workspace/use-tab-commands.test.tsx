@@ -498,3 +498,19 @@ describe("moving a Tab", () => {
     expect(result.current.failure).toBeNull();
   });
 });
+
+describe("asks", () => {
+  it("tells a close that asks first from one that closes at once", async () => {
+    const { result } = await render({}, [idle, busy]);
+    expect(result.current.asks(idle)).toBe(false);
+    expect(result.current.asks(busy)).toBe(true);
+    expect(result.current.asks(busy, busy.panes[0])).toBe(false);
+    expect(result.current.asks(busy, busy.panes[1])).toBe(true);
+  });
+
+  it("asks for the last Tab, which closes the Workspace", async () => {
+    const { result } = await render({}, [idle]);
+    expect(result.current.asks(idle)).toBe(true);
+    expect(result.current.asks(idle, idle.panes[0])).toBe(true);
+  });
+});

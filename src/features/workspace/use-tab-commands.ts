@@ -64,6 +64,11 @@ export type TabCommands = {
    * answered; or the Machine closed it, or killed the Workspace, and still lists it.
    */
   closing: (id: string) => boolean;
+  /**
+   * Whether closing `tab`, or its Pane `pane`, asks first: its own alert, or Kill Workspace for the
+   * last Tab.
+   */
+  asks: (tab: Tab, pane?: Pane) => boolean;
   /** A Tab with several Panes opens the Panes sheet. A Tab with one Pane is only remembered. */
   openTab: (tab: Tab) => void;
   closePanes: () => void;
@@ -297,6 +302,9 @@ export function useTabCommands({
     alert,
     failure,
     closing: (id) => asking(id) || killing || (sentCloses.has(`${key}/${id}`) && listed(id)),
+    asks: (tab, pane) =>
+      (pane === undefined ? closeTabStep(workspace, tab) : closePaneStep(workspace, tab, pane)) !==
+      "close",
     openTab(tab) {
       updateGrid((grid) => remember(grid, tab.id));
       if (tab.panes.length > 1) change((current) => ({ ...current, panes: tab.id }));

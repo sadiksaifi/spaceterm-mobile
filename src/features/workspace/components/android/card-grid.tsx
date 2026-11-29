@@ -69,6 +69,8 @@ export type Card = {
   onPress: () => void;
   closeLabel: string;
   onClose: () => void;
+  /** Its close asks first, so a swiped card keeps its place while the alert asks. */
+  asks: boolean;
   /** The touch and hold menu, which opens at the card. */
   menu: readonly CardMenuItem[];
 };
@@ -109,6 +111,7 @@ export function CardGrid({
       {cards.map((card) => (
         <SwipeToClose
           key={card.key}
+          keepsPlace={card.asks}
           cornerRadius={CORNER}
           resetToken={swipes.resetToken(card.key)}
           onSwipe={() => swipes.onSwipe(card.key, card.onClose)}

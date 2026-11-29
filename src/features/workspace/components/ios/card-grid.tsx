@@ -69,6 +69,8 @@ export type Card = {
   onPress: () => void;
   closeLabel: string;
   onClose: () => void;
+  /** Its close asks first, so a swiped card keeps its place while the alert asks. */
+  asks: boolean;
   /** The touch and hold menu's items. */
   menu: ReactNode;
 };
@@ -120,6 +122,7 @@ export function CardGrid({
       {cards.map((card) => (
         <SwipeToClose
           key={card.key}
+          keepsPlace={card.asks}
           resetToken={swipes.resetToken(card.key)}
           onSwipe={() => swipes.onSwipe(card.key, card.onClose)}
         >
@@ -176,13 +179,18 @@ function CardView({
       {/* The close button sits beside the touch and hold menu, not in it, so the menu's press
           does not take its taps and the lifted card shows without it. */}
       <ZStack alignment="topTrailing" modifiers={[frame({ width, height })]}>
-        {/* One VoiceOver element for the card, not one per Pane of a split, with the swipe's twin
-            as its action. It wraps the menu: an action inside a context menu's trigger does not
-            reach VoiceOver. */}
-        <ContextMenu modifiers={[cardAccessibility(card.name, card.closeLabel, card.onClose)]}>
-          <ContextMenu.Items>{card.menu}</ContextMenu.Items>
-          <ContextMenu.Trigger>{snapshot}</ContextMenu.Trigger>
-        </ContextMenu>
+        {/* One VoiceOver element for the card, not one per Pane of a split, that opens it, with
+            the swipe's twin as its action. It wraps the menu, as an action inside a context
+            menu's trigger does not reach VoiceOver, in a ZStack, as the menu does not pass its
+            modifiers' events on. */}
+        <ZStack
+          modifiers={[cardAccessibility(card.name, card.closeLabel, card.onPress, card.onClose)]}
+        >
+          <ContextMenu>
+            <ContextMenu.Items>{card.menu}</ContextMenu.Items>
+            <ContextMenu.Trigger>{snapshot}</ContextMenu.Trigger>
+          </ContextMenu>
+        </ZStack>
         <Button
           onPress={card.onClose}
           modifiers={[buttonStyle("plain"), accessibilityLabel(card.closeLabel)]}

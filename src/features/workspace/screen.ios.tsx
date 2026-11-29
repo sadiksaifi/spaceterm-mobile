@@ -4,6 +4,7 @@ import {
   frame,
   ignoreSafeArea,
   padding,
+  scrollClipDisabled,
   scrollEdgeEffectStyle,
   useScrollGeometryChange,
 } from "@expo/ui/swift-ui/modifiers";
@@ -61,11 +62,14 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
   const content = connected ? (
     // A hard edge under the header once the grid scrolls: the soft one barely covers it over a
     // SwiftUI scroll view, so a card scrolled under it would cross the title. At rest the hard
-    // edge would draw a band and a line over nothing.
+    // edge would draw a band and a line over nothing. At rest the grid also draws past its
+    // edges, so a card picked up in the top row grows and drifts unclipped; scrolled, it clips,
+    // so cards under the header stay under it.
     <ScrollView
       modifiers={[
         ...(scroll.modifier ? [scroll.modifier] : []),
         scrollEdgeEffectStyle(scroll.scrolled ? "hard" : "soft", "top"),
+        scrollClipDisabled(!scroll.scrolled),
       ]}
     >
       <VStack modifiers={[padding({ top: 10, bottom: bottom + BAR_HEIGHT + 24 })]}>
@@ -79,6 +83,7 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
               split: splitOf(tab.panes),
               onPress: () => commands.openTab(tab),
               closeLabel: text.closeTab,
+              asks: commands.asks(tab),
               onClose: () => commands.closeTab(tab),
               menu: (
                 <>

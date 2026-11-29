@@ -22,6 +22,11 @@ export type SwipeToCloseProps = CommonViewModifierProps & {
   onSwipe?: () => void;
   /** Each new value puts a card that went aside back. */
   resetToken?: number;
+  /**
+   * The card keeps its place while it is aside, so the other cards stay where they are until it
+   * leaves the list. For a close that asks first, so the alert's card keeps its slot.
+   */
+  keepsPlace?: boolean;
   /** The card, as Expo UI SwiftUI views. */
   children?: ReactNode;
 };
@@ -34,7 +39,7 @@ const NativeSwipeToClose = requireNativeView<SwipeToCloseProps>(
 
 /**
  * Children two to a row, for SwiftUI inside an Expo UI `Host`. When a child leaves or arrives, or
- * a card is on its way off, the others slide to their new places.
+ * a card went off, the others slide to their new places.
  */
 export function SwipeGrid({ modifiers, ...props }: SwipeGridProps) {
   return (
@@ -62,8 +67,18 @@ export function SwipeToClose({ modifiers, ...props }: SwipeToCloseProps) {
 }
 
 /**
- * Makes the card one VoiceOver element: a button named `label`, with an action named
- * `closeLabel` that runs `onClose`, the swipe's twin.
+ * Makes the card one VoiceOver element: a button named `label` that opens it, with an action named
+ * `closeLabel` that runs `onClose`, the swipe's twin. Put it on a view that forwards modifier
+ * events, such as `ZStack`: Expo UI's `ContextMenu` drops them.
  */
-export const cardAccessibility = (label: string, closeLabel: string, onClose: () => void) =>
-  createModifierWithEventListener("spaceTermCardAccessibility", onClose, { label, closeLabel });
+export const cardAccessibility = (
+  label: string,
+  closeLabel: string,
+  onOpen: () => void,
+  onClose: () => void,
+) =>
+  createModifierWithEventListener(
+    "spaceTermCardAccessibility",
+    ({ action }: { action: "open" | "close" }) => (action === "close" ? onClose() : onOpen()),
+    { label, closeLabel },
+  );

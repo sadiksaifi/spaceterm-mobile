@@ -13,10 +13,11 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { Tab } from "@/shared/machines/model";
 
+import { useSwipeToClose } from "../../swipe-close";
 import { text } from "../../text";
 import type { Screens } from "../../use-pane-previews";
 import type { TabCommands } from "../../use-tab-commands";
-import { CardGrid, cardGridHeight } from "./card-grid";
+import { CardGrid, cardGridHeight, type Card } from "./card-grid";
 import { menuItem } from "./workspace-bar";
 
 const PADDING_TOP = 28;
@@ -51,12 +52,34 @@ export function PanesSheet({
   // The Tab whose sheet the person pulled to the full height; it stays there for that Tab.
   const [fullFor, setFullFor] = useState<string | null>(null);
   const full = tab !== null && fullFor === tab.id;
+  const cards: Card[] = (tab === null ? [] : tab.panes).map((pane) => {
+    const close = { onPress: () => tab !== null && commands.closePane(tab, pane) };
+    return {
+      key: pane.id,
+      name: pane.name,
+      split: { kind: "pane", pane },
+      // A Pane fills the screen when picked; that screen is not built yet.
+      onPress: () => {},
+      closeLabel: text.closePane,
+      asks: tab !== null && commands.asks(tab, pane),
+      onClose: close.onPress,
+      menu: menuItem(text.closePane, "xmark", close, true),
+    };
+  });
+  const swipes = useSwipeToClose(
+    cards,
+    // Closing the last Pane closes its Tab, which may ask first.
+    (key) => commands.closing(key) || (tab !== null && commands.closing(tab.id)),
+    tab?.id,
+  );
+  // From the cards the grid draws, so a Pane that leaves mid-slide resizes the sheet only once
+  // its card is off.
   const fit =
     tab &&
     PADDING_TOP +
       HEADER +
       SPACING +
-      cardGridHeight(tab.panes.length, width) +
+      cardGridHeight(swipes.shown.length, width) +
       PADDING_BOTTOM -
       bottom;
   return (
@@ -99,24 +122,9 @@ export function PanesSheet({
                 <CardGrid
                   screens={screens}
                   width={width}
-                  cards={tab.panes.map((pane) => {
-                    const close = { onPress: () => commands.closePane(tab, pane) };
-                    return {
-                      key: pane.id,
-                      name: pane.name,
-                      split: { kind: "pane", pane },
-                      // A Pane fills the screen when picked; that screen is not built yet.
-                      onPress: () => {},
-                      closeLabel: text.closePane,
-                      asks: commands.asks(tab, pane),
-                      onClose: close.onPress,
-                      menu: menuItem(text.closePane, "xmark", close, true),
-                    };
-                  })}
+                  swipes={swipes}
                   addLabel={text.newPane}
                   onAdd={() => commands.newPane(tab)}
-                  // Closing the last Pane closes its Tab, which may ask first.
-                  closing={(key) => commands.closing(key) || commands.closing(tab.id)}
                 />
               </VStack>
             </ScrollView>,

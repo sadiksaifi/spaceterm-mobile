@@ -44,7 +44,7 @@ import { secondary } from "@/shared/ui/ios/modifiers";
 
 import type { Split } from "../../layout";
 import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
-import { useSwipeToClose } from "../../swipe-close";
+import type { CardSwipes } from "../../swipe-close";
 import { useTerminalColors } from "../../terminal";
 import type { Screens } from "../../use-pane-previews";
 
@@ -89,36 +89,34 @@ function cardWidthIn(width: number): number {
 /**
  * Cards two to a row, each a snapshot over its name, then the tile that adds one more. The grid
  * of Tabs and the Panes sheet share it. A card swipes to the left to close, the same as its close
- * button, and stays aside while its close is `closing`.
+ * button, and stays aside as `swipes` says.
  */
 export function CardGrid({
-  cards,
+  swipes,
   screens,
   addLabel,
   onAdd,
-  closing,
   width,
 }: {
-  cards: readonly Card[];
+  /** The cards, from `useSwipeToClose`, so the caller can size around the cards it draws. */
+  swipes: CardSwipes<Card>;
   /** The Panes' last screens, by Pane. */
   screens: Screens;
   addLabel: string;
   onAdd: (() => void) | undefined;
-  /** Whether the close of the card `key` waits on the person or the Machine. */
-  closing: (key: string) => boolean;
   /** The width the grid fills. */
   width?: number;
 }) {
   const window = useWindowDimensions();
   const cardWidth = cardWidthIn(width ?? window.width);
   const cardHeight = cardWidth * ASPECT;
-  const swipes = useSwipeToClose(cards, closing);
 
   return (
     <SwipeGrid spacing={GAP} rowSpacing={ROW_GAP} modifiers={[padding({ horizontal: SIDE })]}>
       {swipes.shown.map((card, index) => (
         <SwipeToClose
           key={card.key}
+          cardKey={card.key}
           keepsPlace={swipes.keepsPlace(card.key, card.asks)}
           resetToken={swipes.resetToken(card.key)}
           onSwipe={() => swipes.onSwipe(card, index)}

@@ -19,13 +19,14 @@ import { NavigationSubtitle } from "@/modules/navigation-subtitle";
 import { moves } from "./grid";
 import { splitOf } from "./layout";
 import type { WorkspaceScreenProps } from "./props";
-import { CardGrid } from "./components/ios/card-grid";
+import { CardGrid, type Card } from "./components/ios/card-grid";
 import { PanesSheet } from "./components/ios/panes-sheet";
 import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
 import { BAR_HEIGHT, menuItem, WorkspaceBar } from "./components/ios/workspace-bar";
 import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
 import type ScreenContract from "./screen";
+import { useSwipeToClose } from "./swipe-close";
 import { text } from "./text";
 import { headerBranch, worktreeMenu } from "./worktree-menu";
 
@@ -57,6 +58,32 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
     </RowAlertsView>
   );
   const onScreen = !sheet && panes === null;
+  const cards: Card[] = commands.grid.tabs.map((tab) => {
+    const move = moves(commands.grid, tab);
+    return {
+      key: tab.id,
+      name: tab.name,
+      split: splitOf(tab.panes),
+      onPress: () => commands.openTab(tab),
+      closeLabel: text.closeTab,
+      asks: commands.asks(tab),
+      onClose: () => commands.closeTab(tab),
+      menu: (
+        <>
+          {menuItem(text.newTab, "plus.square.on.square", { onPress: commands.newTab })}
+          {menuItem(text.moveTabLeft, "arrow.left", {
+            onPress: move.left ? () => commands.moveTab(tab, -1) : undefined,
+          })}
+          {menuItem(text.moveTabRight, "arrow.right", {
+            onPress: move.right ? () => commands.moveTab(tab, 1) : undefined,
+          })}
+          {menuItem(text.closeTab, "xmark", { onPress: () => commands.closeTab(tab) }, true)}
+        </>
+      ),
+    };
+  });
+  // Each Workspace's own, as the screen stays mounted when it changes Workspace.
+  const swipes = useSwipeToClose(cards, commands.closing, row.key);
 
   const content = connected ? (
     // A hard edge under the header once the grid scrolls: the soft one barely covers it over a
@@ -71,38 +98,9 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
       <VStack modifiers={[padding({ top: 10, bottom: bottom + BAR_HEIGHT + 24 })]}>
         <CardGrid
           screens={props.screens}
-          cards={commands.grid.tabs.map((tab) => {
-            const move = moves(commands.grid, tab);
-            return {
-              key: tab.id,
-              name: tab.name,
-              split: splitOf(tab.panes),
-              onPress: () => commands.openTab(tab),
-              closeLabel: text.closeTab,
-              asks: commands.asks(tab),
-              onClose: () => commands.closeTab(tab),
-              menu: (
-                <>
-                  {menuItem(text.newTab, "plus.square.on.square", { onPress: commands.newTab })}
-                  {menuItem(text.moveTabLeft, "arrow.left", {
-                    onPress: move.left ? () => commands.moveTab(tab, -1) : undefined,
-                  })}
-                  {menuItem(text.moveTabRight, "arrow.right", {
-                    onPress: move.right ? () => commands.moveTab(tab, 1) : undefined,
-                  })}
-                  {menuItem(
-                    text.closeTab,
-                    "xmark",
-                    { onPress: () => commands.closeTab(tab) },
-                    true,
-                  )}
-                </>
-              ),
-            };
-          })}
+          swipes={swipes}
           addLabel={text.newTab}
           onAdd={commands.newTab}
-          closing={commands.closing}
         />
       </VStack>
     </ScrollView>

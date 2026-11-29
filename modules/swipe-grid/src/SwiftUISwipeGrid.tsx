@@ -25,6 +25,11 @@ export type SwipeToCloseProps = CommonViewModifierProps & {
   /** Each new value puts a card that went aside back. */
   resetToken?: number;
   /**
+   * Which card this is. React Native reuses a native view for another card, sometimes in the same
+   * update, and a new value starts the card at rest.
+   */
+  cardKey?: string;
+  /**
    * The card keeps its place while it is aside, so the other cards stay where they are until it
    * leaves the list. For a close that asks first, so the alert's card keeps its slot.
    */

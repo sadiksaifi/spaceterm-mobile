@@ -10,6 +10,8 @@ final class SwipeToCloseProps: UIBaseViewProps {
   @Field var resetToken: Int = 0
   /** Aside, the card keeps its place, so the other cards stay until it leaves the list. */
   @Field var keepsPlace: Bool = false
+  /** Which card this is. A new value starts the card at rest. */
+  @Field var cardKey: String = ""
   var onSwipe = EventDispatcher()
   var onOff = EventDispatcher()
 }
@@ -94,6 +96,9 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
     .onChange(of: props.resetToken) {
       if aside || lead != 0 { comeBack(speed: 0) }
     }
+    // React Native reuses a native view for another card, sometimes in the update that removes
+    // the old one, and SwiftUI then keeps the old card's state for the new card.
+    .onChange(of: props.cardKey) { rest() }
     .preference(
       key: SwipeSlotKey.self,
       value: SwipeSlotState(raised: raised, leaving: off && !props.keepsPlace)
@@ -153,6 +158,23 @@ struct SwipeToCloseView: ExpoSwiftUI.View {
       } completion: {
         gone()
       }
+    }
+  }
+
+  /** Puts the card at its place, not lifted and not aside, at once. */
+  private func rest() {
+    motion += 1
+    drawn.offAt = nil
+    drawn.onOff = nil
+    var still = Transaction()
+    still.disablesAnimations = true
+    withTransaction(still) {
+      lead = 0
+      drift = 0
+      lifted = false
+      raised = false
+      aside = false
+      off = false
     }
   }
 

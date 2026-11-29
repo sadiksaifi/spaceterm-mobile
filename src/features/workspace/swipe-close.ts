@@ -84,44 +84,60 @@ export function withLeaving<T>(
   return shown;
 }
 
+/** A card that never reports `onOff`, such as one whose view went away, is let go after this. */
+const OFF_DEADLINE_MS = 1000;
+
+type Held<T> = {
+  scope: string;
+  swipes: Swipes;
+  /** The cards as they were swiped, and where, for one that leaves the list while it slides. */
+  swiped: Readonly<Record<string, { card: T; index: number }>>;
+};
+
 /**
  * Swipe to close for a grid of `cards`. A swipe sends its card aside and runs the card's close,
  * the same as its close button; `resetToken` brings the card back once its close no longer
  * `waits`. `keepsPlace` says whether the card keeps its place while it is aside. A card whose Tab
- * or Pane leaves before the card is off the screen stays in `shown` until `onOff`.
+ * or Pane leaves before the card is off the screen stays in `shown` until `onOff`. A new `scope`,
+ * such as another Workspace on the same screen, forgets every swipe: each close went out as its
+ * card was let go, and the native cards start at rest.
  */
 export function useSwipeToClose<T extends SwipeCard>(
   cards: readonly T[],
   waits: (key: string) => boolean,
+  scope = "",
 ) {
-  const [swipes, setSwipes] = useState(NO_SWIPES);
-  // The cards as they were swiped, and where, for one that leaves the list while it slides.
-  const [swiped, setSwiped] = useState<Readonly<Record<string, { card: T; index: number }>>>({});
+  const [held, setHeld] = useState<Held<T>>({ scope, swipes: NO_SWIPES, swiped: {} });
+  const current: Held<T> = held.scope === scope ? held : { scope, swipes: NO_SWIPES, swiped: {} };
   const keys = cards.map((card) => card.key);
   // Settled during render, so a close that waits on nothing brings its card back in the render
   // that follows the swipe.
-  const settled = settle(swipes, keys, waits);
-  if (settled !== swipes) setSwipes(settled);
+  const settled = settle(current.swipes, keys, waits);
+  if (current !== held || settled !== current.swipes) setHeld({ ...current, swipes: settled });
   const leaving = settled.sliding.flatMap((key) =>
-    !keys.includes(key) && swiped[key] ? [swiped[key]] : [],
+    !keys.includes(key) && current.swiped[key] ? [current.swiped[key]] : [],
   );
+  const off = (key: string) =>
+    setHeld((all) => {
+      if (!(key in all.swiped) && !all.swipes.sliding.includes(key)) return all;
+      const swiped = { ...all.swiped };
+      delete swiped[key];
+      return { ...all, swipes: slidOff(all.swipes, key), swiped };
+    });
   return {
     shown: withLeaving(cards, leaving),
     /** As the card at `index` is let go past the threshold; its close goes out at once. */
     onSwipe(card: T, index: number) {
-      setSwiped((all) => ({ ...all, [card.key]: { card, index } }));
-      setSwipes((current) => swipedAside(current, card.key, card.asks));
+      setHeld((all) => ({
+        ...all,
+        swipes: swipedAside(all.swipes, card.key, card.asks),
+        swiped: { ...all.swiped, [card.key]: { card, index } },
+      }));
+      setTimeout(() => off(card.key), OFF_DEADLINE_MS);
       card.onClose();
     },
     /** Once the card is off the screen, or faded out. */
-    onOff(key: string) {
-      setSwipes((current) => slidOff(current, key));
-      setSwiped((all) => {
-        const rest = { ...all };
-        delete rest[key];
-        return rest;
-      });
-    },
+    onOff: off,
     resetToken: (key: string) => settled.back[key] ?? 0,
     /**
      * Before the swipe, whether the card's close `asks`; after it, whether it asked. A card whose
@@ -131,3 +147,6 @@ export function useSwipeToClose<T extends SwipeCard>(
       settled.aside.includes(key) ? settled.kept.includes(key) : keys.includes(key) && asks,
   };
 }
+
+/** What `useSwipeToClose` gives the grid that draws its cards. */
+export type CardSwipes<T extends SwipeCard> = ReturnType<typeof useSwipeToClose<T>>;

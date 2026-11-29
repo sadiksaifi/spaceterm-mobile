@@ -5,19 +5,17 @@ import type { ComponentProps, ReactNode } from "react";
 import { rowCommands, type Control, type RowCommands } from "@/features/home/actions";
 import type { WorkspaceRow } from "@/features/home/model";
 import type { RowAlerts } from "@/features/home/row-alerts";
-import { PillBar, type BarButton, type PillAction } from "@/modules/pill-bar/swift-ui";
+import { PillBar, type PillAction } from "@/modules/pill-bar/swift-ui";
 
-import type { WorktreeChoice } from "../../grid";
 import { text } from "../../text";
-import type { WorktreeMenu } from "../../worktree-menu";
 
 /** The bar's metrics from the mockups. */
 export const BAR_HEIGHT = 48;
 const SIDE = 28;
 
 /**
- * The Worktree menu at the left in a repository, the Workspaces Home lists as pills with the one
- * on screen highlighted, then Workspaces at the right. A tap or a drag of the highlight changes
+ * Workspaces at the left, the Workspaces Home lists as pills with the one on screen highlighted,
+ * then New Tab at the right. A tap or a drag of the highlight changes
  * Workspace; the pills scroll when they do not fit. Touch and hold a pill for the menu of its
  * Workspace row. The Workspace's content fills the screen under the bar and comes in from the side
  * of the pill it changed to.
@@ -27,22 +25,22 @@ export function WorkspaceBar({
   selected,
   alerts,
   bottom,
-  worktree,
   children,
   onSwitch,
   onWorkspaces,
+  onNewTab,
 }: {
   rows: readonly WorkspaceRow[];
   selected: string;
   alerts: RowAlerts;
   /** The bar's distance from the bottom edge. */
   bottom: number;
-  /** Null outside a repository, where the pills take its room. */
-  worktree: WorktreeMenu | null;
   /** The selected Workspace's content. */
   children: ReactNode;
   onSwitch: (row: WorkspaceRow) => void;
   onWorkspaces: () => void;
+  /** Absent while the Machine is not connected. */
+  onNewTab: (() => void) | undefined;
 }) {
   const commands = new Map(
     rows.map((row) => [
@@ -63,8 +61,13 @@ export function WorkspaceBar({
     <PillBar
       pills={pills}
       selected={selected}
-      leading={worktree === null ? undefined : worktreeButton(worktree)}
-      trailing={{ systemImage: "rectangle.stack", label: text.workspaces, onPress: onWorkspaces }}
+      leading={{ systemImage: "rectangle.stack", label: text.workspaces, onPress: onWorkspaces }}
+      trailing={{
+        systemImage: "plus",
+        label: text.newTab,
+        disabled: !onNewTab,
+        onPress: () => onNewTab?.(),
+      }}
       onSelect={(key) => {
         const row = rows.find((each) => each.key === key);
         if (row !== undefined) onSwitch(row);
@@ -84,48 +87,6 @@ export function WorkspaceBar({
 }
 
 const FILL = Number.POSITIVE_INFINITY;
-
-/** The Worktree menu: New Worktree and Remove Worktree, then the Worktrees with the active one
- * checked. The actions come first: they have no check, so they line up with the edge. */
-function worktreeButton(menu: WorktreeMenu): BarButton {
-  const id = (choice: WorktreeChoice) => `worktree:${choice.worktree.path}`;
-  return {
-    systemImage: "arrow.triangle.branch",
-    label: `${text.worktree}, ${menu.active.name}`,
-    disabled: !menu.connected,
-    menu: [
-      {
-        id: "new",
-        label: text.newWorktree,
-        systemImage: "plus",
-        disabled: !menu.onNewWorktree,
-      },
-      {
-        id: "remove",
-        label: text.removeWorktree,
-        systemImage: "trash",
-        destructive: true,
-        disabled: !menu.onRemoveWorktree,
-      },
-      ...menu.choices.map((choice, index) => ({
-        id: id(choice),
-        label: choice.worktree.name,
-        checked: choice.active,
-        divided: index === 0,
-        disabled: !menu.connected,
-      })),
-    ],
-    onAction: (action) => {
-      if (action === "new") menu.onNewWorktree?.();
-      else if (action === "remove") menu.onRemoveWorktree?.();
-      else {
-        // A choice made as the Machine disconnected can arrive after the disconnected render.
-        const choice = menu.choices.find((each) => id(each) === action);
-        if (choice !== undefined && menu.connected) menu.onPick(choice);
-      }
-    },
-  };
-}
 
 /** A pill's menu: that of its Workspace row. */
 const MENU: readonly (PillAction & { control: (commands: RowCommands) => Control })[] = [

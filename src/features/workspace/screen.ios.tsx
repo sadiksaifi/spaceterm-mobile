@@ -20,6 +20,7 @@ import { moves } from "./grid";
 import { splitOf } from "./layout";
 import type { WorkspaceScreenProps } from "./props";
 import { CardGrid, type Card } from "./components/ios/card-grid";
+import { HeaderPill } from "./components/ios/header-pill";
 import { PanesSheet } from "./components/ios/panes-sheet";
 import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
@@ -28,7 +29,7 @@ import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
 import type ScreenContract from "./screen";
 import { useSwipeToClose } from "./swipe-close";
 import { text } from "./text";
-import { headerBranch, worktreeMenu } from "./worktree-menu";
+import { headerTitle, worktreeMenu } from "./worktree-menu";
 
 /** The bar's bottom edge sits this far into the bottom safe area, as the mockups place it. */
 const INTO_SAFE_AREA = 6;
@@ -44,7 +45,7 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
   const barTop = window.height - bottom - BAR_HEIGHT;
   const connected = view.kind === "tabs";
   const panes = connected ? commands.panes : null;
-  const worktree = worktreeMenu(props);
+  const title = headerTitle(view, worktreeMenu(props));
 
   // A system alert shows over the topmost view: an open sheet, else the screen. Each view always
   // carries the alerts, so a sheet that closes leaves every view in place.
@@ -96,12 +97,7 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
       ]}
     >
       <VStack modifiers={[padding({ top: 10, bottom: bottom + BAR_HEIGHT + 24 })]}>
-        <CardGrid
-          screens={props.screens}
-          swipes={swipes}
-          addLabel={text.newTab}
-          onAdd={commands.newTab}
-        />
+        <CardGrid screens={props.screens} swipes={swipes} />
       </VStack>
     </ScrollView>
   ) : (
@@ -126,9 +122,9 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
         selected={row.key}
         alerts={alerts}
         bottom={bottom}
-        worktree={worktree}
         onSwitch={props.onSwitch}
         onWorkspaces={() => setSheet(true)}
+        onNewTab={connected ? commands.newTab : undefined}
       >
         {content}
       </WorkspaceBar>
@@ -154,15 +150,24 @@ export default function WorkspaceScreen(props: WorkspaceScreenProps) {
 
   return (
     <>
-      {/* The swipe back starts above the bar only, so a swipe on the bar stays there. */}
+      {/* The swipe back starts above the bar only, so a swipe on the bar stays there. The title
+          names the screen in the back button of the screens above it. */}
       <Stack.Screen
         options={{
           title: view.workspace.name,
           gestureResponseDistance: { bottom: barTop },
         }}
       />
-      {/* The branch under the Workspace's name; the bar's Worktree button changes it. */}
-      <NavigationSubtitle text={headerBranch(view, worktree)} />
+      {/* With Worktrees, the title is a pill that opens their menu. Without, it is the system's,
+          with the branch under it. */}
+      {title.kind === "pill" ? (
+        <Stack.Title asChild>
+          <HeaderPill name={title.name} menu={title.menu} />
+        </Stack.Title>
+      ) : (
+        <Stack.Title>{title.name}</Stack.Title>
+      )}
+      <NavigationSubtitle text={title.kind === "plain" ? title.subtitle : null} />
       <WorkspaceMenu {...props} />
       <Host style={styles.fill}>{alertsView(onScreen)(body)}</Host>
     </>

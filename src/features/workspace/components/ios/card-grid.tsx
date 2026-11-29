@@ -18,7 +18,6 @@ import {
   clipShape,
   clipped,
   contentShape,
-  disabled,
   fixedSize,
   font,
   foregroundStyle,
@@ -41,7 +40,6 @@ import { cardAccessibility, SwipeGrid, SwipeToClose } from "@/modules/swipe-grid
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
-import { secondary } from "@/shared/ui/ios/modifiers";
 
 import type { Split } from "../../layout";
 import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
@@ -58,7 +56,6 @@ const CORNER = 20;
 const ASPECT = 1.1;
 const CLOSE_SIZE = 24;
 const CLOSE_INSET = 10;
-const DASH = [4, 4];
 const CAPTION_HEIGHT = 20;
 const CAPTION_GAP = 8;
 const caption = font({ textStyle: "subheadline", weight: "medium" });
@@ -76,9 +73,9 @@ export type Card = {
   menu: ReactNode;
 };
 
-/** The height of a grid of `count` cards and the add tile, `width` wide. */
+/** The height of a grid of `count` cards, `width` wide. */
 export function cardGridHeight(count: number, width: number): number {
-  const rows = Math.ceil((count + 1) / 2);
+  const rows = Math.ceil(count / 2);
   const cardHeight = cardWidthIn(width) * ASPECT;
   return rows * (cardHeight + CAPTION_GAP + CAPTION_HEIGHT) + (rows - 1) * ROW_GAP;
 }
@@ -88,23 +85,19 @@ function cardWidthIn(width: number): number {
 }
 
 /**
- * Cards two to a row, each a snapshot over its name, then the tile that adds one more. The grid
- * of Tabs and the Panes sheet share it. A card swipes to the left to close, the same as its close
- * button, and stays aside as `swipes` says.
+ * Cards two to a row, each a snapshot over its name. The grid of Tabs and the Panes sheet share
+ * it; each adds a card from a plus button outside the grid. A card swipes to the left to close,
+ * the same as its close button, and stays aside as `swipes` says.
  */
 export function CardGrid({
   swipes,
   screens,
-  addLabel,
-  onAdd,
   width,
 }: {
   /** The cards, from `useSwipeToClose`, so the caller can size around the cards it draws. */
   swipes: CardSwipes<Card>;
   /** The Panes' last screens, by Pane. */
   screens: Screens;
-  addLabel: string;
-  onAdd: (() => void) | undefined;
   /** The width the grid fills. */
   width?: number;
 }) {
@@ -126,7 +119,6 @@ export function CardGrid({
           <CardView card={card} screens={screens} width={cardWidth} height={cardHeight} />
         </SwipeToClose>
       ))}
-      <AddTile key="add" label={addLabel} onAdd={onAdd} width={cardWidth} height={cardHeight} />
     </SwipeGrid>
   );
 }
@@ -172,10 +164,11 @@ function CardView({
   );
 
   return (
-    <VStack alignment="leading" spacing={CAPTION_GAP} modifiers={[frame({ width })]}>
+    // The name sits at the trailing edge, away from the close button.
+    <VStack alignment="trailing" spacing={CAPTION_GAP} modifiers={[frame({ width })]}>
       {/* The close button sits beside the touch and hold menu, not in it, so the menu's press
           does not take its taps and the lifted card shows without it. */}
-      <ZStack alignment="topTrailing" modifiers={[frame({ width, height })]}>
+      <ZStack alignment="topLeading" modifiers={[frame({ width, height })]}>
         {/* One VoiceOver element for the card, not one per Pane of a split, that opens it, with
             the swipe's twin as its action. It wraps the menu, as an action inside a context
             menu's trigger does not reach VoiceOver, in a ZStack, as the menu does not pass its
@@ -213,50 +206,6 @@ function CardView({
         {card.name}
       </Text>
     </VStack>
-  );
-}
-
-/** The last tile: a dashed outline with a plus, over its label. */
-function AddTile({
-  label,
-  onAdd,
-  width,
-  height,
-}: {
-  label: string;
-  onAdd: (() => void) | undefined;
-  width: number;
-  height: number;
-}) {
-  return (
-    <Button
-      onPress={onAdd}
-      modifiers={[buttonStyle("plain"), disabled(!onAdd), accessibilityLabel(label)]}
-    >
-      {/* The whole tile takes taps, not only what it draws. */}
-      <VStack
-        alignment="leading"
-        spacing={CAPTION_GAP}
-        modifiers={[frame({ width }), contentShape(shapes.rectangle())]}
-      >
-        <ZStack
-          modifiers={[
-            frame({ width, height }),
-            strokeBorder({
-              content: Color.ios.systemGray3,
-              style: { lineWidth: 1.5, dash: DASH },
-              shape: "roundedRectangle",
-              cornerRadius: CORNER,
-            }),
-          ]}
-        >
-          <Image systemName="plus" modifiers={[font({ size: 28, weight: "light" }), secondary]} />
-        </ZStack>
-        <Text modifiers={[caption, secondary, lineLimit(1), padding({ horizontal: 4 })]}>
-          {label}
-        </Text>
-      </VStack>
-    </Button>
   );
 }
 

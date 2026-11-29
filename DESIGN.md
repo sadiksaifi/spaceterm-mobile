@@ -25,4 +25,5 @@ The direction behind every screen. What a screen shows and how it behaves lives 
 - **The pill bar.** The floating bar at the bottom of a Workspace is ours. It keeps switching Workspaces under the thumb.
 - **The stick.** Neither system has one. It replaces four arrow keys with one control and frees the row for other keys.
 - **A lit modifier takes the fill of the selected Workspace in the bar,** so "selected" looks the same everywhere.
-- **New Tab and New Pane are part of their grid,** not a button in a bar, so they cannot be mistaken for New Workspace in the pill bar.
+- **New Tab is the plus at the right end of the pill bar,** under the thumb, as the command a Workspace takes most. Workspaces, which holds New Workspace, sits at the other end, so the two plus commands never sit together. New Pane is the plus at the top right of the Panes sheet.
+- **The header pill.** In a Workspace with Worktrees, its name and the active Worktree's sit in one glass capsule in the middle of the header, with a chevron, and a tap opens the Worktree menu. The title says which Worktree is on screen and changes it in one place. A Workspace without Worktrees keeps the system's title.

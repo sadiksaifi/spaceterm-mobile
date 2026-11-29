@@ -1,7 +1,23 @@
-import { BottomSheet, Group, ScrollView, Text, VStack } from "@expo/ui/swift-ui";
+import {
+  BottomSheet,
+  Button,
+  Group,
+  HStack,
+  Image,
+  ScrollView,
+  Spacer,
+  Text,
+  VStack,
+  ZStack,
+} from "@expo/ui/swift-ui";
 import {
   accessibilityAddTraits,
+  accessibilityLabel,
+  buttonBorderShape,
+  buttonStyle,
+  disabled,
   font,
+  frame,
   padding,
   presentationDetents,
   presentationDragIndicator,
@@ -20,17 +36,21 @@ import type { TabCommands } from "../../use-tab-commands";
 import { CardGrid, cardGridHeight, type Card } from "./card-grid";
 import { menuItem } from "./workspace-bar";
 
-const PADDING_TOP = 28;
+/** The header row, as a sheet's toolbar: 44-point glass buttons, 16 points from its edges. */
+const PADDING_TOP = 16;
+const HEADER = 44;
+const SIDE = 16;
+/** The plus's frame inside its glass, which grows it to the header's height. */
+const ICON = 28;
 const PADDING_BOTTOM = 24;
-const SPACING = 24;
-/** The headline's line height. */
-const HEADER = 22;
+const SPACING = 14;
 /** A sheet short of the full height floats this far inside the screen's edges. */
 const SHEET_INSET = 8;
 
 /**
- * The Panes of one Tab, in the grid the Tabs use, with New Pane last. It stays open as Panes
- * come and go, and closes when its Tab does, or as the swiped card of its last Pane leaves.
+ * The Panes of one Tab, in the grid the Tabs use, under a header with New Pane at its top right,
+ * where a sheet's toolbar puts its button. It stays open as Panes come and go, and closes when
+ * its Tab does, or as the swiped card of its last Pane leaves.
  */
 export function PanesSheet({
   tab,
@@ -119,21 +139,37 @@ export function PanesSheet({
                 spacing={SPACING}
                 modifiers={[padding({ top: PADDING_TOP, bottom: PADDING_BOTTOM })]}
               >
-                <Text
-                  modifiers={[
-                    font({ textStyle: "headline" }),
-                    accessibilityAddTraits(["isHeader"]),
-                  ]}
-                >
-                  {text.panes}
-                </Text>
-                <CardGrid
-                  screens={screens}
-                  width={width}
-                  swipes={swipes}
-                  addLabel={text.newPane}
-                  onAdd={onAdd}
-                />
+                <ZStack modifiers={[frame({ height: HEADER })]}>
+                  <Text
+                    modifiers={[
+                      font({ textStyle: "headline" }),
+                      accessibilityAddTraits(["isHeader"]),
+                    ]}
+                  >
+                    {text.panes}
+                  </Text>
+                  <HStack modifiers={[padding({ horizontal: SIDE })]}>
+                    <Spacer />
+                    <Button
+                      onPress={onAdd}
+                      modifiers={[
+                        buttonStyle("glass"),
+                        buttonBorderShape("circle"),
+                        disabled(!onAdd),
+                        accessibilityLabel(text.newPane),
+                      ]}
+                    >
+                      <Image
+                        systemName="plus"
+                        modifiers={[
+                          font({ size: 19, weight: "medium" }),
+                          frame({ width: ICON, height: ICON }),
+                        ]}
+                      />
+                    </Button>
+                  </HStack>
+                </ZStack>
+                <CardGrid screens={screens} width={width} swipes={swipes} />
               </VStack>
             </ScrollView>,
           )}

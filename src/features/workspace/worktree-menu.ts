@@ -3,7 +3,10 @@ import type { Worktree } from "@/shared/machines/model";
 import type { WorktreeChoice } from "./grid";
 import type { WorkspaceScreenProps } from "./props";
 
-/** The Worktree menu at the bar's start: New Worktree, Remove Worktree, then the Worktrees. */
+/**
+ * The Worktree menu: New Worktree, Remove Worktree, then the Worktrees. Android shows it at the
+ * bar's start; iOS opens it from the header.
+ */
 export type WorktreeMenu = {
   active: Worktree;
   choices: readonly WorktreeChoice[];
@@ -21,6 +24,25 @@ export type WorktreeMenu = {
  */
 export function headerBranch(view: WorkspaceScreenProps["view"], menu: WorktreeMenu | null) {
   return menu?.active.name ?? view.workspace.branch ?? null;
+}
+
+/**
+ * What the iOS header shows. Where Android shows its Worktree button, a pill with the Workspace's
+ * name over the active Worktree's, which opens the Worktree menu. Elsewhere the system's title,
+ * with the branch under it when the Machine reports one.
+ */
+export type HeaderTitle =
+  | { kind: "pill"; name: string; menu: WorktreeMenu }
+  | { kind: "plain"; name: string; subtitle: string | null };
+
+export function headerTitle(
+  view: WorkspaceScreenProps["view"],
+  menu: WorktreeMenu | null,
+): HeaderTitle {
+  const name = view.workspace.name;
+  return menu === null
+    ? { kind: "plain", name, subtitle: headerBranch(view, null) }
+    : { kind: "pill", name, menu };
 }
 
 /** The Worktree menu of a Workspace in a repository, or null outside one. */

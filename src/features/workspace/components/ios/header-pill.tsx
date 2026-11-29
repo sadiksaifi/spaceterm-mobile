@@ -38,8 +38,8 @@ const HEIGHT = 44;
 const MIN_WIDTH = 160;
 
 /**
- * The header's title in a Workspace with Worktrees: its name over the active Worktree's, with a
- * chevron, centered in one glass capsule. The capsule fits its text, no narrower than
+ * The header's title in a Workspace with Worktrees: its name over the active Worktree's, between
+ * the Worktree symbol and a chevron, centered in one glass capsule. The capsule fits its text, no narrower than
  * `MIN_WIDTH` and no wider than the room the bar's buttons leave with `CLEARANCE` on either side,
  * where a long name truncates. A tap opens the Worktree menu. While the Machine is not connected,
  * the pill is disabled, as Android's Worktree button is.
@@ -59,6 +59,11 @@ export function HeaderPill({ name, menu }: { name: string; menu: WorktreeMenu })
     >
       <Text modifiers={[font({ textStyle: "headline" }), lineLimit(1)]}>{name}</Text>
       <HStack spacing={4}>
+        {/* The symbol of Android's Worktree button. */}
+        <Image
+          systemName="arrow.triangle.branch"
+          modifiers={[font({ textStyle: "caption" }), secondary, accessibilityHidden(true)]}
+        />
         <Text modifiers={[font({ textStyle: "caption" }), secondary, lineLimit(1)]}>
           {menu.active.name}
         </Text>

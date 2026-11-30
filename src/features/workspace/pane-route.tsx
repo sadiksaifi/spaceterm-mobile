@@ -83,7 +83,7 @@ export default function PaneRoute() {
     const subscription = BackHandler.addEventListener("hardwareBackPress", back);
     return () => subscription.remove();
   }, [focused]);
-  const shownIn = useEffectEvent(() => session.paneIn());
+  const shownIn = useEffectEvent(() => session.paneIn(paneId));
   useEffect(
     () =>
       navigation.addListener("transitionEnd", (event) => {

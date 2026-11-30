@@ -21,12 +21,35 @@ export type TileFit = { anchor: number; scale: number };
 /**
  * A move under way, over a picture of what showed: a slide, which leaves as the content comes in,
  * or a Pane screen's zoom out, which shrinks into `tile` on the canvas, or fades with no tile.
- * `move` is the move that asked for it, which its end reports.
+ * `move` is the move that asked for it, which its end reports, and `layer` the layer its picture
+ * is in.
  */
-export type Slide = { move: number } & SlideMotion;
+export type Slide = { move: number; layer: Layer } & SlideMotion;
 export type SlideMotion =
   | { kind: "slide"; direction: SlideDirection; size: Size }
   | { kind: "shrink"; size: Size; tile: Rect | null; fit: TileFit };
+
+/**
+ * The stage has two picture layers, so a move asked while another is under way takes its picture
+ * into the layer at rest, whole and in place, rather than into the one that is moving.
+ */
+export type Layer = 0 | 1;
+
+/** A page shrinking into its tile: see `shrinkFrame`. */
+export type Shrink = { size: Size; tile: Rect } & TileFit;
+
+/** Where a layer's picture is on its move. At rest: no offset, no progress, whole, no shape. */
+export type LayerValues = {
+  /** Where the next content starts, which the picture leaves by as far. */
+  offset: SharedValue<{ x: number; y: number }>;
+  /** The move's share of its way, 0 to 1. */
+  progress: SharedValue<number>;
+  /** How much of the picture shows, 1 to 0, as it fades at the end of a zoom out. */
+  fade: SharedValue<number>;
+  shape: SharedValue<Shrink | null>;
+  /** The move this layer's motion belongs to, 0 at rest: a move taken over starts none. */
+  owner: SharedValue<number>;
+};
 
 export type ContentSlide = {
   /**
@@ -38,9 +61,10 @@ export type ContentSlide = {
   move: (direction: SlideDirection | null, apply: () => boolean | void) => void;
   /**
    * Runs `apply`, which takes the Pane screen of `pane` away at once, and shrinks a picture of it
-   * into the Pane's tile, as the system zooms a Pane screen back into the tile it came from.
-   * `apply` learns whether the picture covers the screen's leaving. As with `move`, a later move
-   * that changed the content first leaves `apply` unrun.
+   * into the Pane's tile, as the system zooms a Pane screen back into the tile it came from. The
+   * picture stays whole until the canvas says it shows, by `useCanvasShown`. `apply` learns
+   * whether the picture covers the screen's leaving. As with `move`, a later move that changed the
+   * content first leaves `apply` unrun.
    */
   zoomOut: (pane: string, fit: TileFit, apply: (covered: boolean) => void) => void;
 };
@@ -51,9 +75,9 @@ export type StageState = {
   /** The content, whose place on the screen a tile's place is measured from. */
   content: RefObject<ViewHandle | null>;
   slide: Slide | null;
-  /** Where the next content starts, and its share of the way in, 0 to 1. */
-  offset: SharedValue<{ x: number; y: number }>;
-  progress: SharedValue<number>;
+  layers: readonly [LayerValues, LayerValues];
+  /** The layer the content moves with. */
+  active: SharedValue<Layer>;
   size: RefObject<Size | null>;
   /** The slide of `move` has come to rest. */
   onEnd: (move: number) => void;
@@ -65,6 +89,8 @@ export const SlideContext = createContext<{
   stage: StageState | null;
   /** The tiles on the canvas, by Pane, that a Pane screen zooms out into. */
   tiles: Map<string, ViewHandle> | null;
+  /** The canvas's screen has come back on top. */
+  canvasShown: () => void;
 }>({
   slide: {
     move: (_direction, apply) => void apply(),
@@ -72,6 +98,7 @@ export const SlideContext = createContext<{
   },
   stage: null,
   tiles: null,
+  canvasShown: () => {},
 });
 
 /** How a Workspace's content moves to another Tab or Workspace. */
@@ -94,4 +121,12 @@ export function useZoomTarget(pane: string): (view: ViewHandle | null) => (() =>
       if (tiles.get(pane) === view) tiles.delete(pane);
     };
   };
+}
+
+/**
+ * What the canvas calls once its screen has come back on top from under a Pane screen. A zoom out
+ * waits for it before it uncovers the canvas.
+ */
+export function useCanvasShown(): () => void {
+  return use(SlideContext).canvasShown;
 }

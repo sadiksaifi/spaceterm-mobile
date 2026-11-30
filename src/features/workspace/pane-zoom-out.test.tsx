@@ -151,7 +151,10 @@ jest.mock("react-native-reanimated", () => {
     withSpring: (to: number) => to,
   };
 });
-jest.mock("react-native-worklets", () => ({ scheduleOnRN: () => {} }));
+jest.mock("react-native-worklets", () => ({
+  scheduleOnRN: (run: () => void) => run(),
+  scheduleOnUI: (run: () => void) => run(),
+}));
 
 const pane = (id: string): Pane => ({
   id,
@@ -197,12 +200,15 @@ function Canvas() {
 
 let session: WorkspaceSession;
 let slide: Slide | null = null;
+let canvasShown: () => void;
 function Probe() {
   const current = useWorkspace();
-  const stage = use(SlideContext).stage;
+  const context = use(SlideContext);
+  const stage = context.stage;
   useEffect(() => {
     session = current;
     slide = stage?.slide ?? null;
+    canvasShown = context.canvasShown;
   });
   return null;
 }
@@ -244,6 +250,9 @@ it.each(["right", "down"])(
       nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } },
     });
     await act(async () => session.zoomOut());
+    // The stack says the canvas is on top; the picture covers it until then.
+    expect(slide).toBeNull();
+    await act(async () => canvasShown());
     for (let frame = 0; frame < 4; frame += 1) {
       await act(async () => jest.advanceTimersByTime(16));
     }

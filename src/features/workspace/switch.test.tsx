@@ -53,12 +53,15 @@ jest.mock("expo-sqlite/kv-store", () => ({
 // The canvas and the Pane screen draw natively; the routes' part is reporting what shows. Each
 // notes what it draws while its route is on top, with the Pane the header names.
 const mockDrawn: string[] = [];
+// What each route draws while another screen is over it.
+const mockUnder: string[] = [];
 jest.mock("./screen", () => {
   const { useIsFocused } = jest.requireActual<typeof import("expo-router")>("expo-router");
   return {
     __esModule: true,
     default: function MockCanvas({ session }: { session: WorkspaceSession }) {
       if (useIsFocused()) mockDrawn.push(`canvas ${session.tab?.id} under ${session.zoomed?.id}`);
+      else mockUnder.push(`canvas ${session.tab?.id}`);
       return null;
     },
   };
@@ -69,6 +72,7 @@ jest.mock("./pane-screen", () => {
     __esModule: true,
     default: function MockPaneScreen({ session, pane }: { session: WorkspaceSession; pane: Pane }) {
       if (useIsFocused()) mockDrawn.push(`pane ${pane.id} under ${session.zoomed?.id}`);
+      else mockUnder.push(`pane ${pane.id}`);
       return null;
     },
   };
@@ -91,7 +95,9 @@ jest.mock("./slide-stage", () => {
   const { SlideContext } = jest.requireActual<typeof import("./content-slide")>("./content-slide");
   return {
     ContentSlideProvider: ({ children }: { children: ReactNode }) => (
-      <SlideContext value={{ slide: mockSlide, stage: null, tiles: null }}>{children}</SlideContext>
+      <SlideContext value={{ slide: mockSlide, stage: null, tiles: null, canvasShown: () => {} }}>
+        {children}
+      </SlideContext>
     ),
     SlideStage: ({ children }: { children: ReactNode }) => children,
   };
@@ -273,6 +279,7 @@ async function switchTo(from: string, to: string) {
 
 beforeEach(() => {
   mockDrawn.length = 0;
+  mockUnder.length = 0;
   sessions.clear();
   mounts = [];
   canvases = [];
@@ -496,6 +503,20 @@ describe("a Workspace left zoomed into a Pane", () => {
     await act(async () => sessions.get("a")!.zoomOut());
     await nextFrame();
     expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+  });
+
+  // Zoom Out then finds the tiles drawn, and the picture of the Pane shrinks into its own.
+  it("draws the canvas under that Pane's screen once the screen is all the way in", async () => {
+    const machine = fakeClient();
+    await open(machine.client, "/");
+    await leaveZoomed(machine.id, "a");
+    await act(async () => mockHome.onOpenWorkspace!(machine.id, "a"));
+    // The system shows the canvas route until it draws the Pane screen pushed over it.
+    expect(mockUnder.at(-1)).toBe("pane a2");
+
+    await act(async () => sessions.get("a")!.paneIn("a2"));
+    expect(mockUnder.at(-1)).toBe("canvas ta");
+    expect(canvases).toEqual([]);
   });
 
   it("comes in on that Pane's screen from the Workspaces sheet, never showing its canvas", async () => {

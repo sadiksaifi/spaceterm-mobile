@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PaneEnter } from "./session";
-import { paneTransition, shrinkFrame, TILE_CORNER, zoomOutWay } from "./zoom-out";
+import { paneTransition, shownTile, shrinkFrame, TILE_CORNER, zoomOutWay } from "./zoom-out";
 
 const ways: PaneEnter[] = ["right", "down", "fade", "none"];
 const systems = ["ios", "android"] as const;
@@ -80,5 +80,29 @@ describe("a Pane screen shrinking into its tile", () => {
     expect(frame.picture.y + 100 * frame.picture.scale).toBeCloseTo(120);
     // The part that lands on the tile is the tile's size, `scale` times larger.
     expect(300 * frame.picture.scale).toBeCloseTo(200);
+  });
+});
+
+describe("the tile a zoom out lands on", () => {
+  const stage = { width: 400, height: 700 };
+
+  it("is the tile while any part of it shows", () => {
+    const whole = { x: 16, y: 120, width: 180, height: 300 };
+    const partly = { x: 380, y: 650, width: 180, height: 300 };
+
+    expect(shownTile(whole, stage)).toBe(whole);
+    expect(shownTile(partly, stage)).toBe(partly);
+  });
+
+  it("is none for a tile scrolled out of sight, so the zoom out fades", () => {
+    expect(shownTile({ x: 400, y: 120, width: 180, height: 300 }, stage)).toBeNull();
+    expect(shownTile({ x: -180, y: 120, width: 180, height: 300 }, stage)).toBeNull();
+    expect(shownTile({ x: 16, y: 700, width: 180, height: 300 }, stage)).toBeNull();
+    expect(shownTile({ x: 16, y: -300, width: 180, height: 300 }, stage)).toBeNull();
+  });
+
+  it("is none for a tile that is not laid out", () => {
+    expect(shownTile(null, stage)).toBeNull();
+    expect(shownTile({ x: 0, y: 0, width: 0, height: 0 }, stage)).toBeNull();
   });
 });

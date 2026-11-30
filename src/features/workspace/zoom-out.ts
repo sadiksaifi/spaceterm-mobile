@@ -61,6 +61,20 @@ export function paneTransition(
   };
 }
 
+/**
+ * `tile` as a zoom out's target in a stage of `size`: itself while any part of it shows there, or
+ * `null` for a tile scrolled out of sight or not laid out, which the zoom out fades to instead.
+ */
+export function shownTile(tile: Rect | null, size: Size): Rect | null {
+  if (tile === null || tile.width <= 0 || tile.height <= 0) return null;
+  const shows =
+    tile.x < size.width &&
+    tile.x + tile.width > 0 &&
+    tile.y < size.height &&
+    tile.y + tile.height > 0;
+  return shows ? tile : null;
+}
+
 /** How dark the canvas is under a Pane screen as its zoom out starts, as the system draws it. */
 export const SHRINK_DIM = 0.26;
 /** The page's corners as the zoom out starts: about the screen's own. */
@@ -72,7 +86,9 @@ export const TILE_CORNER = 16;
  * A Pane screen's page of `size` shrinking into `tile`, `progress` of the way, 0 to 1: the part
  * of the page from `anchor` down, `scale` times the tile's size, lands on the tile, as the
  * system's zoom out lands it. `clip` is the part of the page that shows, with corners of
- * `radius`; `picture` is where the page's top-left corner is, at `scale` of its size.
+ * `radius`; `picture` is where the page's top-left corner is, at `scale` of its size. A tile wider
+ * or taller than the page's part at that scale leaves the picture short of the clip's far edges,
+ * so the stage fills the clip with the page's background under the picture.
  */
 export function shrinkFrame(
   shape: { size: Size; tile: Rect; anchor: number; scale: number },

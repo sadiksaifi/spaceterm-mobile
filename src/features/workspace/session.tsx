@@ -82,6 +82,12 @@ export type WorkspaceSession = {
    * arrival does not show.
    */
   ahead: Pane | null;
+  /**
+   * The Pane whose screen has come all the way in over the canvas, `null` on the canvas and while
+   * a screen is on its way. Under it the canvas draws its tiles, with that Pane's in view, ready
+   * for Zoom Out.
+   */
+  settled: string | null;
   /** Whether the Workspaces sheet is open over the Workspace. */
   sheet: boolean;
   /** Opens the Workspaces sheet, which ends a pending split. */
@@ -111,8 +117,10 @@ export type WorkspaceSession = {
    * alone decides when a Pane screen leaves.
    */
   onShow: (shown: ShownPane | null) => void;
-  /** A Pane screen has come all the way in. */
-  paneIn: () => void;
+  /** The screen of the Pane `id` has come all the way in. */
+  paneIn: (id: string) => void;
+  /** The canvas's screen has started back on top, as a Pane screen starts to leave. */
+  canvasBack: () => void;
   switchTo: (row: WorkspaceRow) => void;
   /** The Worktree submenu of a Workspaces sheet row. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
@@ -200,6 +208,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (stack === undefined || !stack.routes.some((each) => each.key === route.key)) return false;
     askAction(`${nextMachine}/${nextId}`, action);
     setPicking(null);
+    setLeaving(null);
     const params = { machineId: nextMachine, workspaceId: nextId };
     navigation.setParams(params);
     // Its own routes carry the Workspace's params too, which its path is made from.
@@ -272,6 +281,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     sent?: true;
   } | null>(null);
   const release = (request: number) => setHeld((now) => (now?.request === request ? null : now));
+  // The Pane whose screen has come all the way in.
+  const [settled, setSettled] = useState<string | null>(null);
+  // The Pane whose screen was told to zoom out, until the canvas starts back on top. The system
+  // can start a zoom out some time after it is asked, as while the zoom in before it settles, and
+  // the header keeps naming the Pane until its screen moves.
+  const [leaving, setLeaving] = useState<Pane | null>(null);
+  useEffect(() => {
+    if (leaving === null) return;
+    const timer = setTimeout(() => setLeaving(null), LEAVE_FOR);
+    return () => clearTimeout(timer);
+  }, [leaving]);
+  const leaveZoomed = () => {
+    if (zoomed == null) return;
+    setLeaving(zoomed.pane);
+    zoomed.leave(true);
+  };
   useEffect(() => {
     if (held?.sent !== true) return;
     const timer = setTimeout(() => release(held.request), ARRIVE_FOR);
@@ -382,6 +407,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // top again, so it never replaces that screen.
   const heading = useRef<string | null | undefined>(undefined);
   const wanted = shown.pane;
+  // Only while its Tab still shows and lists it.
+  const leavingPane =
+    leaving !== null && tab !== null && tab.panes.some((pane) => pane.id === leaving.id)
+      ? leaving
+      : null;
   const showing = zoomed === undefined ? undefined : (zoomed?.id ?? null);
   const follow = useEffectEvent(() => {
     if (showing === undefined || !connected || !navigation.isFocused()) return;
@@ -405,9 +435,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setPicking(null);
     commands.leaveView();
     if (next.id === tab?.id) {
-      zoomed?.leave(true);
+      leaveZoomed();
       return;
     }
+    setLeaving(null);
     views.select(machineId, workspaceId, next.id);
     commands.select(next);
   };
@@ -521,8 +552,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     tab,
     only,
     // The Machine's state covers a Pane screen too, so the header names the Workspace then.
-    zoomed: connected ? wanted : null,
+    zoomed: connected ? (wanted ?? leavingPane) : null,
     ahead: connected && showing == null ? wanted : null,
+    settled,
     picking: zoomed ? null : (picking?.side ?? null),
     sheet,
     openWorkspaces: () => {
@@ -551,13 +583,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setPicking(null);
       setHeld(null);
       commands.leaveView();
-      zoomed?.leave(true);
+      leaveZoomed();
     },
     paneHref,
     onShow: (next) => {
       const left = showingNow.current;
       showingNow.current = next;
       setZoomed(next);
+      setSettled((now) => (now === next?.id ? now : null));
+      if (next !== null) setLeaving(null);
       if (next === null) setHeld(null);
       if (next === null) {
         // The shown Tab zooms out only as its zoomed Pane's screen leaves for the canvas. The
@@ -573,7 +607,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const owner = workspace.tabs.find((each) => each.panes.some(({ id }) => id === next.id));
       if (owner !== undefined) views.zoom(machineId, workspaceId, owner.id, next.id);
     },
-    paneIn: () => setHeld(null),
+    paneIn: (id) => {
+      setHeld(null);
+      if (showingNow.current?.id === id) setSettled(id);
+    },
+    canvasBack: () => setLeaving(null),
     switchTo: (next) => {
       if (next.key !== key) switchTo(next);
     },
@@ -608,6 +646,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
 /** How long a split's hold waits for the new Pane's screen to come all the way in. */
 const ARRIVE_FOR = 3000;
+/** How long the header names a Pane told to zoom out whose canvas does not report starting back. */
+const LEAVE_FOR = 800;
 
 /** Stands in while the Workspace is gone, until the layout leaves. */
 const EMPTY: Workspace = {

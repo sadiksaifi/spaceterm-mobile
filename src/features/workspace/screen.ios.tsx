@@ -85,6 +85,7 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
     <CanvasView
       key={tab.id}
       tab={tab}
+      covered={session.settled}
       onEmpty={() => session.pickSplit(null)}
       renderTile={(props) => (
         <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />

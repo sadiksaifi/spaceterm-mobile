@@ -5,14 +5,20 @@ import { View } from "react-native";
 
 import type { StillSourceRef } from "@/modules/still";
 
-import { useContentSlide, useSliding, type ContentSlide } from "./content-slide";
+import { useCanvasShown, useContentSlide, useSliding, type ContentSlide } from "./content-slide";
 import { ContentSlideProvider, SlideStage } from "./slide-stage";
 
 // The native side's part, in order: a picture shows, the content changes, the picture goes. Each
-// native call settles when the test says, as the main thread runs it.
+// native call settles when the test says, as the main thread runs it. `mockLayers` has the layer
+// each picture was taken into.
 const mockNative: string[] = [];
+const mockLayers: number[] = [];
 const mockPending: (() => void)[] = [];
 let mockEnd: (finished: boolean) => void = () => {};
+/** How many motions the stage has started. */
+let mockMotions = 0;
+/** Whether the next picture cannot be taken, as when the system copies only part of the views. */
+let mockFails = false;
 
 jest.mock("@/modules/still", () => {
   const { useImperativeHandle } = jest.requireActual<typeof import("react")>("react");
@@ -34,7 +40,14 @@ jest.mock("@/modules/still", () => {
       children: ReactNode;
       onLayout: (event: object) => void;
     }) {
-      useImperativeHandle(ref, () => ({ take: call("take"), clear: call("clear") }));
+      useImperativeHandle(ref, () => ({
+        take: (layer: number) => {
+          if (mockFails) return Promise.reject(new Error("not taken"));
+          mockLayers.push(layer);
+          return call("take")();
+        },
+        clear: call("clear"),
+      }));
       return (
         <MockView onLayout={onLayout} testID="stage">
           {children}
@@ -57,16 +70,19 @@ jest.mock("react-native-reanimated", () => {
     useAnimatedStyle: () => ({}),
     withTiming: (to: number, _config: unknown, done: (finished: boolean) => void) => {
       mockEnd = done;
+      mockMotions += 1;
       return to;
     },
     withSpring: (to: number, _config: unknown, done: (finished: boolean) => void) => {
       mockEnd = done;
+      mockMotions += 1;
       return to;
     },
   };
 });
 jest.mock("react-native-worklets", () => ({
   scheduleOnRN: (run: (...args: unknown[]) => void, ...args: unknown[]) => run(...args),
+  scheduleOnUI: (run: () => void) => run(),
 }));
 
 /** Runs the native calls asked so far, in order. */
@@ -79,18 +95,26 @@ const runNative = () =>
 /** The two frames the slide waits for. */
 const frames = () => act(async () => jest.advanceTimersByTime(100));
 
-/** The slide as the app last rendered it, and whether the content was sliding. */
-const shown: { slide: ContentSlide | null; sliding: boolean } = { slide: null, sliding: false };
+/** The slide as the app last rendered it, whether the content was sliding, and the canvas's say. */
+const shown: { slide: ContentSlide | null; sliding: boolean; canvasShown: () => void } = {
+  slide: null,
+  sliding: false,
+  canvasShown: () => {},
+};
 
 function Probe() {
   const slide = useContentSlide();
   const sliding = useSliding();
+  const canvasShown = useCanvasShown();
   useEffect(() => {
     shown.slide = slide;
     shown.sliding = sliding;
+    shown.canvasShown = canvasShown;
   });
   return null;
 }
+/** The canvas's screen comes back on top, as the Pane screen has gone. */
+const canvasShows = () => act(async () => shown.canvasShown());
 const move = (...args: Parameters<ContentSlide["move"]>) => shown.slide!.move(...args);
 
 async function renderStage() {
@@ -112,7 +136,10 @@ async function renderStage() {
 beforeEach(() => {
   jest.useFakeTimers();
   mockNative.length = 0;
+  mockLayers.length = 0;
   mockPending.length = 0;
+  mockMotions = 0;
+  mockFails = false;
 });
 
 describe("a slide", () => {
@@ -204,6 +231,33 @@ describe("a slide", () => {
     expect(shown.sliding).toBe(false);
   });
 
+  it("takes the picture of a move asked during a slide into the layer at rest", async () => {
+    await renderStage();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+    // The first slide is under way in its layer. The next picture goes into the other, and the
+    // one after, once that slide has started, into the first again, back at rest.
+    await act(async () => move("right", () => {}));
+    await runNative();
+    await frames();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    expect(mockLayers).toEqual([0, 1, 0]);
+    expect(mockNative).toEqual(["take", "take", "take"]);
+  });
+
+  it("changes the content with nothing over it when the picture cannot be taken", async () => {
+    await renderStage();
+    mockFails = true;
+    await act(async () => move("left", () => void mockNative.push("apply")));
+    await runNative();
+    await runNative();
+    expect(mockNative).toEqual(["apply", "clear"]);
+    expect(mockMotions).toBe(0);
+    expect(shown.sliding).toBe(false);
+  });
+
   it("takes away a picture when nothing changes", async () => {
     await renderStage();
     await act(async () => move("left", () => false));
@@ -227,6 +281,10 @@ describe("a zoom out", () => {
     await runNative();
     expect(mockNative).toEqual(["take", "leave"]);
     expect(covered).toEqual([true]);
+    // The picture stays whole until the canvas says its screen is back on top.
+    await frames();
+    expect(mockMotions).toBe(0);
+    await canvasShows();
     // With no tile on the canvas to shrink into, it waits a few frames for one, then fades.
     for (let frame = 0; frame < 8; frame += 1) {
       await act(async () => jest.advanceTimersByTime(16));
@@ -246,10 +304,22 @@ describe("a zoom out and a Tab switch", () => {
     act(async () => shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, () => {}));
   const frame = () => act(async () => jest.advanceTimersByTime(16));
 
+  it("starts without the canvas's say once it has waited long enough", async () => {
+    await renderStage();
+    await zoomOut();
+    await runNative();
+    await act(async () => jest.advanceTimersByTime(300));
+    for (let each = 0; each < 8; each += 1) await frame();
+    await frames();
+    expect(mockMotions).toBe(1);
+    expect(shown.sliding).toBe(true);
+  });
+
   it("gives the stage, and touch, to a Tab switch asked while the zoom out waits for its tile", async () => {
     await renderStage();
     await zoomOut();
     await runNative();
+    await canvasShows();
     await frame();
 
     // A Tab is tapped before the zoom out has given up on its tile.
@@ -270,6 +340,7 @@ describe("a zoom out and a Tab switch", () => {
     await renderStage();
     await zoomOut();
     await runNative();
+    await canvasShows();
     for (let each = 0; each < 8; each += 1) await frame();
     await frames();
     const fadeEnd = mockEnd;

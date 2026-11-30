@@ -5,10 +5,13 @@ import type { ViewProps } from "react-native";
 export type StillSourceRef = {
   /**
    * Takes a picture of the view's content as it shows now, and shows it in the `StillPicture`
-   * inside it, over the content, before the promise settles. A new picture replaces the last.
+   * numbered `picture` inside it, in the order they are rendered, before the promise settles. Any
+   * other `StillPicture` loses its picture in the same frame. `moving` says the content is moving
+   * now, so the picture is of this very frame, not the one before. Rejects, and changes no
+   * picture, when the content could not all be copied or no `StillPicture` has that number.
    */
-  take: () => Promise<void>;
-  /** Takes the picture away. */
+  take: (picture: number, moving: boolean) => Promise<void>;
+  /** Takes every picture away. */
   clear: () => Promise<void>;
 };
 
@@ -19,7 +22,7 @@ export const StillSource = requireNativeView<ViewProps & { ref?: Ref<StillSource
 );
 
 /**
- * Where `StillSource` shows its picture, from the view's top-left at the size it was taken. It
+ * Where `StillSource` shows a picture, from the view's top-left at the size it was taken. It
  * shows in the first frame, as nothing in it needs drawing.
  */
 export const StillPicture = requireNativeView<ViewProps>("SpaceTermStill", "StillPictureView");

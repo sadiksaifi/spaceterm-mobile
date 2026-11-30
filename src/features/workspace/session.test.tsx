@@ -576,6 +576,60 @@ describe("reconnecting under another screen", () => {
   });
 });
 
+describe("Zoom Out the system starts late", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+
+  it("names the Pane until the canvas starts back on top", async () => {
+    await open(tabs, view);
+    await act(async () => session.zoomOut());
+    // The canvas is the route on top at once; the Pane screen has yet to move.
+    await act(async () => session.onShow(null));
+    expect(session.zoomed?.id).toBe("a1");
+
+    await act(async () => session.canvasBack());
+    expect(session.zoomed).toBeNull();
+  });
+
+  it("names the Workspace at once for a Tab switch meanwhile", async () => {
+    await open([...tabs, tab("t2", "b1")], view);
+    await act(async () => session.zoomOut());
+    await act(async () => session.onShow(null));
+    await act(async () => session.switchTab("t2"));
+
+    expect(session.zoomed).toBeNull();
+  });
+
+  it("names the Workspace after a while when the canvas does not report", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, view);
+      await act(async () => session.zoomOut());
+      await act(async () => session.onShow(null));
+      await act(async () => jest.advanceTimersByTime(700));
+      expect(session.zoomed?.id).toBe("a1");
+
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(session.zoomed).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe("the Pane screen that has come all the way in", () => {
+  it("is the Pane on top once its push ends, and none once the canvas shows", async () => {
+    await open([tab("t1", "a1", "a2")], { tab: "t1", zoom: { t1: "a1" } });
+    expect(session.settled).toBeNull();
+
+    await act(async () => mockTransitionEnd.forEach((end) => end({ data: { closing: false } })));
+    expect(session.settled).toBe("a1");
+
+    await act(async () => session.onShow(null));
+    expect(session.settled).toBeNull();
+  });
+});
+
 describe("a link that opens the app on a Workspace", () => {
   const tabs = [tab("t1", "a1", "a2")];
   const view = { tab: "t1", zoom: {} };

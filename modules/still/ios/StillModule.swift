@@ -7,8 +7,8 @@ public class StillModule: Module {
     Name("SpaceTermStill")
 
     View(StillSourceView.self) {
-      AsyncFunction("take") { (view: StillSourceView) in
-        view.take()
+      AsyncFunction("take") { (view: StillSourceView, picture: Int, moving: Bool) in
+        try view.take(into: picture, moving: moving)
       }.runOnQueue(.main)
 
       AsyncFunction("clear") { (view: StillSourceView) in
@@ -20,33 +20,51 @@ public class StillModule: Module {
   }
 }
 
+/// The source could not copy all of what shows, or has no picture view to show the copy in.
+final class StillNotTakenException: Exception {
+  override var reason: String {
+    "The view's content could not be copied, or it has no picture view to show the copy in"
+  }
+}
+
 /**
- * Its children, as usual, and on request a picture of them as they show now, which the first
- * `StillPictureView` among them shows at once and until cleared.
+ * Its children, as usual, and on request a picture of them as they show now, which one of the
+ * `StillPictureView`s among them shows at once and until cleared.
  */
 class StillSourceView: ExpoView {
   /**
-   * The pixels that show now, copied. The render server's own copy (`snapshotView`) shares the
-   * surfaces SwiftUI draws into, so text drawn after shows in it, misplaced.
+   * The pixels that show now, copied, and shown in the picture view numbered `index` in the order
+   * the views were added, in place of any other's picture, in one frame. The render server's own
+   * copy (`snapshotView`) shares the surfaces SwiftUI draws into, so text drawn after shows in it,
+   * misplaced. Throws, and changes no picture, when UIKit could not copy every view.
+   *
+   * UIKit copies the frame on screen, which is one frame behind views that are `moving`: their
+   * picture would step back by that frame. For those it draws the views as they are now instead,
+   * which takes longer.
    */
-  func take() {
+  func take(into index: Int, moving: Bool) throws {
+    let all = pictures(in: self)
+    guard all.indices.contains(index) else { throw StillNotTakenException() }
+    var whole = false
     let format = UIGraphicsImageRendererFormat.preferred()
     let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
-      _ = drawHierarchy(in: bounds, afterScreenUpdates: false)
+      whole = drawHierarchy(in: bounds, afterScreenUpdates: moving)
     }
-    firstPicture(in: self)?.show(image)
+    guard whole else { throw StillNotTakenException() }
+    for (each, picture) in all.enumerated() {
+      picture.show(each == index ? image : nil)
+    }
   }
 
   func clear() {
-    firstPicture(in: self)?.show(nil)
+    pictures(in: self).forEach { $0.show(nil) }
   }
 
-  private func firstPicture(in view: UIView) -> StillPictureView? {
-    for child in view.subviews {
-      if let picture = child as? StillPictureView { return picture }
-      if let picture = firstPicture(in: child) { return picture }
+  private func pictures(in view: UIView) -> [StillPictureView] {
+    view.subviews.flatMap { child -> [StillPictureView] in
+      if let picture = child as? StillPictureView { return [picture] }
+      return pictures(in: child)
     }
-    return nil
   }
 }
 

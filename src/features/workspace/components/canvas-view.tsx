@@ -60,14 +60,18 @@ export type TileProps = {
  * bar, which scrolls both ways when the tiles need more. It sits 16 points from the left edge and
  * runs under the right one when it is wider than the screen. A Pane split from another comes in
  * as `entrance` says and the canvas scrolls just enough to show it; the tiles move into place as
- * Panes come and go. A tap on the canvas outside the tiles reports `onEmpty`.
+ * Panes come and go. A tap on the canvas outside the tiles reports `onEmpty`. While the screen of
+ * the Pane `covered` is over the canvas, the canvas keeps that Pane's tile in view, so Zoom Out
+ * lands on a tile the person can see.
  */
 export function CanvasView({
   tab,
+  covered = null,
   renderTile,
   onEmpty,
 }: {
   tab: Tab;
+  covered?: string | null;
   renderTile: (props: TileProps) => ReactNode;
   onEmpty: () => void;
 }) {
@@ -139,10 +143,9 @@ export function CanvasView({
     before.current = Object.fromEntries(layout.tiles.map(({ pane, ...rect }) => [pane.id, rect]));
   });
 
-  // Scroll just far enough to show a new tile, with the margins around it.
-  useEffect(() => {
-    if (arrived === "" || layout === null) return;
-    const tile = layout.tiles.find(({ pane }) => arrived.split(" ").includes(pane.id));
+  /** Scrolls just far enough to show the tile of `ids`' first Pane, with the margins around it. */
+  const show = (ids: readonly string[], animated: boolean) => {
+    const tile = layout?.tiles.find(({ pane }) => ids.includes(pane.id));
     if (tile === undefined) return;
     const rect = {
       x: tile.x,
@@ -152,15 +155,28 @@ export function CanvasView({
     };
     const next = reveal(rect, offset.current, viewport, content);
     if (next === null) return;
+    // The offset is read before the scroll view reports it, as by a scroll asked right after.
+    offset.current = next;
     if (horizontal.current === null) {
-      vertical.current?.scrollTo({ x: next.x, y: next.y, animated: true });
+      vertical.current?.scrollTo({ x: next.x, y: next.y, animated });
     } else {
-      horizontal.current.scrollTo({ x: next.x, animated: true });
-      vertical.current?.scrollTo({ y: next.y, animated: true });
+      horizontal.current.scrollTo({ x: next.x, animated });
+      vertical.current?.scrollTo({ y: next.y, animated });
     }
+  };
+  useEffect(() => {
+    if (arrived !== "") show(arrived.split(" "), true);
     // Only a new arrival scrolls; the layout it reads is this render's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [arrived]);
+  // Under a Pane's screen, at once: nobody sees the canvas move.
+  const laidOut = layout !== null;
+  useEffect(() => {
+    if (covered !== null && laidOut) show([covered], false);
+    // The Pane's tile is shown as its screen settles over the canvas, and as the canvas is laid out
+    // under it or to another size.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [covered, laidOut, viewport.width, viewport.height]);
 
   const tiles =
     layout === null ? null : (

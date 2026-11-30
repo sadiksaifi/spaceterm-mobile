@@ -335,6 +335,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     // A new Pane listed late comes in over the canvas, which shows meanwhile.
     onSplitLate: (split) => release(split.request),
+    // A split of a Tab's only Pane, on the canvas, takes the hold, a Try Again of one too.
+    onSplitSent: (split) => {
+      if (split.from.pane !== null) return;
+      setHeld({ request: split.request, tab: split.tab, pane: split.source });
+    },
     view: splitView,
   });
   // The split ends there too: the person moved on, or nothing shows it.
@@ -528,11 +533,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),
     split: (source, side) => {
       setPicking(null);
-      if (tab === null) return;
-      const request = commands.newPane(tab, source, side);
-      if (request !== null && !zoomed && only?.id === source.id) {
-        setHeld({ request, tab: tab.id, pane: source.id });
-      }
+      if (tab !== null) commands.newPane(tab, source, side);
     },
     switchTab,
     zoomOut: () => {

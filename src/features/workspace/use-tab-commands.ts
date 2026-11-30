@@ -31,7 +31,12 @@ export type TabFailure =
   /** `asked`: the person agreed to the close, so Try Again closes without asking again. */
   | { command: "close-tab"; tab: Tab; asked: boolean }
   | { command: "close-pane"; tab: Tab; pane: Pane; asked: boolean }
-  /** `worktree`: the active Worktree then, where Try Again opens the Tab while it is listed. */
+  /**
+   * `worktree`: the active Worktree then, where Try Again opens the Tab while it is listed, or
+   * `null` when the Machine listed none then. Try Again sends the same one, `null` too: another
+   * target is another command to the Machine, which would then open a second Tab beside the one
+   * the lost answer was for.
+   */
   | { command: "new-tab"; worktree: Worktree | null }
   /**
    * `source`: the Pane it split, which Try Again splits again on the same `side` while it is
@@ -146,6 +151,7 @@ export function useTabCommands({
   onOpened,
   onSplit,
   onSplitLate,
+  onSplitSent,
   view = null,
 }: {
   client: TabClient;
@@ -168,6 +174,8 @@ export function useTabCommands({
   onSplit?: (pane: Pane | null, split: FollowedSplit) => void;
   /** A split that follows its new Pane still waits for it `UNLISTED_FOR` after the answer. */
   onSplitLate?: (split: FollowedSplit) => void;
+  /** A split that follows its new Pane went to the Machine, by a tap or by Try Again. */
+  onSplitSent?: (split: FollowedSplit) => void;
   /** What the Workspace shows, `null` while another screen covers it. */
   view?: SplitView | null;
 }): TabCommands {
@@ -392,6 +400,7 @@ export function useTabCommands({
     );
     if (!sent || split === null) return null;
     requests.current = split.request;
+    onSplitSent?.(split);
     return split.request;
   };
 
@@ -489,7 +498,7 @@ export function useTabCommands({
             : closePane(tab, pane);
         }
         case "new-tab":
-          return newTabIn(shown.worktree ?? grid.active, true);
+          return newTabIn(shown.worktree, true);
         case "new-pane": {
           const tab = listedTab(shown.tab.id);
           // The same split, which the Machine may have run already, though Panes were added since.

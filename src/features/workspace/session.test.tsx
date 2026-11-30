@@ -413,6 +413,21 @@ describe("a split from a Tab of one Pane", () => {
     });
   });
 
+  it("shows the Pane it came from on the whole page again for a Try Again of the split", async () => {
+    const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+    await act(async () => session.split(pane("a1"), "down"));
+    await act(async () => machine.newPane.resolve({ kind: "failed" }));
+    await act(async () => session.commands.retry(session.commands.failure!));
+    // The Machine lists the new Pane before it answers the second send.
+    await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+    expect(session.only?.id).toBe("a1");
+
+    await act(async () => machine.newPanes[1].resolve({ kind: "done", pane: "a3" }));
+    await settle();
+    expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+    expect(session.only?.id).toBe("a1");
+  });
+
   it("lets go of the Pane it came from for a Tab switch away and back before the answer", async () => {
     const machine = await open([tab("t1", "a1"), tab("t2", "b1")], { tab: "t1", zoom: {} });
     await act(async () => session.split(pane("a1"), "down"));

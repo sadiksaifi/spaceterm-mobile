@@ -75,6 +75,7 @@ async function render(
   const onKill = jest.fn();
   const onOpened = jest.fn<(tab: Tab) => void>();
   const onSplit = jest.fn<(pane: Pane | null, split: FollowedSplit) => void>();
+  const onSplitSent = jest.fn<(split: FollowedSplit) => void>();
   const machineId = `mac-${(machines += 1)}`;
   const full: TabClient = {
     newTab: async () => ({ kind: "done", tab: "new" }),
@@ -105,11 +106,12 @@ async function render(
         connected,
         onOpened,
         onSplit,
+        onSplitSent,
         view: shows,
       }),
     { initialProps: { listed: workspace(tabs) } },
   );
-  return { ...hook, onKill, onOpened, onSplit, machineId };
+  return { ...hook, onKill, onOpened, onSplit, onSplitSent, machineId };
 }
 
 describe("a close that waits", () => {
@@ -480,6 +482,35 @@ describe("New Pane", () => {
     expect(onSplit).toHaveBeenCalledWith(added, split("down", { tab: single.id, pane: null }));
   });
 
+  // The screen holds a Tab's only Pane full page from the send until the new Pane is listed.
+  it("says a followed split went to the Machine, on the tap and again on Try Again", async () => {
+    const single = tab("single", [first]);
+    const from = { tab: single.id, pane: null };
+    const newPane = jest.fn<TabClient["newPane"]>(failedPane);
+    const { result, onSplitSent } = await render({ newPane }, [idle, single], { view: from });
+
+    await act(async () => result.current.newPane(single, first, "down"));
+    expect(onSplitSent).toHaveBeenCalledTimes(1);
+    expect(onSplitSent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tab: single.id, source: first.id, side: "down", from }),
+    );
+
+    await act(async () => result.current.retry(result.current.failure!));
+    expect(newPane).toHaveBeenCalledTimes(2);
+    expect(onSplitSent).toHaveBeenCalledTimes(2);
+    const [[sent], [again]] = onSplitSent.mock.calls;
+    expect(again.request).toBeGreaterThan(sent.request);
+  });
+
+  it("says nothing of a split that follows no Pane", async () => {
+    const { result, onSplitSent } = await render({ newPane: splits }, undefined, {
+      view: { tab: busy.id, pane: null },
+    });
+
+    await act(async () => result.current.newPane(busy, first, "right"));
+    expect(onSplitSent).not.toHaveBeenCalled();
+  });
+
   it("stays put after a split on a canvas of several Panes", async () => {
     const { result, rerender, onSplit } = await render({ newPane: splits }, undefined, {
       view: { tab: busy.id, pane: null },
@@ -716,6 +747,25 @@ describe("New Tab", () => {
     await act(async () => result.current.retry(result.current.failure!));
     // Try Again: the Machine opens no second Tab if the first opened with its answer lost.
     expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), fix, true);
+  });
+
+  // The Machine takes a New Tab with another target for another command, and opens a second Tab
+  // beside the one whose answer was lost.
+  it("sends Try Again with no Worktree when New Tab had none, though one is listed since", async () => {
+    const newTab = jest.fn<TabClient["newTab"]>(async () => ({ kind: "failed" }));
+    const outside = { ...workspace([idle]), repository: null };
+    const { result, rerender } = await render({ newTab }, [idle]);
+    await rerender({ listed: outside });
+
+    await act(async () => result.current.newTab());
+    expect(result.current.failure).toEqual({ command: "new-tab", worktree: null });
+    expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), null, false);
+
+    // Git is read: the Workspace now has an active Worktree.
+    await rerender({ listed: workspace([idle]) });
+    expect(result.current.grid.active?.name).toBe("main");
+    await act(async () => result.current.retry(result.current.failure!));
+    expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), null, true);
   });
 
   it("offers no Try Again for New Tab while its Worktree is not listed", async () => {

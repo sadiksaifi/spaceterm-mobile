@@ -22,7 +22,8 @@ The direction behind every screen. What a screen shows and how it behaves lives 
 
 ## Taste
 
-- **The pill bar.** The floating bar at the bottom of a Workspace is ours. It keeps switching Tabs under the thumb. It and the header stay while a Pane screen zooms in and out, so only the title changes. They also stay while the content between them slides to another Tab or Workspace. The next Tab comes in from the side its pill is on, and the next Workspace from below or above, as its row sits in the sheet.
+- **The pill bar.** The floating bar at the bottom of a Workspace is ours. It keeps switching Tabs under the thumb. It and the header stay while the content between them changes, so only the title changes with it.
+- **Motion says where the content went.** The next Tab comes in from the side its pill is on, and the next Workspace from where its row sits in the sheet. A split brings the new Pane in from the side it split to. Zoom Out always goes back to the canvas as it does from a Pane screen opened from its tile, however the Pane screen came in, so it reads as the same command everywhere.
 - **The stick.** Neither system has one. It replaces four arrow keys with one control and frees the row for other keys.
 - **A lit modifier takes the fill of the selected Tab in the bar,** so "selected" looks the same everywhere.
 - **New Tab is the plus at the right end of the pill bar,** under the thumb, as the command a Workspace takes most. Workspaces, which holds New Workspace, sits at the other end, so the two plus commands never sit together. Split Right and Split Down are in the header's More menu and on a tile's touch and hold.

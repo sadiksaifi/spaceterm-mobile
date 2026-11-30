@@ -1,21 +1,8 @@
 import type { CommonViewModifierProps } from "@expo/ui/swift-ui";
 import { createViewModifierEventListener } from "@expo/ui/swift-ui/modifiers";
 import { requireNativeView } from "expo";
-import type { ReactNode } from "react";
 
-/** An entry of a pill's menu. */
-export type PillAction = {
-  id: string;
-  label: string;
-  /** An SF Symbol. */
-  systemImage?: string;
-  destructive?: boolean;
-  disabled?: boolean;
-  /** A divider goes above it. */
-  divided?: boolean;
-};
-
-export type Pill = { key: string; name: string; actions: readonly PillAction[] };
+export type Pill = { key: string; name: string };
 
 /** A round glass button beside the pills, which acts on a tap. */
 export type BarButton = {
@@ -36,16 +23,10 @@ export type PillBarProps = CommonViewModifierProps & {
   /** The bar's distance from the bottom edge and from the sides. */
   bottom?: number;
   side?: number;
-  /**
-   * The selected pill's content, as SwiftUI views. The bar then sits over it at the bottom, and
-   * a change of selection brings it in from the side of the newly selected pill.
-   */
-  children?: ReactNode;
   /** A tap or a drag picked the pill `key`. */
   onSelect: (key: string) => void;
   /** A tap on the selected pill. */
   onReselect?: () => void;
-  onAction: (key: string, action: string) => void;
 };
 
 type NativeProps = CommonViewModifierProps & {
@@ -55,10 +36,8 @@ type NativeProps = CommonViewModifierProps & {
   trailing?: NativeButton;
   bottom?: number;
   side?: number;
-  children?: ReactNode;
   onSelect: (event: { nativeEvent: { key: string } }) => void;
   onReselect: () => void;
-  onAction: (event: { nativeEvent: { key: string; action: string } }) => void;
   onLeading: () => void;
   onTrailing: () => void;
 };
@@ -68,10 +47,8 @@ const NativePillBar = requireNativeView<NativeProps>("SpaceTermPillBar", "PillBa
 /**
  * Pills in a glass capsule with one highlighted, between optional round buttons, for SwiftUI
  * inside an Expo UI `Host`. The pills share the width when every name fits, and scroll otherwise.
- * A tap or a drag of the highlight picks a pill; touch and hold opens its menu, for a pill with
- * actions. A tap on the selected pill reports `onReselect`. While the
- * highlight is held, the capsule takes the buttons' room. Content given as children shows under
- * the bar and comes in from the side of a newly selected pill.
+ * A tap or a drag of the highlight picks a pill, and a tap on the selected pill reports
+ * `onReselect`. While the highlight is held, the capsule takes the buttons' room.
  */
 export function PillBar({
   modifiers,
@@ -79,7 +56,6 @@ export function PillBar({
   trailing,
   onSelect,
   onReselect,
-  onAction,
   ...rest
 }: PillBarProps) {
   return (
@@ -91,7 +67,6 @@ export function PillBar({
       trailing={trailing && native(trailing)}
       onSelect={({ nativeEvent }) => onSelect(nativeEvent.key)}
       onReselect={() => onReselect?.()}
-      onAction={({ nativeEvent }) => onAction(nativeEvent.key, nativeEvent.action)}
       onLeading={() => leading?.onPress()}
       onTrailing={() => trailing?.onPress()}
     />

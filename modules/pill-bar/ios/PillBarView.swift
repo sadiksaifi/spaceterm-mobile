@@ -2,22 +2,9 @@ import ExpoModulesCore
 import ExpoUI
 import SwiftUI
 
-/** An entry of a pill's menu. */
-struct PillAction: Record {
-  @Field var id: String = ""
-  @Field var label: String = ""
-  /** An SF Symbol, or empty for none. */
-  @Field var systemImage: String = ""
-  @Field var destructive: Bool = false
-  @Field var disabled: Bool = false
-  /** A divider goes above it. */
-  @Field var divided: Bool = false
-}
-
 struct Pill: Record {
   @Field var key: String = ""
   @Field var name: String = ""
-  @Field var actions: [PillAction] = []
 }
 
 /** A round glass button beside the pills. */
@@ -37,7 +24,6 @@ final class PillBarProps: UIBaseViewProps {
   @Field var side: CGFloat = 0
   var onSelect = EventDispatcher()
   var onReselect = EventDispatcher()
-  var onAction = EventDispatcher()
   var onLeading = EventDispatcher()
   var onTrailing = EventDispatcher()
 }
@@ -45,15 +31,12 @@ final class PillBarProps: UIBaseViewProps {
 /**
  * Pills in a glass capsule, one of them highlighted, between optional round buttons. The pills
  * share the width when every name fits its share; otherwise each takes its name's width and the
- * row scrolls. A long name is cut short so that, at rest, the pills beside any pill still show. A tap moves the highlight to a pill. Under a finger the highlight lifts into a
- * glass lens and the capsule takes the buttons' room. A drag moves the lens with the finger over
- * the row, and a finger near either side of the capsule scrolls the row toward that side. The lens
- * takes the width of the name under it, and the pill under it is picked and centered when the
- * finger lifts. Touch and hold any other pill for its menu.
- *
- * Children, when given, are the selected pill's content, and the bar sits over them at the
- * bottom. When the selection changes, the content comes in from the side of the newly selected
- * pill, so it follows the highlight.
+ * row scrolls. A long name is cut short so that, at rest, the pills beside any pill still show. A
+ * tap moves the highlight to a pill, and a tap on the highlighted pill reports a reselect. Under a
+ * finger the highlight lifts into a glass lens and the capsule takes the buttons' room. A drag
+ * moves the lens with the finger over the row, and a finger near either side of the capsule
+ * scrolls the row toward that side. The lens takes the width of the name under it, and the pill
+ * under it is picked and centered when the finger lifts.
  */
 struct PillBarView: ExpoSwiftUI.View {
   @ObservedObject var props: PillBarProps
@@ -76,8 +59,6 @@ struct PillBarView: ExpoSwiftUI.View {
   private static let edge: CGFloat = 44
   /** How fast the row scrolls with the finger at the capsule's side, in points a second. */
   private static let speed: CGFloat = 520
-  /** How far new content comes in from the side. */
-  private static let arrival: CGFloat = 56
   /** A touch that moves less than this is a tap. */
   private static let tap: CGFloat = 10
 
@@ -107,8 +88,6 @@ struct PillBarView: ExpoSwiftUI.View {
   @State private var past = Past()
   /** The row's scroll position, which a drag moves to bring far pills within the finger's reach. */
   @State private var position = ScrollPosition(idType: String.self)
-  /** The last change of selection, which brings the content in from its side. */
-  @State private var arrived = Arrival()
   /** Counts the lifts of the lens, each of which centers the pill it rests on. */
   @State private var lifts = 0
 
@@ -137,12 +116,6 @@ struct PillBarView: ExpoSwiftUI.View {
     touch.flatMap(lens(from:))
   }
 
-  private struct Arrival: Equatable {
-    var count = 0
-    /** 1 when the newly selected pill is after the one before, -1 when it is before it. */
-    var side: CGFloat = 0
-  }
-
   private struct Past: Equatable {
     var start = false
     var end = false
@@ -158,40 +131,6 @@ struct PillBarView: ExpoSwiftUI.View {
   }
 
   var body: some View {
-    if let children = props.children, !children.isEmpty {
-      ZStack(alignment: .bottom) {
-        content(children)
-        bar
-      }
-    } else {
-      bar
-    }
-  }
-
-  private func content(_ children: [any ExpoSwiftUI.AnyChild]) -> some View {
-    ZStack {
-      ForEach(children, id: \.childIdentity) { child in
-        let view: any View = child.childView
-        AnyView(view)
-      }
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .keyframeAnimator(initialValue: CGFloat(0), trigger: arrived) { view, away in
-      view
-        .offset(x: away * arrived.side * Self.arrival)
-        .opacity(1 - away * 0.6)
-    } keyframes: { _ in
-      MoveKeyframe(1)
-      SpringKeyframe(0, duration: 0.4, spring: .init(response: 0.4, dampingRatio: 0.9))
-    }
-    .onChange(of: props.selected) { old, new in
-      let keys = props.pills.map(\.key)
-      guard let from = keys.firstIndex(of: old), let to = keys.firstIndex(of: new) else { return }
-      arrived = Arrival(count: arrived.count + 1, side: to > from ? 1 : -1)
-    }
-  }
-
-  private var bar: some View {
     let held = drag != nil
     return HStack(spacing: 0) {
       if let leading = props.leading {
@@ -338,49 +277,20 @@ struct PillBarView: ExpoSwiftUI.View {
       }
     return Group {
       if pill.key == resting {
-        // Touch and hold lifts the lens, so the highlighted pill has no menu. A touch goes to the
-        // slide, which tells a tap from a drag; the action is VoiceOver's and Full Keyboard
-        // Access's activation, which is a tap.
+        // A touch goes to the slide, which tells a tap from a drag; the action is VoiceOver's and
+        // Full Keyboard Access's activation, which is a tap.
         Button { props.onReselect() } label: { name }
           .buttonStyle(.plain)
           .highPriorityGesture(slide)
-      } else if pill.actions.isEmpty {
+      } else {
         Button { pick(pill.key) } label: { name }
           .buttonStyle(.plain)
-      } else {
-        // A menu opens from the pill in place, where a context menu lifts the name off the bar.
-        Menu { menu(pill) } label: { name } primaryAction: { pick(pill.key) }
-          .menuStyle(.button)
-          .buttonStyle(.plain)
-          .menuIndicator(.hidden)
       }
     }
     .accessibilityAddTraits(pill.key == props.selected ? .isSelected : [])
     .id(pill.key)
     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(Self.row)) }) { frame in
       frames[pill.key] = frame
-    }
-  }
-
-  private func menu(_ pill: Pill) -> some View {
-    entries(pill.actions) { props.onAction(["key": pill.key, "action": $0]) }
-  }
-
-  /** A menu's entries, which report the `id` of the one chosen. */
-  @ViewBuilder
-  private func entries(_ actions: [PillAction], choose: @escaping (String) -> Void) -> some View {
-    ForEach(actions, id: \.id) { action in
-      if action.divided { Divider() }
-      Button(role: action.destructive ? .destructive : nil) {
-        choose(action.id)
-      } label: {
-        if action.systemImage.isEmpty {
-          Text(action.label)
-        } else {
-          Label(action.label, systemImage: action.systemImage)
-        }
-      }
-      .disabled(action.disabled)
     }
   }
 

@@ -124,7 +124,8 @@ export function WorkspacesSheet({
     <BottomSheet
       isPresented={open}
       onIsPresentedChange={(presented) => !presented && close()}
-      // A switch to another Workspace waits for this, as the sheet goes with this Workspace.
+      // Gone, the sheet takes a switch to another Workspace again: the first one asked of it ran
+      // as it started down.
       onDismiss={session.sheetGone}
     >
       <Group

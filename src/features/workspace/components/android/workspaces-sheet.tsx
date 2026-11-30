@@ -74,8 +74,8 @@ export function WorkspacesSheet({
   /** The screen's snackbar, which shows here while the sheet covers the screen. */
   snackbar: ReactNode;
 }) {
-  // Closed, the sheet slides down before it leaves, however it was closed. A switch to another
-  // Workspace waits for it to be gone.
+  // Closed, the sheet slides down before it leaves, however it was closed. Gone, it takes a
+  // switch to another Workspace again: the first one asked of it ran as it started down.
   const session = useWorkspace();
   const [shown, setShown] = useState(open);
   if (open && !shown) setShown(true);

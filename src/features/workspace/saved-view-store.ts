@@ -21,8 +21,6 @@ export type SavedViews = {
   update: (machineId: string, workspaceId: string, next: (view: SavedView) => SavedView) => void;
   /** Forgets every Workspace `keep` does not keep. */
   prune: (keep: (machineId: string, workspaceId: string) => boolean) => void;
-  /** Writes what has not been written yet, now. */
-  flush: () => Promise<void>;
 };
 
 const KEY = "workspace-views";
@@ -34,10 +32,7 @@ const WRITE_DELAY = 400;
  * shows at once and goes to the disk shortly after, together with the changes around it. A write
  * that fails changes nothing on screen. Views that could not be read are never written over.
  */
-export function createSavedViews(
-  storage: ViewStorage,
-  { delay = WRITE_DELAY }: { delay?: number } = {},
-): SavedViews {
+export function createSavedViews(storage: ViewStorage): SavedViews {
   let readable = true;
   let stored: string | null = null;
   try {
@@ -54,7 +49,6 @@ export function createSavedViews(
     timer = undefined;
     const value = JSON.stringify(views);
     writing = writing.then(() => storage.setItem(KEY, value)).catch(() => {});
-    return writing;
   };
 
   const change = (next: Views) => {
@@ -63,7 +57,7 @@ export function createSavedViews(
     for (const listener of listeners) listener();
     if (!readable) return;
     clearTimeout(timer);
-    timer = setTimeout(write, delay);
+    timer = setTimeout(write, WRITE_DELAY);
   };
 
   const get = (machineId: string, workspaceId: string) =>
@@ -100,7 +94,6 @@ export function createSavedViews(
       }
       if (pruned) change(next);
     },
-    flush: () => (timer === undefined ? writing : (clearTimeout(timer), write())),
   };
 }
 

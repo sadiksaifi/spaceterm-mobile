@@ -38,11 +38,9 @@ import { RemovalDialogs } from "./components/android/removal-dialogs";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
 import type FrameContract from "./frame";
-import { useContentSlide } from "./content-slide";
 import { BarInset, headerText, moreMenu, type HeaderText } from "./frame-model";
 import { useWorkspace, type WorkspaceSession } from "./session";
 import { SlideStage } from "./slide-stage";
-import { tabSlide } from "./slide";
 import { failureText, text } from "./text";
 import type { TabFailure } from "./use-tab-commands";
 
@@ -74,7 +72,6 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const connected = session.view.kind === "tabs";
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
-  const slide = useContentSlide();
 
   // Back cancels Split Right or Split Down rather than leave the Workspace.
   usePreventRemove(picking !== null, () => session.pickSplit(null));
@@ -155,25 +152,13 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         <View style={[styles.bar, { height: bottom + BAR_HEIGHT }]}>
           <ScreenHost>
             <PillBar
-              pills={commands.grid.tabs.map((tab) => ({
-                key: tab.id,
-                name: tab.name,
-                actions: [],
-              }))}
+              pills={commands.grid.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
               selected={session.tab?.id ?? ""}
               bottom={bottom}
               side={SIDE}
               modifiers={[fillMaxSize()]}
-              onSelect={(key) => {
-                const tab = commands.grid.tabs.find((each) => each.id === key);
-                if (tab === undefined) return;
-                const order = commands.grid.tabs.map((each) => each.id);
-                slide.move(tabSlide(order, session.tab?.id ?? null, tab.id), () =>
-                  session.selectTab(tab),
-                );
-              }}
+              onSelect={session.switchTab}
               onReselect={session.zoomOut}
-              onAction={() => {}}
             >
               <PillBar.Leading>
                 {barButton(stacksIcon, text.workspaces, session.openWorkspaces)}

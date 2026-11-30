@@ -31,7 +31,7 @@ describe("createSavedViews", () => {
 
   it("shows a change at once and writes the changes around it to the disk in one write", async () => {
     const { storage, stored } = memory();
-    const views = createSavedViews(storage, { delay: 100 });
+    const views = createSavedViews(storage);
     const listener = vi.fn();
     views.subscribe(listener);
 
@@ -41,7 +41,7 @@ describe("createSavedViews", () => {
     expect(views.get("m", "w")).toEqual({ tab: "t1", zoom: { t1: "p1" } });
     expect(listener).toHaveBeenCalledTimes(2);
     expect(storage.setItem).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.runAllTimersAsync();
     expect(storage.setItem).toHaveBeenCalledTimes(1);
     expect(stored()).toEqual({ m: { w: { tab: "t1", zoom: { t1: "p1" } } } });
   });
@@ -52,8 +52,9 @@ describe("createSavedViews", () => {
     const views = createSavedViews(storage);
 
     views.select("m", "w", "t1");
-    await views.flush();
+    await vi.runAllTimersAsync();
 
+    expect(storage.setItem).toHaveBeenCalledTimes(1);
     expect(views.get("m", "w").tab).toBe("t1");
   });
 
@@ -106,7 +107,7 @@ describe("createSavedViews", () => {
     views.select("m", "w2", "t2");
 
     views.prune((_machine, workspace) => workspace === "w2");
-    await views.flush();
+    await vi.runAllTimersAsync();
 
     expect(views.get("m", "w1")).toEqual({ tab: null, zoom: {} });
     expect(stored()).toEqual({ m: { w2: { tab: "t2", zoom: {} } } });
@@ -130,7 +131,7 @@ describe("createSavedViews", () => {
     const views = createSavedViews(storage);
 
     views.select("m", "w", "t1");
-    await views.flush();
+    await vi.runAllTimersAsync();
 
     expect(views.get("m", "w").tab).toBe("t1");
     expect(storage.setItem).not.toHaveBeenCalled();

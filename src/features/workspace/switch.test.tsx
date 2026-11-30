@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { router, Stack, useIsFocused } from "expo-router";
+import { Stack, useIsFocused } from "expo-router";
 import { act, renderRouter, screen } from "expo-router/testing-library";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
+import WorkspaceLayout, {
+  unstable_settings as workspaceSettings,
+} from "@/app/workspace/[machineId]/[workspaceId]/_layout";
+import type { HomeScreenProps } from "@/features/home/actions";
+import HomeRoute from "@/features/home/route";
 import { MachinesProvider } from "@/shared/machines/client";
 import type {
   ConnectionState,
@@ -16,13 +21,13 @@ import type {
 } from "@/shared/machines/model";
 
 import { pruneCommands } from "./command-store";
-import { SlideContext, type ContentSlide } from "./content-slide";
-import { restoredPane, workspaceHref } from "./entry";
+import type { ContentSlide } from "./content-slide";
+import { takeAction } from "./entry";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
 import type { SavedViews } from "./saved-view-store";
 import { SavedViewsProvider, useSavedViews } from "./saved-views";
-import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
+import { useWorkspace, type WorkspaceSession } from "./session";
 
 // The store and its expiry timer are module-wide, so a refusal left by one test keeps Jest open.
 afterEach(() => pruneCommands({ starting: false, machines: [] }));
@@ -68,6 +73,38 @@ jest.mock("./pane-screen", () => {
     },
   };
 });
+
+// The app's Workspace layout, with its native frame and stage left out: the frame only notes the
+// session, and the stage lets the test see and hold each switch's slide.
+jest.mock("./frame", () => ({
+  __esModule: true,
+  default: function MockFrame({ children }: { children: ReactNode }) {
+    return (
+      <>
+        <MockProbe />
+        {children}
+      </>
+    );
+  },
+}));
+jest.mock("./slide-stage", () => {
+  const { SlideContext } = jest.requireActual<typeof import("./content-slide")>("./content-slide");
+  return {
+    ContentSlideProvider: ({ children }: { children: ReactNode }) => (
+      <SlideContext value={{ slide: mockSlide, stage: null, tiles: null }}>{children}</SlideContext>
+    ),
+    SlideStage: ({ children }: { children: ReactNode }) => children,
+  };
+});
+// Home draws natively; its route's part is what a tap on a Workspace does.
+let mockHome: HomeScreenProps;
+jest.mock("@/features/home/screen", () => ({
+  __esModule: true,
+  default: (props: HomeScreenProps) => {
+    mockHome = props;
+    return null;
+  },
+}));
 
 function pane(id: string): Pane {
   return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
@@ -148,37 +185,32 @@ function RecordedCanvas() {
   return <CanvasRoute />;
 }
 
-/** Home, which reads the saved views as the app's Home does. */
+/** The app's Home, with the saved views it reads. */
 function Home() {
   const saved = useSavedViews();
   useEffect(() => {
     views = saved;
   });
-  return null;
+  return <HomeRoute />;
 }
 
-/** The way each Workspace switch slid the content, with no slide drawn. */
+/** The way each switch slid the content, with no slide drawn. */
 let slides: (string | null)[] = [];
-const slide: ContentSlide = {
+/**
+ * The switches waiting for their picture, while a test holds them: the content changes only once
+ * the picture covers it, a moment after the switch is asked.
+ */
+let held: (() => void)[] | null = null;
+const mockSlide: ContentSlide = {
   move: (direction, apply) => {
     slides.push(direction);
-    apply();
+    if (held === null) apply();
+    else held.push(() => void apply());
   },
   zoomOut: (_pane, _fit, apply) => apply(false),
 };
 
-function WorkspaceLayout() {
-  return (
-    <SlideContext value={{ slide, stage: null, tiles: null }}>
-      <WorkspaceProvider>
-        <Probe />
-        <Stack screenOptions={{ headerShown: false }} />
-      </WorkspaceProvider>
-    </SlideContext>
-  );
-}
-
-function Probe() {
+function MockProbe() {
   const session = useWorkspace();
   const saved = useSavedViews();
   useEffect(() => {
@@ -210,7 +242,7 @@ async function open(client: MachineClient, url: string) {
       index: Home,
       "workspace/[machineId]/[workspaceId]/_layout": {
         default: WorkspaceLayout,
-        unstable_settings: { anchor: "index" },
+        unstable_settings: workspaceSettings,
       },
       "workspace/[machineId]/[workspaceId]/index": RecordedCanvas,
       "workspace/[machineId]/[workspaceId]/pane/[paneId]": PaneRoute,
@@ -244,6 +276,7 @@ beforeEach(() => {
   mounts = [];
   canvases = [];
   slides = [];
+  held = null;
 });
 
 it.each([
@@ -316,6 +349,53 @@ it("forgets a zoom whose Tab had one Pane while another Workspace showed", async
   expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
 });
 
+/** The native screen of each Pane route, as the native stack draws it. */
+type NativeScreen = {
+  type: string;
+  props: { screenId?: string; stackAnimation?: string; stackPresentation?: string };
+  children: (NativeScreen | string)[] | null;
+};
+function paneScreens(): NativeScreen[] {
+  const found: NativeScreen[] = [];
+  const walk = (node: NativeScreen | NativeScreen[] | string | null) => {
+    if (node === null || typeof node === "string") return;
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (node.type === "RNSScreen" && node.props.screenId?.startsWith("pane/")) found.push(node);
+    (node.children ?? []).forEach(walk);
+  };
+  walk(screen.toJSON() as NativeScreen | NativeScreen[] | null);
+  return found;
+}
+
+// The Workspace layout's options bring a split's Pane screen in from the side it split to.
+it.each([
+  ["a Pane screen", "/pane/a1", [tab("ta", "a1", "a2")], "right", "slide_from_right"],
+  ["a Pane screen", "/pane/a1", [tab("ta", "a1", "a2")], "down", "slide_from_bottom"],
+  ["a Tab of one Pane", "", [tab("ta", "a1")], "right", "slide_from_right"],
+  ["a Tab of one Pane", "", [tab("ta", "a1")], "down", "slide_from_bottom"],
+] as const)(
+  "pushes the new Pane's screen in from %s by Split %s's side",
+  async (_from, path, tabs, side, animation) => {
+    const machine = fakeClient();
+    machine.publish("connected", [...tabs]);
+    await open(machine.client, `/workspace/${machine.id}/a${path}`);
+    await act(async () => {
+      const a = sessions.get("a")!;
+      a.split(a.tab!.panes[0], side);
+    });
+    await act(async () => machine.answerSplit({ kind: "done", pane: "a3" }));
+    await act(async () =>
+      machine.publish("connected", [tab("ta", ...tabs[0].panes.map(({ id }) => id), "a3")]),
+    );
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/a3`);
+    expect(paneScreens().at(-1)?.props).toMatchObject({
+      stackAnimation: animation,
+      stackPresentation: "push",
+    });
+  },
+);
+
 describe("a Workspace left zoomed into a Pane", () => {
   /** Leaves Workspace `id` of Machine `machine` zoomed into its Tab's second Pane. */
   const leaveZoomed = (machine: string, id: string) =>
@@ -329,15 +409,7 @@ describe("a Workspace left zoomed into a Pane", () => {
     await open(machine.client, "/");
     await leaveZoomed(machine.id, "a");
 
-    const pane = restoredPane(
-      machine.client.getSnapshot(),
-      machine.id,
-      "a",
-      views.get(machine.id, "a"),
-    );
-    await act(async () =>
-      router.navigate(workspaceHref(machine.id, "a", { pane }), { withAnchor: true }),
-    );
+    await act(async () => mockHome.onOpenWorkspace!(machine.id, "a"));
 
     expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/a2`);
     expect(canvases).toEqual([]);
@@ -437,26 +509,33 @@ describe("a switch from the Workspaces sheet", () => {
     expect(screen).toHavePathname(`/workspace/${machine.id}/c`);
   });
 
-  it("stays on this Workspace when the one picked is no longer listed", async () => {
+  // The content changes only once its picture is taken, so the Workspace picked, or this one, can
+  // go in between.
+  it("stays on this Workspace when the one picked goes before its picture is taken", async () => {
     const machine = fakeClient();
     await openSheet(machine);
-    const picked = rowOf("a", "b");
+    held = [];
+    await newTabInB();
     await act(async () => machine.publish("connected", undefined, ["a", "c"]));
-    await act(async () => sessions.get("a")!.switchTo(picked));
+    await act(async () => held!.forEach((apply) => apply()));
 
     expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+    expect(takeAction(`${machine.id}/b`)).toBeNull();
+    expect(machine.client.newTab).not.toHaveBeenCalled();
   });
 
-  it("drops a switch asked after this Workspace has gone", async () => {
+  it("drops a switch whose Workspace goes before its picture is taken", async () => {
     const machine = fakeClient();
     await openSheet(machine);
-    const late = sessions.get("a")!;
-    const picked = rowOf("a", "b");
+    held = [];
+    await newTabInB();
     await act(async () => machine.publish("connected", undefined, ["b", "c"]));
     expect(screen).toHavePathname("/");
+    await act(async () => held!.forEach((apply) => apply()));
 
-    await act(async () => late.switchTo(picked));
     expect(screen).toHavePathname("/");
+    expect(takeAction(`${machine.id}/b`)).toBeNull();
+    expect(machine.client.newTab).not.toHaveBeenCalled();
   });
 });
 
@@ -476,10 +555,7 @@ describe("switching between a Tab of one Pane and a Tab zoomed into a Pane", () 
     return machine;
   };
   const select = async (id: string) => {
-    await act(async () => {
-      const session = sessions.get("a")!;
-      session.selectTab(session.commands.grid.tabs.find((each) => each.id === id)!);
-    });
+    await act(async () => sessions.get("a")!.switchTab(id));
     await nextFrame();
   };
   /** What showed on top, each change once. */
@@ -511,5 +587,13 @@ describe("switching between a Tab of one Pane and a Tab zoomed into a Pane", () 
 
     expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/m2`);
     expect(shown()).toEqual(["pane m2 under m2"]);
+  });
+
+  it("slides each Tab in from the side its pill is on", async () => {
+    await setUp();
+    await select("ta");
+    await select("tm");
+
+    expect(slides).toEqual(["right", "left"]);
   });
 });

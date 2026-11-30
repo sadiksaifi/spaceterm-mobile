@@ -1,1 +1,1 @@
-export { PillBar, type Pill, type PillAction, type PillBarProps } from "./src/ComposePillBar";
+export { PillBar, type Pill, type PillBarProps } from "./src/ComposePillBar";

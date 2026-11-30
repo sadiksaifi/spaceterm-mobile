@@ -42,11 +42,11 @@ import {
   type TabCommands,
   type TabFailure,
 } from "./use-tab-commands";
-import { workspaceSlide } from "./slide";
+import { tabSlide, workspaceSlide } from "./slide";
 import { worktreeMenu, type WorktreeMenu } from "./worktree-menu";
 import { zoomStep } from "./zoom-step";
 
-/** How a Pane screen comes in: zoomed out of its tile, from a split's side, faded in, or at once. */
+/** How a Pane screen comes in: zoomed in from its tile, from a split's side, faded in, or at once. */
 export type PaneEnter = "zoom" | "right" | "down" | "fade" | "none";
 
 /**
@@ -93,7 +93,7 @@ export type WorkspaceSession = {
   /** Opens the Workspaces sheet, which ends a pending split. */
   openWorkspaces: () => void;
   closeWorkspaces: () => void;
-  /** The Workspaces sheet has gone down, which ends the one switch it takes. */
+  /** The Workspaces sheet has gone down: opened again, it takes a switch again. */
   sheetGone: () => void;
   /** Split Right or Split Down waiting for the Pane to split, on the canvas. */
   picking: SplitSide | null;
@@ -103,8 +103,11 @@ export type WorkspaceSession = {
    * that side; on the canvas the canvas stays.
    */
   split: (source: Pane, side: SplitSide) => void;
-  /** Selects `tab`; the selected Tab again zooms out of its Pane. Either ends a pending split. */
-  selectTab: (tab: Tab) => void;
+  /**
+   * Switches to the bar's Tab of `id`, which slides in from the side its pill is on; the selected
+   * Tab again zooms out of its Pane. Either ends a pending split.
+   */
+  switchTab: (id: string) => void;
   /** Ends a pending split, and zooms out of the Pane on screen. */
   zoomOut: () => void;
   /** Where a tile zooms in to. */
@@ -376,6 +379,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     views.select(machineId, workspaceId, next.id);
     commands.select(next);
   };
+  const switchTab = (id: string) => {
+    const next = commands.grid.tabs.find((each) => each.id === id);
+    if (next === undefined) return;
+    const order = commands.grid.tabs.map((each) => each.id);
+    slide.move(tabSlide(order, tab?.id ?? null, next.id), () => selectTab(next));
+  };
 
   // New Tab, New Worktree, or Remove Worktree from another Workspace's menu, once the Tabs show.
   const newWorktreeHref: Href = {
@@ -504,7 +513,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       commands.newPane(tab, source, side);
     },
-    selectTab,
+    switchTab,
     zoomOut: () => {
       setPicking(null);
       setHeld(null);

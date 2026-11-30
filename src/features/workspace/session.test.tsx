@@ -15,7 +15,7 @@ import type {
 } from "@/shared/machines/model";
 
 import { pruneCommands } from "./command-store";
-import PaneRoute, { paneOptions } from "./pane-route";
+import PaneRoute from "./pane-route";
 import { SavedViewsProvider } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
 
@@ -210,10 +210,6 @@ describe("a split from a Pane screen", () => {
         paneId: "a3",
         enter: side,
       });
-      expect(paneOptions({ route: { params: href.params } })).toEqual({
-        presentation: "card",
-        animation: side === "right" ? "slide_from_right" : "slide_from_bottom",
-      });
     },
   );
 
@@ -256,11 +252,6 @@ describe("a split from a Tab of one Pane", () => {
     await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
     await settle();
     expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
-    const [href] = mockRouter.push.mock.calls[0] as [{ params: object }];
-    expect(paneOptions({ route: { params: href.params } })).toEqual({
-      presentation: "card",
-      animation: "slide_from_bottom",
-    });
     expect(session.only?.id).toBe("a1");
 
     mockParams.paneId = "a3";
@@ -341,7 +332,7 @@ describe("a pending split", () => {
   it("ends when another Tab is selected", async () => {
     await open(tabs, view);
     await act(async () => session.pickSplit("right"));
-    await act(async () => session.selectTab(session.commands.grid.tabs[1]));
+    await act(async () => session.switchTab(session.commands.grid.tabs[1].id));
 
     expect(session.picking).toBeNull();
   });
@@ -366,7 +357,7 @@ describe("reconnecting under another screen", () => {
     const machine = await open(tabs, { tab: "t1", zoom: { t1: "a1", t2: "b1" } });
 
     await act(async () => machine.publish(tabs, "not-connected"));
-    await act(async () => session.selectTab(session.commands.grid.tabs[1]));
+    await act(async () => session.switchTab(session.commands.grid.tabs[1].id));
     // Machine Settings opens from the Machine's state, over the Workspace.
     await act(async () => session.onMachineSettings());
     mockNavigation.focused = false;

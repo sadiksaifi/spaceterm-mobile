@@ -28,14 +28,15 @@ export function zoomOutWay(enter: PaneEnter | undefined, os: Os): "system" | "sh
  * a screen that shows it already, or at once. One that comes in faded or at once shows what the
  * canvas under it showed, so on Android the canvas stays drawn under it: shown again, a screen
  * the system had put away draws a few frames late. Zooming out, it never goes the way it came in
- * backward. A split's screen gets the push its side asks for and no other option: pushed with its
- * swipe back turned off too, it came in with a zoom on an iPhone.
+ * backward. On iOS no gesture takes it away, however it came in: not the swipe back from the
+ * edge, nor the zoom's own drag down or pinch, which expo-router blocks for a screen whose
+ * gestures are off. It leaves by Zoom Out, a reselect of its Tab, or when the Workspace says.
  */
 export function paneTransition(
   enter: PaneEnter | undefined,
   leaving: PaneLeaving | undefined,
   os: Os,
-): Pick<NativeStackNavigationOptions, "presentation" | "animation"> {
+): Pick<NativeStackNavigationOptions, "presentation" | "animation" | "gestureEnabled"> {
   const over = enter === "fade" || enter === "none";
   const animation =
     leaving === "zoom"
@@ -56,6 +57,7 @@ export function paneTransition(
   return {
     presentation: over && os === "android" ? "transparentModal" : "card",
     animation,
+    ...(os === "ios" && { gestureEnabled: false }),
   };
 }
 

@@ -21,18 +21,37 @@ describe("Zoom Out", () => {
     );
   });
 
-  // A split creates by direction wherever it starts, and its screen gets only that push.
-  it.each(systems)(
-    "pushes a split's Pane screen in from its side, and nothing else, on %s",
-    (os) => {
-      expect(paneTransition("right", undefined, os)).toEqual({
-        presentation: "card",
-        animation: "slide_from_right",
-      });
-      expect(paneTransition("down", undefined, os)).toEqual({
-        presentation: "card",
-        animation: "slide_from_bottom",
-      });
+  // A split creates by direction wherever it starts, and its screen gets only that push, with no
+  // gesture to take it away on iOS.
+  it("pushes a split's Pane screen in from its side, and nothing else", () => {
+    expect(paneTransition("right", undefined, "ios")).toEqual({
+      presentation: "card",
+      animation: "slide_from_right",
+      gestureEnabled: false,
+    });
+    expect(paneTransition("down", undefined, "ios")).toEqual({
+      presentation: "card",
+      animation: "slide_from_bottom",
+      gestureEnabled: false,
+    });
+    expect(paneTransition("right", undefined, "android")).toEqual({
+      presentation: "card",
+      animation: "slide_from_right",
+    });
+    expect(paneTransition("down", undefined, "android")).toEqual({
+      presentation: "card",
+      animation: "slide_from_bottom",
+    });
+  });
+
+  // Zoom Out is the way out. Android's Back is the system's, and zooms out the same way.
+  it.each([undefined, ...ways])(
+    "takes no gesture to leave a Pane screen come in %s on iOS",
+    (enter) => {
+      for (const leaving of [undefined, "fade", "none", "zoom"] as const) {
+        expect(paneTransition(enter, leaving, "ios").gestureEnabled).toBe(false);
+        expect(paneTransition(enter, leaving, "android").gestureEnabled).toBeUndefined();
+      }
     },
   );
 });

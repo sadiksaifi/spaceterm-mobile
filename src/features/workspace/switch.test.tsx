@@ -406,7 +406,12 @@ it("forgets a zoom whose Tab had one Pane while another Workspace showed", async
 /** The native screen of each Pane route, as the native stack draws it. */
 type NativeScreen = {
   type: string;
-  props: { screenId?: string; stackAnimation?: string; stackPresentation?: string };
+  props: {
+    screenId?: string;
+    stackAnimation?: string;
+    stackPresentation?: string;
+    gestureEnabled?: boolean;
+  };
   children: (NativeScreen | string)[] | null;
 };
 function paneScreens(): NativeScreen[] {
@@ -446,9 +451,27 @@ it.each([
     expect(paneScreens().at(-1)?.props).toMatchObject({
       stackAnimation: animation,
       stackPresentation: "push",
+      gestureEnabled: false,
     });
   },
 );
+
+// Zoom Out is the only way back to the canvas on iOS: no swipe back, drag down or pinch.
+it("gives no Pane screen a gesture that takes it away, however it came in", async () => {
+  const machine = fakeClient();
+  await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+  await act(async () => {
+    const a = sessions.get("a")!;
+    a.split(a.tab!.panes[0], "down");
+  });
+  await act(async () => machine.answerSplit({ kind: "done", pane: "a3" }));
+  await act(async () => machine.publish("connected", [tab("ta", "a1", "a2", "a3")]));
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/a3`);
+
+  const screens = paneScreens();
+  expect(screens.length).toBeGreaterThan(0);
+  for (const each of screens) expect(each.props.gestureEnabled).toBe(false);
+});
 
 describe("a Workspace left zoomed into a Pane", () => {
   /** Leaves Workspace `id` of Machine `machine` zoomed into its Tab's second Pane. */

@@ -5,8 +5,10 @@ import { useEffect, useState } from "react";
 
 import { MachinesProvider } from "@/shared/machines/client";
 import type {
+  ConnectionState,
   MachineClient,
   MachinesSnapshot,
+  NewPaneResult,
   NewTabResult,
   Pane,
   Tab,
@@ -15,7 +17,8 @@ import type {
 
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
-import { SavedViewsProvider } from "./saved-views";
+import type { SavedViews } from "./saved-view-store";
+import { SavedViewsProvider, useSavedViews } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
 
 jest.mock("expo-sqlite/kv-store", () => ({
@@ -41,37 +44,50 @@ const tab = (id: string, ...panes: string[]): Tab => ({
   panes: panes.map(pane),
 });
 
-/** One Machine with Workspaces `a` and `b`, each with a Tab of two Panes. */
+/**
+ * A Machine with Workspaces `a` and `b`, each with a Tab of two Panes. Each test gets its own
+ * Machine, so the commands and grid state the app keeps do not carry over.
+ */
+let machines = 0;
 function fakeClient() {
-  const snapshot: MachinesSnapshot = {
-    starting: false,
-    machines: [
-      {
-        id: "mac",
-        name: "MacBook Pro",
-        connection: "connected",
-        workspaces: [
-          workspace("a", [tab("ta", "a1", "a2")]),
-          workspace("b", [tab("tb", "b1", "b2")]),
-        ],
-      },
-    ],
+  const id = `mac-${(machines += 1)}`;
+  let snapshot: MachinesSnapshot = { starting: false, machines: [] };
+  const listeners = new Set<() => void>();
+  const publish = (connection: ConnectionState) => {
+    const machine = {
+      id,
+      name: "MacBook Pro",
+      connection,
+      workspaces: [
+        workspace("a", [tab("ta", "a1", "a2")]),
+        workspace("b", [tab("tb", "b1", "b2")]),
+      ],
+    };
+    snapshot = { starting: false, machines: [machine as MachinesSnapshot["machines"][number]] };
+    listeners.forEach((listener) => listener());
   };
-  return {
+  publish("connected");
+  let answerSplit: (result: NewPaneResult) => void = () => {};
+  const client = {
     getSnapshot: () => snapshot,
-    subscribe: () => () => {},
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
     newTab: jest.fn(() => new Promise<NewTabResult>(() => {})),
-    newPane: jest.fn(() => new Promise(() => {})),
+    newPane: jest.fn(() => new Promise<NewPaneResult>((resolve) => (answerSplit = resolve))),
     closeTab: jest.fn(async () => ({ kind: "done" })),
     closePane: jest.fn(async () => ({ kind: "done" })),
     connect: jest.fn(async () => {}),
     panePreviews: jest.fn(async () => ({})),
   } as unknown as MachineClient;
+  return { id, client, publish, answerSplit: (result: NewPaneResult) => answerSplit(result) };
 }
 
 /** The session of each Workspace layout as it rendered last, by Workspace. */
 const sessions = new Map<string, WorkspaceSession>();
 let mounts: string[] = [];
+let views: SavedViews;
 
 function WorkspaceLayout() {
   return (
@@ -84,8 +100,10 @@ function WorkspaceLayout() {
 
 function Probe() {
   const session = useWorkspace();
+  const saved = useSavedViews();
   useEffect(() => {
     sessions.set(session.workspaceId, session);
+    views = saved;
   });
   // The Workspace this layout mounted with: a Workspace replaced in place would keep it.
   const [mounted] = useState(session.workspaceId);
@@ -121,11 +139,18 @@ async function open(client: MachineClient, url: string) {
   );
 }
 
+/** The Workspaces sheet's row of Workspace `to`, as Workspace `from` lists it. */
+const rowOf = (from: string, to: string) =>
+  sessions.get(from)!.rows.find((row) => row.workspace.id === to)!;
+
 /** The Workspaces sheet's New Tab on Workspace `b`, from Workspace `a`. */
 async function newTabInB() {
-  const a = sessions.get("a")!;
-  const b = a.rows.find((row) => row.workspace.id === "b")!;
-  await act(async () => a.alerts.handlers.onNewTab?.(b));
+  await act(async () => sessions.get("a")!.alerts.handlers.onNewTab?.(rowOf("a", "b")));
+}
+
+/** Switches from Workspace `from` to `to` in the Workspaces sheet. */
+async function switchTo(from: string, to: string) {
+  await act(async () => sessions.get(from)!.switchTo(rowOf(from, to)));
 }
 
 beforeEach(() => {
@@ -134,24 +159,51 @@ beforeEach(() => {
 });
 
 it.each([
-  ["the canvas", "/workspace/mac/a"],
-  ["a Pane screen", "/workspace/mac/a/pane/a1"],
-])("opens the Workspace New Tab names from %s in its place, which runs it", async (_from, url) => {
-  const client = fakeClient();
-  await open(client, url);
+  ["the canvas", ""],
+  ["a Pane screen", "/pane/a1"],
+])("opens the Workspace New Tab names from %s in its place, which runs it", async (_from, path) => {
+  const { id, client } = fakeClient();
+  await open(client, `/workspace/${id}/a${path}`);
   await newTabInB();
 
-  expect(screen).toHavePathname("/workspace/mac/b");
+  expect(screen).toHavePathname(`/workspace/${id}/b`);
   expect(mounts).toEqual(["a", "b"]);
   expect(client.newTab).toHaveBeenCalledTimes(1);
-  expect(client.newTab).toHaveBeenCalledWith(
-    "mac",
-    expect.objectContaining({ id: "b" }),
-    null,
-    false,
-  );
+  expect(client.newTab).toHaveBeenCalledWith(id, expect.objectContaining({ id: "b" }), null, false);
 
   // Back leaves for Home, not for the Workspace it replaced.
   await act(async () => sessions.get("b")!.onBack());
   expect(screen).toHavePathname("/");
+});
+
+it("keeps a split under way through a switch away and back, and its refusal for Try Again", async () => {
+  const machine = fakeClient();
+  await open(machine.client, `/workspace/${machine.id}/a`);
+  const split = () => {
+    const a = sessions.get("a")!;
+    a.split(a.tab!.panes[0], "right");
+  };
+  await act(async () => split());
+  await switchTo("a", "b");
+  await switchTo("b", "a");
+  expect(mounts).toEqual(["a", "b", "a"]);
+
+  // The Machine has not answered the first split, so a second tap sends nothing.
+  await act(async () => split());
+  expect(machine.client.newPane).toHaveBeenCalledTimes(1);
+
+  await act(async () => machine.answerSplit({ kind: "failed" }));
+  expect(sessions.get("a")!.commands.failure).toMatchObject({ command: "new-pane", side: "right" });
+});
+
+it("leaves for Home from under the Machine's state, keeping the Pane screen's saved zoom", async () => {
+  const machine = fakeClient();
+  await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+  expect(views.get(machine.id, "a").zoom).toEqual({ ta: "a1" });
+
+  await act(async () => machine.publish("not-connected"));
+  await act(async () => sessions.get("a")!.onBack());
+
+  expect(screen).toHavePathname("/");
+  expect(views.get(machine.id, "a").zoom).toEqual({ ta: "a1" });
 });

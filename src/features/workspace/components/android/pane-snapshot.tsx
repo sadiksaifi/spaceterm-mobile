@@ -12,19 +12,22 @@ const LEFT_TO_RIGHT = "‎";
 
 /**
  * A Pane's last screen from the top-left, cropped where its frame ends, `scale` times the size
- * the mockups draw a tile's.
+ * the mockups draw a tile's. TalkBack reads its text, unless `hidden`.
  */
 export function PaneSnapshot({
   screen,
   terminal,
   scale = 1,
   text = SNAPSHOT_TEXT,
+  hidden = false,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
   scale?: number;
   /** The text's metrics before `scale`: a Home card's unless given. */
   text?: SnapshotText;
+  /** In a tile, whose Pane name speaks for it, TalkBack skips the text. */
+  hidden?: boolean;
 }) {
   // A terminal runs left to right in every language. A right-to-left layout gives each line a
   // right-to-left direction, so a left-to-right mark at either end of a line keeps a path or a
@@ -56,13 +59,12 @@ export function PaneSnapshot({
       LEFT_TO_RIGHT,
     ]) ?? [];
   return (
-    // The Pane's name speaks for it; TalkBack does not read the screen's text.
     <Box
       modifiers={[
         fillMaxSize(),
         clip(Shapes.Rectangle),
         background(terminal.background),
-        hiddenFromAccessibility(),
+        ...(hidden ? [hiddenFromAccessibility()] : []),
       ]}
     >
       {lines.length > 0 && (

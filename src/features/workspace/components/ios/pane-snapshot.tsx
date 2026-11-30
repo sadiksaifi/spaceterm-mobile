@@ -1,5 +1,6 @@
 import { Overlay, Rectangle, Text } from "@expo/ui/swift-ui";
 import {
+  accessibilityHidden,
   bold,
   clipped,
   fixedSize,
@@ -19,7 +20,7 @@ import { runColors, SNAPSHOT_TEXT, type SnapshotText } from "../../snapshot";
 
 /**
  * A Pane's last screen from the top-left, cropped where its frame ends, `scale` times the size
- * the mockups draw a tile's. SwiftUI draws no background behind part of a text, so a filled run
+ * the mockups draw a tile's. VoiceOver reads its text, unless `hidden`. SwiftUI draws no background behind part of a text, so a filled run
  * takes its fill as its text color.
  */
 export function PaneSnapshot({
@@ -27,12 +28,15 @@ export function PaneSnapshot({
   terminal,
   scale = 1,
   text = SNAPSHOT_TEXT,
+  hidden = false,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
   scale?: number;
   /** The text's metrics before `scale`: a Home card's unless given. */
   text?: SnapshotText;
+  /** In a tile, whose Pane name speaks for it, VoiceOver skips the text. */
+  hidden?: boolean;
 }) {
   const part = (
     <Rectangle modifiers={[foregroundStyle({ type: "color", color: terminal.background })]} />
@@ -58,7 +62,10 @@ export function PaneSnapshot({
   ]);
   // The text overlays the part from its top-left and is cut where the part ends.
   return (
-    <Overlay alignment="topLeading" modifiers={[clipped()]}>
+    <Overlay
+      alignment="topLeading"
+      modifiers={[clipped(), ...(hidden ? [accessibilityHidden()] : [])]}
+    >
       {part}
       <Overlay.Content>
         <Text

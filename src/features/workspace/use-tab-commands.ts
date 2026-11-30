@@ -12,6 +12,7 @@ import type {
   Worktree,
 } from "@/shared/machines/model";
 
+import { readCommands, toggled, useCommands } from "./command-store";
 import { closePaneStep, closeTabStep, gridView, pick, type GridState, type GridView } from "./grid";
 import { useGridState } from "./grid-store";
 
@@ -89,9 +90,9 @@ export function stillShows(from: SplitView, live: SplitView | null): boolean {
   return live !== null && live.tab === from.tab && live.pane === from.pane;
 }
 
+/** What the screen keeps of a Workspace while it shows it. Its commands outlive it: `command-store`. */
 type Local = {
   alert: TabAlert | null;
-  failure: TabFailure | null;
   /**
    * The split Pane whose screen opens once the Machine lists it, if `from`, the view the split
    * came from, still shows then.
@@ -99,7 +100,7 @@ type Local = {
   following: { tab: string; pane: string; side: SplitSide; from: SplitView } | null;
 };
 
-const NO_LOCAL: Local = { alert: null, failure: null, following: null };
+const NO_LOCAL: Local = { alert: null, following: null };
 
 /**
  * The commands of a Workspace's Tabs and Panes. Closing asks first when a Pane runs a command or
@@ -140,33 +141,27 @@ export function useTabCommands({
 }): TabCommands {
   const key = `${machineId}/${workspace.id}`;
   const [state, updateGrid] = useGridState(key);
-  // Each Workspace's own, so one that answers after the person moved on keeps its failure.
+  // The alert and the split to follow, by Workspace.
   const [stored, setStored] = useState<Readonly<Record<string, Local>>>({});
   const local = stored[key] ?? NO_LOCAL;
-  // Leaving a Workspace closes its alert and forgets a split to follow; its failure stays for Try
-  // Again.
+  // Leaving a Workspace closes its alert and forgets a split to follow.
   useEffect(
     () => () =>
       setStored((all) => {
-        const left = all[key];
-        return left ? { ...all, [key]: { ...NO_LOCAL, failure: left.failure } } : all;
+        if (!(key in all)) return all;
+        const { [key]: _left, ...rest } = all;
+        return rest;
       }),
     [key],
   );
-  // The commands under way, as of the last event rather than the last render. The screen stays
-  // mounted when it changes Workspace, so each id names its Workspace.
-  const inFlight = useRef(new Set<string>());
-  const underway = (failure: TabFailure) => inFlight.current.has(`${key}/${flightId(failure)}`);
-  // The Tabs and Panes a close was sent for, by Workspace, until the Machine refuses it. One the
-  // Machine closed stays until it is no longer listed, where `closing` stops reading it.
-  const [sentCloses, setSentCloses] = useState<ReadonlySet<string>>(new Set());
+  // The commands under way, the closes sent, and the last refusal, kept above the screen, so they
+  // hold while the person is in another Workspace. A Tab or Pane the Machine closed stays in
+  // `closing` until it is no longer listed, where `closing` stops reading it.
+  const [commands, changeHere] = useCommands(key);
+  // As of the last event rather than the last render.
+  const underway = (failure: TabFailure) => readCommands(key).underway.has(flightId(failure));
   const markClosing = (id: string, sent: boolean) =>
-    setSentCloses((all) => {
-      const next = new Set(all);
-      if (sent) next.add(`${key}/${id}`);
-      else next.delete(`${key}/${id}`);
-      return next;
-    });
+    changeHere((all) => ({ ...all, closing: toggled(all.closing, id, sent) }));
   // The Machine answers a Kill before it stops listing the Workspace. A Kill it did not refuse
   // stays pending until then, so the swiped card does not come back on its way out.
   const [lastKill, setLastKill] = useState({ key, kill, killed: false });
@@ -214,17 +209,16 @@ export function useTabCommands({
     after?: (result: T) => void,
   ) => {
     if (underway(failure)) return;
-    const id = `${key}/${flightId(failure)}`;
-    inFlight.current.add(id);
-    change((current) => ({
+    const id = flightId(failure);
+    changeHere((current) => ({
       ...current,
-      failure:
-        current.failure && flightId(current.failure) === flightId(failure) ? null : current.failure,
+      underway: toggled(current.underway, id, true),
+      failure: current.failure && flightId(current.failure) === id ? null : current.failure,
     }));
     void send().then((result) => {
-      inFlight.current.delete(id);
+      changeHere((current) => ({ ...current, underway: toggled(current.underway, id, false) }));
       after?.(result);
-      if (result.kind === "failed") changeIn(key, (current) => ({ ...current, failure }));
+      if (result.kind === "failed") changeHere((current) => ({ ...current, failure }));
     });
   };
 
@@ -322,7 +316,7 @@ export function useTabCommands({
   };
 
   const failure =
-    local.failure !== null && stillListed(workspace, local.failure) ? local.failure : null;
+    commands.failure !== null && stillListed(workspace, commands.failure) ? commands.failure : null;
 
   // An alert asks about the Tab or Pane as it was then. Once that has gone or changed, or the
   // Machine has left, the alert closes, as its answer would act on something the person has not
@@ -339,7 +333,7 @@ export function useTabCommands({
     grid,
     alert,
     failure,
-    closing: (id) => asking(id) || killing || (sentCloses.has(`${key}/${id}`) && listed(id)),
+    closing: (id) => asking(id) || killing || (commands.closing.has(id) && listed(id)),
     asks: (tab, pane) =>
       (pane === undefined ? closeTabStep(workspace, tab) : closePaneStep(workspace, tab, pane)) !==
       "close",
@@ -359,7 +353,7 @@ export function useTabCommands({
     cancel: () => change((current) => ({ ...current, alert: null })),
     retry(shown) {
       if (shown !== failure) return;
-      change((current) => ({ ...current, failure: null }));
+      changeHere((current) => ({ ...current, failure: null }));
       switch (shown.command) {
         case "close-tab": {
           const tab = listedTab(shown.tab.id);
@@ -390,7 +384,9 @@ export function useTabCommands({
       }
     },
     dismissFailure(shown) {
-      change((current) => (current.failure === shown ? { ...current, failure: null } : current));
+      changeHere((current) =>
+        current.failure === shown ? { ...current, failure: null } : current,
+      );
     },
   };
 }

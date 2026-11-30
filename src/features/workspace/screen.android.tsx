@@ -154,6 +154,7 @@ function Tile({
                 screen={session.screens[pane.id]}
                 terminal={terminal}
                 text={TILE_TEXT}
+                hidden
               />
               {half !== null && (
                 <Box

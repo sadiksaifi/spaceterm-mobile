@@ -26,6 +26,7 @@ const mockNavigation = {
   setOptions: jest.fn(),
   setParams: jest.fn(),
   dispatch: jest.fn(),
+  goBack: jest.fn(),
   getState: () => ({ key: "workspace-stack" }),
 };
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), navigate: jest.fn() };
@@ -225,7 +226,7 @@ describe("the zoomed Pane closing", () => {
       source: "pane-route",
       target: "workspace-stack",
     });
-    expect(mockRouter.back).not.toHaveBeenCalled();
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
     expect(session.tab?.id).toBe("t");
   });
 
@@ -240,7 +241,7 @@ describe("the zoomed Pane closing", () => {
       source: "pane-route",
       target: "workspace-stack",
     });
-    expect(mockRouter.back).not.toHaveBeenCalled();
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
   });
 });
 
@@ -273,6 +274,19 @@ describe("a pending split", () => {
     await act(async () => session.pickSplit("right"));
     await act(async () => session.selectTab(session.commands.grid.tabs[1]));
 
+    expect(session.picking).toBeNull();
+  });
+});
+
+describe("a pending split under the Machine's state", () => {
+  it("ends when the Machine leaves, and stays ended once it is back", async () => {
+    const tabs = [tab("t1", "a1", "a2")];
+    const machine = await open(tabs, { tab: "t1", zoom: {} });
+    await act(async () => session.pickSplit("down"));
+
+    await act(async () => machine.publish(tabs, "reconnecting"));
+    expect(session.picking).toBeNull();
+    await act(async () => machine.publish(tabs));
     expect(session.picking).toBeNull();
   });
 });

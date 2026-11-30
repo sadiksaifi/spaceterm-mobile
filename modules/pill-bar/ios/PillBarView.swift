@@ -90,6 +90,11 @@ struct PillBarView: ExpoSwiftUI.View {
   /** A drag of the highlight, which the system clears when the gesture ends or is cancelled. */
   @GestureState(resetTransaction: Transaction(animation: PillBarView.motion))
   private var touch: Touch?
+  /**
+   * Where the last touch to move `tap` or farther came down, so a drag back to its start is not a
+   * tap. It names the touch by that point, since a cancelled gesture does not clear it.
+   */
+  @State private var moved: CGPoint?
   @State private var width: CGFloat = 0
   /** The row's width at rest, before a held capsule takes the buttons' room. */
   @State private var rest: CGFloat = 0
@@ -431,9 +436,18 @@ struct PillBarView: ExpoSwiftUI.View {
         if touch == nil { transaction.animation = Self.motion }
         touch = Touch(start: value.startLocation.x, now: value.location.x)
       }
+      .onChanged { value in
+        if moved != value.startLocation,
+          abs(value.translation.width) >= Self.tap || abs(value.translation.height) >= Self.tap
+        {
+          moved = value.startLocation
+        }
+      }
       .onEnded { value in
-        // A tap on the highlighted pill is its own event; a drag that ends on it is not.
-        if abs(value.translation.width) < Self.tap, abs(value.translation.height) < Self.tap {
+        // A tap on the highlighted pill is its own event; a drag, even one back to the pill, is not.
+        let dragged = moved == value.startLocation
+        moved = nil
+        if !dragged {
           props.onReselect()
           return
         }

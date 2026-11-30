@@ -204,8 +204,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // What the Workspace shows. The commands below read the same view of the Tabs.
   const shown = shownView(saved, gridView(workspace, state, saved.tab).tabs);
   const tab = shown.tab;
-  // A pending split ends once its canvas is gone: its Tab closed, was left, or has one Pane.
-  if (picking !== null && (tab?.id !== picking.tab || tab.panes.length < 2)) setPicking(null);
+  // A pending split ends once its canvas is gone: its Tab closed, was left, or has one Pane, or the
+  // Machine is no longer connected.
+  if (picking !== null && (!connected || tab?.id !== picking.tab || tab.panes.length < 2)) {
+    setPicking(null);
+  }
   const splitView: SplitView | null =
     focused && !sheet && tab !== null ? { tab: tab.id, pane: zoomed?.id ?? null } : null;
   // What the Workspace shows at this moment: the Tab saved as selected now, which a Tab opened
@@ -325,8 +328,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const gone = view.kind === "gone";
   useFocusEffect(
     useCallback(() => {
-      if (gone) router.back();
-    }, [gone, router]),
+      if (gone) navigation.goBack();
+    }, [gone, navigation]),
   );
 
   if (view.kind === "gone" || row === null) return null;
@@ -408,7 +411,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const href = newWorkspaceHref(snapshot);
       return href === null ? undefined : () => router.navigate(href);
     })(),
-    onBack: () => router.back(),
+    // The Workspace leaves the app's stack whole, with any Pane screen in it, and its saved zoom
+    // stays. Back from inside would pop a Pane screen the Machine's state covers.
+    onBack: () => navigation.goBack(),
     onTryAgain: () => void client.connect(machineId),
     onMachineSettings: () =>
       router.navigate({ pathname: "/settings/machines/[machineId]", params: { machineId } }),

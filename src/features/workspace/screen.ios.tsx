@@ -120,11 +120,14 @@ function Snapshot({
   paneId,
   scale = 1,
   text: type,
+  hidden,
 }: {
   session: WorkspaceSession;
   paneId: string;
   scale?: number;
   text?: SnapshotText;
+  /** In a tile, whose Pane name speaks for it. */
+  hidden?: boolean;
 }) {
   const colors = useColors();
   const terminal = useTerminalColors();
@@ -148,6 +151,7 @@ function Snapshot({
           terminal={terminal}
           scale={scale}
           text={type}
+          hidden={hidden}
         />
       </ZStack>
     </Host>
@@ -177,7 +181,7 @@ function Tile({
   const shown = useAnimatedStyle(() => ({ opacity: landing ? 0 : withTiming(1, LAND) }));
   const snapshot = (
     <Animated.View style={[{ width: tile.width, height: snapshotHeight }, shown]}>
-      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} />
+      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden />
     </Animated.View>
   );
   const body =

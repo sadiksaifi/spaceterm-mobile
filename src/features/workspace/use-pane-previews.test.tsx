@@ -75,4 +75,37 @@ describe("Pane previews", () => {
     expect(panePreviews).toHaveBeenLastCalledWith("mac", ["c"]);
     expect(result.current).toEqual({ c: screen("c1") });
   });
+
+  it("keeps every listed Pane's screen, so a Tab shown again has its screens at once", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: screen("a1"), b: screen("b1") })
+      .mockImplementation(() => new Promise(() => {}));
+    const listed = ["a", "b"];
+    const { result, rerender } = await renderHook(
+      ({ panes }: { panes: string[] }) =>
+        usePanePreviews({ panePreviews }, "mac", panes, true, listed),
+      { initialProps: { panes: ["a"] } },
+    );
+    await act(async () => {});
+    // The first read also reads the listed Panes with no screen yet.
+    expect(panePreviews).toHaveBeenLastCalledWith("mac", ["a", "b"]);
+
+    await rerender({ panes: ["b"] });
+    expect(panePreviews).toHaveBeenLastCalledWith("mac", ["b"]);
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
+  });
+
+  it("lets go of the screen of a Pane no longer listed", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews.mockResolvedValueOnce({ a: screen("a1"), b: screen("b1") });
+    const { result, rerender } = await renderHook(
+      ({ listed }: { listed: string[] }) =>
+        usePanePreviews({ panePreviews }, "mac", ["a"], true, listed),
+      { initialProps: { listed: ["a", "b"] } },
+    );
+    await act(async () => {});
+    await rerender({ listed: ["a"] });
+    expect(result.current).toEqual({ a: screen("a1") });
+  });
 });

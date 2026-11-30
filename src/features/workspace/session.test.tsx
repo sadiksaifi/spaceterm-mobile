@@ -52,8 +52,9 @@ jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
   default: { getItemSync: () => mockStored, setItem: async () => {} },
 }));
-// The Pane screen draws natively; the route's part is reporting itself and leaving.
+// The Pane screen and the canvas draw natively; the route's part is reporting itself and leaving.
 jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
+jest.mock("./screen", () => ({ __esModule: true, default: () => null }));
 
 function pane(id: string): Pane {
   return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };

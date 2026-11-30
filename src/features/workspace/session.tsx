@@ -47,8 +47,8 @@ import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./
 import { worktreeMenu, type WorktreeMenu } from "./worktree-menu";
 import { zoomStep } from "./zoom-step";
 
-/** How a Pane screen comes in: zoomed out of its tile, from a split's side, or at once. */
-export type PaneEnter = "zoom" | "right" | "down" | "none";
+/** How a Pane screen comes in: zoomed out of its tile, from a split's side, faded in, or at once. */
+export type PaneEnter = "zoom" | "right" | "down" | "fade" | "none";
 
 /**
  * A Pane screen on top, which leaves for the canvas when told to: animated, or at once. `pane` is
@@ -67,12 +67,22 @@ export type WorkspaceSession = {
   commands: TabCommands;
   alerts: RowAlerts;
   removal: RemoveWorktree;
-  /** The last screens of the shown Tab's Panes, by Pane. */
+  /** The last screens of the Workspace's Panes, by Pane. */
   screens: Screens;
   /** The Tab the bar has selected, `null` while the active Worktree has none. */
   tab: Tab | null;
-  /** The Pane whose screen is on top; `null` on the canvas, and while the Machine is not connected. */
+  /**
+   * The Pane the shown Tab is zoomed into, whose screen is on top or on its way; `null` on the
+   * canvas, and while the Machine is not connected. The header and bar follow it, so they change
+   * with the selected Tab rather than once its screen arrives.
+   */
   zoomed: Pane | null;
+  /**
+   * The Pane whose screen is on its way while the canvas is on top, as a Tab zoomed into it is
+   * selected. The canvas shows that screen meanwhile, never its tiles, so the Pane screen's
+   * arrival does not show.
+   */
+  ahead: Pane | null;
   /** Whether the Workspaces sheet is open over the Workspace. */
   sheet: boolean;
   /** Opens the Workspaces sheet, which ends a pending split. */
@@ -315,9 +325,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const step = zoomStep(showing, wanted, heading.current);
     if (step.kind === "stay") return;
     heading.current = wanted?.id ?? null;
-    if (step.kind === "push") router.push(paneHref(step.pane, "none"));
-    else if (step.kind === "replace") router.replace(paneHref(step.pane, "none"));
-    // No transition says where the canvas came from, so the Pane screen goes at once.
+    // The screen on top shows the Pane already, so the new screen fades in over it and its late
+    // first frame does not show.
+    if (step.kind === "push") router.push(paneHref(step.pane, "fade"));
+    else if (step.kind === "replace") router.replace(paneHref(step.pane, "fade"));
+    // No transition says where the canvas came from, so the Pane screen fades out over it.
     else zoomed?.leave(false);
   });
   useEffect(() => follow(), [showing, wanted?.id, connected, focused]);
@@ -364,6 +376,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     machineId,
     tab?.panes.map((pane) => pane.id) ?? [],
     connected && focused,
+    workspace.tabs.flatMap((each) => each.panes.map((pane) => pane.id)),
   );
 
   // Kill Workspace, or the Machine leaving, ends the Workspace: Home shows without it. A
@@ -410,7 +423,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     screens,
     tab,
     // The Machine's state covers a Pane screen too, so the header names the Workspace then.
-    zoomed: connected ? (zoomed?.pane ?? null) : null,
+    zoomed: connected ? wanted : null,
+    ahead: connected && showing == null ? wanted : null,
     picking: zoomed ? null : (picking?.side ?? null),
     sheet,
     openWorkspaces: () => {

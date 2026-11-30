@@ -44,9 +44,29 @@ jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
   default: { getItemSync: () => null, setItem: async () => {} },
 }));
-// The canvas and the Pane screen draw natively; the routes' part is reporting what shows.
-jest.mock("./screen", () => ({ __esModule: true, default: () => null }));
-jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
+// The canvas and the Pane screen draw natively; the routes' part is reporting what shows. Each
+// notes what it draws while its route is on top, with the Pane the header names.
+const mockDrawn: string[] = [];
+jest.mock("./screen", () => {
+  const { useIsFocused } = jest.requireActual<typeof import("expo-router")>("expo-router");
+  return {
+    __esModule: true,
+    default: function MockCanvas({ session }: { session: WorkspaceSession }) {
+      if (useIsFocused()) mockDrawn.push(`canvas ${session.tab?.id} under ${session.zoomed?.id}`);
+      return null;
+    },
+  };
+});
+jest.mock("./pane-screen", () => {
+  const { useIsFocused } = jest.requireActual<typeof import("expo-router")>("expo-router");
+  return {
+    __esModule: true,
+    default: function MockPaneScreen({ session, pane }: { session: WorkspaceSession; pane: Pane }) {
+      if (useIsFocused()) mockDrawn.push(`pane ${pane.id} under ${session.zoomed?.id}`);
+      return null;
+    },
+  };
+});
 
 function pane(id: string): Pane {
   return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
@@ -203,6 +223,7 @@ async function switchTo(from: string, to: string) {
 }
 
 beforeEach(() => {
+  mockDrawn.length = 0;
   sessions.clear();
   mounts = [];
   canvases = [];
@@ -406,5 +427,60 @@ describe("a switch from the Workspaces sheet", () => {
     await act(async () => late.sheetGone());
     expect(screen).toHavePathname("/");
     expect(mounts).toEqual(["a"]);
+  });
+});
+
+describe("switching between a Tab of one Pane and a Tab zoomed into a Pane", () => {
+  /**
+   * Workspace `a` showing its Tab `tn` of one Pane, with its Tabs `ta` and `tm` left zoomed into
+   * `a2` and `m2`.
+   */
+  const setUp = async () => {
+    const machine = fakeClient();
+    machine.publish("connected", [tab("ta", "a1", "a2"), tab("tn", "n1"), tab("tm", "m1", "m2")]);
+    await open(machine.client, `/workspace/${machine.id}/a`);
+    await act(async () => views.select(machine.id, "a", "tn"));
+    await act(async () => views.zoom(machine.id, "a", "ta", "a2"));
+    await act(async () => views.zoom(machine.id, "a", "tm", "m2"));
+    mockDrawn.length = 0;
+    return machine;
+  };
+  const select = async (id: string) => {
+    await act(async () => {
+      const session = sessions.get("a")!;
+      session.selectTab(session.commands.grid.tabs.find((each) => each.id === id)!);
+    });
+    // A Pane screen told to leave at once goes on the next frame.
+    await act(async () => jest.advanceTimersByTime(100));
+  };
+  /** What showed on top, each change once. */
+  const shown = () => mockDrawn.filter((each, i) => each !== mockDrawn[i - 1]);
+
+  it("shows the zoomed Pane at once, never the canvas's tiles, with its name in the header", async () => {
+    const machine = await setUp();
+    await select("ta");
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/a2`);
+    expect(shown()).toEqual(["pane a2 under a2"]);
+  });
+
+  it("shows the Tab of one Pane at once on the way back, never the Pane it leaves", async () => {
+    const machine = await setUp();
+    await select("ta");
+    mockDrawn.length = 0;
+    await select("tn");
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+    expect(shown()).toEqual(["canvas tn under undefined"]);
+  });
+
+  it("shows the next zoomed Pane at once from another zoomed Pane", async () => {
+    const machine = await setUp();
+    await select("ta");
+    mockDrawn.length = 0;
+    await select("tm");
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/m2`);
+    expect(shown()).toEqual(["pane m2 under m2"]);
   });
 });

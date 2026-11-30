@@ -3,9 +3,11 @@ import { useIsFocused, useLocalSearchParams, useNavigation, useRoute } from "exp
 import { useEffect, useEffectEvent, useState } from "react";
 
 import PaneScreen from "./pane-screen";
+import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
 
-type Params = { paneId: string; enter?: PaneEnter };
+/** `leaving`: set as the Workspace takes the screen away at once, which then fades out. */
+type Params = { paneId: string; enter?: PaneEnter; leaving?: "fade" };
 
 /**
  * A Pane's screen, zoomed in from its tile. It reports itself to the Workspace as it comes on
@@ -33,7 +35,8 @@ export default function PaneRoute() {
         target: navigation.getState()?.key,
       });
     if (animated) return pop();
-    navigation.setParams({ enter: "none" } as never);
+    // It shows already what it leaves for, so the fade hides the screen under it drawing late.
+    navigation.setParams({ leaving: "fade" } as never);
     requestAnimationFrame(pop);
   };
   // Every Pane screen that comes on top reports itself, one whose Pane closed before it came in
@@ -45,25 +48,41 @@ export default function PaneRoute() {
     if (focused) show();
   }, [focused, listed]);
 
+  // Told to leave, as another Tab is selected, it shows that Tab already: the Pane that Tab is
+  // zoomed into, whose screen takes this one's place, or a Tab of one Pane, which the canvas under
+  // it shows the same way. Its way out then does not show.
+  const { zoomed, tab, view } = session;
+  const leaving = focused && view.kind === "tabs" && zoomed?.id !== paneId;
+  if (leaving && zoomed !== null) return <PaneScreen session={session} pane={zoomed} />;
+  if (leaving && tab?.panes.length === 1) return <CanvasScreen session={session} />;
   if (last === undefined) return null;
   return <PaneScreen session={session} pane={last} />;
 }
 
-/** A Pane screen comes in as its link says: zoomed from its tile, from a split's side, or at once. */
+/**
+ * A Pane screen comes in as its link says: zoomed from its tile, from a split's side, faded in over
+ * a screen that shows it already, or at once. One that comes in faded or at once shows what the
+ * canvas under it showed, so on Android the canvas stays drawn under it: shown again, a screen
+ * the system had put away draws a few frames late.
+ */
 export function paneOptions({
   route,
 }: {
   route: { params?: object };
 }): NativeStackNavigationOptions {
-  const enter = (route.params as Partial<Params> | undefined)?.enter;
+  const { enter, leaving } = (route.params as Partial<Params> | undefined) ?? {};
+  const over = enter === "fade" || enter === "none";
   return {
+    presentation: over && process.env.EXPO_OS === "android" ? "transparentModal" : "card",
     animation:
-      enter === "none"
-        ? "none"
-        : enter === "right"
-          ? "slide_from_right"
-          : enter === "down"
-            ? "slide_from_bottom"
-            : "default",
+      leaving === "fade" || enter === "fade"
+        ? "fade"
+        : enter === "none"
+          ? "none"
+          : enter === "right"
+            ? "slide_from_right"
+            : enter === "down"
+              ? "slide_from_bottom"
+              : "default",
   };
 }

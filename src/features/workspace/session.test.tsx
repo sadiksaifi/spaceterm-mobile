@@ -980,3 +980,49 @@ describe("a link that opens the app on a Pane", () => {
     expect(session.tab?.id).toBe("t1");
   });
 });
+
+describe("New Worktree from the Workspace's own row", () => {
+  const main = { path: "~/api", name: "main" };
+  const tabs = [{ ...tab("t1", "a1", "a2"), worktree: main.path }];
+  const toForm = expect.objectContaining({ pathname: "/new-worktree/[machineId]/[workspaceId]" });
+  const openInRepository = async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} });
+    await act(async () =>
+      machine.list("connected", [
+        { ...workspace(tabs), repository: { root: main.path, worktrees: [main] } },
+      ]),
+    );
+  };
+
+  it("closes the Workspaces sheet, and opens the form once the sheet has gone", async () => {
+    await openInRepository();
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.worktreeMenu(session.row)!.newWorktree.onPress!());
+    // The sheet is a window of its own: a form opened now would be under it.
+    expect(session.sheet).toBe(false);
+    expect(mockRouter.navigate).not.toHaveBeenCalled();
+
+    await act(async () => session.sheetGone());
+    expect(mockRouter.navigate).toHaveBeenCalledTimes(1);
+    expect(mockRouter.navigate).toHaveBeenCalledWith(toForm);
+  });
+
+  it("opens no form under a sheet opened again on its way down", async () => {
+    await openInRepository();
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.worktreeMenu(session.row)!.newWorktree.onPress!());
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await act(async () => session.sheetGone());
+
+    expect(mockRouter.navigate).not.toHaveBeenCalled();
+  });
+
+  it("opens the form at once with no sheet up", async () => {
+    await openInRepository();
+    await act(async () => session.worktreeMenu(session.row)!.newWorktree.onPress!());
+
+    expect(mockRouter.navigate).toHaveBeenCalledWith(toForm);
+  });
+});

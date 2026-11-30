@@ -229,6 +229,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     sheetAsked.current = open;
     setSheet(open);
   };
+  // What opens once the sheet has gone down: a screen that would open under the sheet, which is a
+  // window of its own, and stay there.
+  const afterSheet = useRef<(() => void) | null>(null);
+  const leaveSheetFor = (open: () => void) => {
+    if (!sheetUp.current) return open();
+    afterSheet.current = open;
+    showSheet(false);
+  };
   const slide = useContentSlide();
   const switchNow = (
     { machineId: nextMachine, workspace: { id: nextId } }: WorkspaceRow,
@@ -660,8 +668,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       readSheetAhead();
       setPicking(null);
       sheetUp.current = true;
-      // Opened again on its way down, it is a new sheet, which takes a switch of its own.
+      // Opened again on its way down, it is a new sheet, which takes a switch of its own, and
+      // nothing opens in its place.
       switched.current = false;
+      afterSheet.current = null;
       showSheet(true);
     },
     sheetGone: () => {
@@ -670,6 +680,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (sheetAsked.current) return;
       sheetUp.current = false;
       switched.current = false;
+      const open = afterSheet.current;
+      afterSheet.current = null;
+      open?.();
     },
     closeWorkspaces: () => showSheet(false),
     pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),
@@ -726,9 +739,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (other.key === key) return commands.pickWorktree(worktree);
           switchTo(other, { kind: "pick-worktree", path: worktree.path });
         },
+        // The form opens once the sheet is down: opened at once, it would be under the sheet.
         onNewWorktree:
           other.key === key
-            ? () => router.navigate(newWorktreeHref)
+            ? () => leaveSheetFor(() => router.navigate(newWorktreeHref))
             : () => switchTo(other, "new-worktree"),
         onRemoveWorktree:
           other.key === key ? removal.start : () => switchTo(other, "remove-worktree"),

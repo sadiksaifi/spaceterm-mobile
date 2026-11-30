@@ -21,6 +21,20 @@ import type { SavedViews } from "./saved-view-store";
 import { SavedViewsProvider, useSavedViews } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
 
+// Android's Back button and gesture, which reach the listeners last added first.
+const mockBack: (() => boolean | null | undefined)[] = [];
+jest.mock("react-native/Libraries/Utilities/BackHandler", () => ({
+  __esModule: true,
+  default: {
+    exitApp: () => {},
+    addEventListener: (_event: string, handler: () => boolean | null | undefined) => {
+      mockBack.push(handler);
+      return { remove: () => mockBack.splice(mockBack.indexOf(handler), 1) };
+    },
+  },
+}));
+const pressBack = () => [...mockBack].reverse().some((handler) => handler());
+
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
   default: { getItemSync: () => null, setItem: async () => {} },
@@ -53,15 +67,12 @@ function fakeClient() {
   const id = `mac-${(machines += 1)}`;
   let snapshot: MachinesSnapshot = { starting: false, machines: [] };
   const listeners = new Set<() => void>();
-  const publish = (connection: ConnectionState) => {
+  const publish = (connection: ConnectionState, tabsOfA = [tab("ta", "a1", "a2")]) => {
     const machine = {
       id,
       name: "MacBook Pro",
       connection,
-      workspaces: [
-        workspace("a", [tab("ta", "a1", "a2")]),
-        workspace("b", [tab("tb", "b1", "b2")]),
-      ],
+      workspaces: [workspace("a", tabsOfA), workspace("b", [tab("tb", "b1", "b2")])],
     };
     snapshot = { starting: false, machines: [machine as MachinesSnapshot["machines"][number]] };
     listeners.forEach((listener) => listener());
@@ -196,14 +207,34 @@ it("keeps a split under way through a switch away and back, and its refusal for 
   expect(sessions.get("a")!.commands.failure).toMatchObject({ command: "new-pane", side: "right" });
 });
 
-it("leaves for Home from under the Machine's state, keeping the Pane screen's saved zoom", async () => {
+it.each([
+  ["the header's Back", () => sessions.get("a")!.onBack()],
+  ["Android's Back", () => expect(pressBack()).toBe(true)],
+])(
+  "leaves for Home on %s from under the Machine's state, keeping the Pane screen's saved zoom",
+  async (_input, back) => {
+    const machine = fakeClient();
+    await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+    expect(views.get(machine.id, "a").zoom).toEqual({ ta: "a1" });
+
+    await act(async () => machine.publish("not-connected"));
+    await act(async () => back());
+
+    expect(screen).toHavePathname("/");
+    expect(views.get(machine.id, "a").zoom).toEqual({ ta: "a1" });
+  },
+);
+
+it("forgets a zoom whose Tab had one Pane while another Workspace showed", async () => {
   const machine = fakeClient();
   await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
-  expect(views.get(machine.id, "a").zoom).toEqual({ ta: "a1" });
+  await switchTo("a", "b");
 
-  await act(async () => machine.publish("not-connected"));
-  await act(async () => sessions.get("a")!.onBack());
+  await act(async () => machine.publish("connected", [tab("ta", "a1")]));
+  await act(async () => machine.publish("connected", [tab("ta", "a1", "a3")]));
+  expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+  expect(views.get(machine.id, "a").zoom).toEqual({});
 
-  expect(screen).toHavePathname("/");
-  expect(views.get(machine.id, "a").zoom).toEqual({ ta: "a1" });
+  await switchTo("b", "a");
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
 });

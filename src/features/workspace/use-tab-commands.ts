@@ -12,7 +12,14 @@ import type {
   Worktree,
 } from "@/shared/machines/model";
 
-import { readCommands, toggled, useCommands } from "./command-store";
+import {
+  answerCommand,
+  expired,
+  failureListed,
+  readCommands,
+  toggled,
+  useCommands,
+} from "./command-store";
 import { closePaneStep, closeTabStep, gridView, pick, type GridState, type GridView } from "./grid";
 import { useGridState } from "./grid-store";
 
@@ -157,9 +164,23 @@ export function useTabCommands({
   // The commands under way, the closes sent, and the last refusal, kept above the screen, so they
   // hold while the person is in another Workspace. A Tab or Pane the Machine closed stays in
   // `closing` until it is no longer listed, where `closing` stops reading it.
-  const [commands, changeHere] = useCommands(key);
+  const [commands, changeHere] = useCommands(machineId, workspace.id);
   // As of the last event rather than the last render.
-  const underway = (failure: TabFailure) => readCommands(key).underway.has(flightId(failure));
+  const underway = (failure: TabFailure) =>
+    readCommands(machineId, workspace.id).underway.has(flightId(failure));
+  // A refusal whose Try Again is no longer safe goes, as the person may be looking at it.
+  useEffect(() => {
+    const { failure: shown, expires } = commands;
+    if (shown === null || expires === null) return;
+    const timer = setTimeout(
+      () =>
+        changeHere((current) =>
+          current.failure === shown ? { ...current, failure: null, expires: null } : current,
+        ),
+      expires - Date.now(),
+    );
+    return () => clearTimeout(timer);
+  }, [commands, changeHere]);
   const markClosing = (id: string, sent: boolean) =>
     changeHere((all) => ({ ...all, closing: toggled(all.closing, id, sent) }));
   // The Machine answers a Kill before it stops listing the Workspace. A Kill it did not refuse
@@ -210,15 +231,27 @@ export function useTabCommands({
   ) => {
     if (underway(failure)) return;
     const id = flightId(failure);
-    changeHere((current) => ({
-      ...current,
-      underway: toggled(current.underway, id, true),
-      failure: current.failure && flightId(current.failure) === id ? null : current.failure,
-    }));
+    const workspaceId = workspace.id;
+    changeHere((current) =>
+      current.failure && flightId(current.failure) === id
+        ? {
+            ...current,
+            underway: toggled(current.underway, id, true),
+            failure: null,
+            expires: null,
+          }
+        : { ...current, underway: toggled(current.underway, id, true) },
+    );
     void send().then((result) => {
-      changeHere((current) => ({ ...current, underway: toggled(current.underway, id, false) }));
       after?.(result);
-      if (result.kind === "failed") changeHere((current) => ({ ...current, failure }));
+      const failed = result.kind === "failed";
+      answerCommand(
+        machineId,
+        workspaceId,
+        id,
+        failed ? failure : null,
+        failed ? expiry(failure, Date.now()) : null,
+      );
     });
   };
 
@@ -316,7 +349,9 @@ export function useTabCommands({
   };
 
   const failure =
-    commands.failure !== null && stillListed(workspace, commands.failure) ? commands.failure : null;
+    commands.failure !== null && failureListed(workspace, commands.failure)
+      ? commands.failure
+      : null;
 
   // An alert asks about the Tab or Pane as it was then. Once that has gone or changed, or the
   // Machine has left, the alert closes, as its answer would act on something the person has not
@@ -353,7 +388,11 @@ export function useTabCommands({
     cancel: () => change((current) => ({ ...current, alert: null })),
     retry(shown) {
       if (shown !== failure) return;
-      changeHere((current) => ({ ...current, failure: null }));
+      const stale = expired(readCommands(machineId, workspace.id), Date.now());
+      changeHere((current) => ({ ...current, failure: null, expires: null }));
+      // Its answer can no longer be recovered, so sending it again could run it twice. Only a new
+      // New Tab or split from the person sends another.
+      if (stale) return;
       switch (shown.command) {
         case "close-tab": {
           const tab = listedTab(shown.tab.id);
@@ -385,7 +424,7 @@ export function useTabCommands({
     },
     dismissFailure(shown) {
       changeHere((current) =>
-        current.failure === shown ? { ...current, failure: null } : current,
+        current.failure === shown ? { ...current, failure: null, expires: null } : current,
       );
     },
   };
@@ -394,6 +433,21 @@ export function useTabCommands({
 /** `state` with `tab` as the Tab used last. */
 function remember(state: GridState, tab: string): GridState {
   return { ...state, used: [tab, ...state.used.filter((id) => id !== tab)] };
+}
+
+/**
+ * How long after a New Tab or split goes unanswered its Try Again can still take the Machine's
+ * answer to it, rather than send it a second time. It is the native edit journal's
+ * `RECOVERED_FOR` (`modules/libspaceterm/rust/src/edits.rs`), which starts later than this does.
+ */
+const RECOVERABLE_FOR = 30 * 60 * 1000;
+
+/** When Try Again of `failure`, refused at `now`, stops being safe; `null` for a close. */
+function expiry(failure: TabFailure, now: number): number | null {
+  // A close that ran leaves nothing to close again, and its failure goes with what it named.
+  return failure.command === "close-tab" || failure.command === "close-pane"
+    ? null
+    : now + RECOVERABLE_FOR;
 }
 
 /** One command per target at a time. */
@@ -424,23 +478,4 @@ function current(workspace: Workspace, alert: TabAlert): TabAlert | null {
   const pane = tab.panes.find((each) => each.id === alert.pane.id);
   if (pane === undefined || pane.revision !== alert.pane.revision) return null;
   return pane.name === alert.pane.name ? alert : { ...alert, tab, pane };
-}
-
-/** A refusal for a Tab or Pane that has gone offers nothing to try again. */
-function stillListed(workspace: Workspace, failure: TabFailure): boolean {
-  if (failure.command === "new-tab" || failure.command === "switch") {
-    const { worktree } = failure;
-    // A Tab for a Worktree that is gone would open in another, so its failure goes too.
-    return (
-      worktree === null ||
-      (workspace.repository?.worktrees.some((each) => each.path === worktree.path) ?? false)
-    );
-  }
-  if (!("tab" in failure)) return true;
-  const tab = workspace.tabs.find((each) => each.id === failure.tab.id);
-  if (tab === undefined) return false;
-  // A split whose Pane is gone has nothing to split; if it ran, its Pane is listed already.
-  if (failure.command === "new-pane")
-    return tab.panes.some((each) => each.id === failure.source.id);
-  return failure.command !== "close-pane" || tab.panes.some((each) => each.id === failure.pane.id);
 }

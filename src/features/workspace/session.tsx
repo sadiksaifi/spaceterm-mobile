@@ -16,6 +16,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { BackHandler } from "react-native";
 
 import { workspaceRows, type WorkspaceRow } from "@/features/home/model";
 import { useRowAlerts, type RowAlerts } from "@/features/home/row-alerts";
@@ -331,6 +332,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (gone) navigation.goBack();
     }, [gone, navigation]),
   );
+
+  // While the Machine's state covers a Pane screen, Android's Back button and gesture leave the
+  // Workspace as the header's Back does, rather than pop the covered Pane screen and its saved zoom.
+  const covered = !connected && focused && !sheet && zoomed != null;
+  useEffect(() => {
+    if (!covered) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      navigation.goBack();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [covered, navigation]);
 
   if (view.kind === "gone" || row === null) return null;
 

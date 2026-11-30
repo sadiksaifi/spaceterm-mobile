@@ -541,6 +541,45 @@ describe("New Pane", () => {
   });
 });
 
+describe("a split's failure past the Machine's memory of its answer", () => {
+  const failedPane = async (): Promise<NewPaneResult> => ({ kind: "failed" });
+  // The native edit journal recovers a lost edit's answer for 30 minutes.
+  const WINDOW = 30 * 60 * 1000;
+
+  it("sends nothing on Try Again, as the split may have run already", async () => {
+    const newPane = jest.fn<TabClient["newPane"]>(failedPane);
+    const { result } = await render({ newPane });
+
+    await act(async () => result.current.newPane(busy, busy.panes[0], "right"));
+    const shown = result.current.failure!;
+    expect(shown).toMatchObject({ command: "new-pane" });
+    const now = jest.spyOn(Date, "now").mockReturnValue(Date.now() + WINDOW);
+    try {
+      await act(async () => result.current.retry(shown));
+    } finally {
+      now.mockRestore();
+    }
+
+    expect(newPane).toHaveBeenCalledTimes(1);
+    expect(result.current.failure).toBeNull();
+  });
+
+  it("goes by itself while it shows", async () => {
+    jest.useFakeTimers();
+    try {
+      const { result } = await render({ newPane: failedPane });
+      await act(async () => result.current.newPane(busy, busy.panes[0], "right"));
+      await act(async () => jest.advanceTimersByTime(WINDOW - 1));
+      expect(result.current.failure).not.toBeNull();
+
+      await act(async () => jest.advanceTimersByTime(1));
+      expect(result.current.failure).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 describe("New Tab", () => {
   it("reports the new Tab once the Machine lists it", async () => {
     const { result, rerender, onOpened } = await render({});

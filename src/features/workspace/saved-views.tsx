@@ -10,21 +10,31 @@ import {
 
 import { useMachines } from "@/shared/machines/client";
 
-import { stillListed, type SavedView } from "./saved-view";
+import { pruneCommands } from "./command-store";
+import { listedZooms, stillListed, type SavedView } from "./saved-view";
 import { createSavedViews, type SavedViews } from "./saved-view-store";
 
 const SavedViewsContext = createContext<SavedViews | null>(null);
 
 /**
  * Supplies how each Workspace was left on this device, kept in its SQLite key-value storage. A
- * Workspace its Machine no longer lists, as after Kill Workspace, is forgotten.
+ * Workspace its Machine no longer lists, as after Kill Workspace, is forgotten. So is a zoom a
+ * connected Machine's list no longer allows, in every Workspace, shown or not, so a Workspace
+ * shown again does not zoom into a Tab that had one Pane meanwhile. The Workspace's commands kept
+ * above its screen let go of what the list settles too.
  */
 export function SavedViewsProvider({ children }: { children: ReactNode }) {
   const [views] = useState(() => createSavedViews(Storage));
   const snapshot = useMachines();
   useEffect(() => {
-    if (!snapshot.starting)
-      views.prune((machineId, workspaceId) => stillListed(snapshot, machineId, workspaceId));
+    if (snapshot.starting) return;
+    views.prune((machineId, workspaceId) => stillListed(snapshot, machineId, workspaceId));
+    for (const machine of snapshot.machines) {
+      if (machine.connection !== "connected") continue;
+      for (const workspace of machine.workspaces)
+        views.update(machine.id, workspace.id, (saved) => listedZooms(saved, workspace.tabs));
+    }
+    pruneCommands(snapshot, Date.now());
   }, [snapshot, views]);
   return <SavedViewsContext value={views}>{children}</SavedViewsContext>;
 }

@@ -34,6 +34,15 @@ export function shownView(saved: SavedView, visible: readonly Tab[]): ShownView 
  */
 export function settledView(saved: SavedView, shown: ShownView, tabs: readonly Tab[]): SavedView {
   const tab = shown.tab?.id ?? (tabs.some((each) => each.id === saved.tab) ? saved.tab : null);
+  const { zoom } = listedZooms(saved, tabs);
+  return tab === saved.tab && zoom === saved.zoom ? saved : { tab, zoom };
+}
+
+/**
+ * `saved` without a zoom into a Tab or Pane that has gone among all of its Workspace's `tabs`, or
+ * into a Tab left with one Pane. Returns `saved` itself when nothing changes.
+ */
+export function listedZooms(saved: SavedView, tabs: readonly Tab[]): SavedView {
   const zoom: Record<string, string> = {};
   for (const [tabId, paneId] of Object.entries(saved.zoom)) {
     const owner = tabs.find((each) => each.id === tabId);
@@ -44,8 +53,7 @@ export function settledView(saved: SavedView, shown: ShownView, tabs: readonly T
     )
       zoom[tabId] = paneId;
   }
-  const same = tab === saved.tab && Object.keys(zoom).length === Object.keys(saved.zoom).length;
-  return same ? saved : { tab, zoom };
+  return Object.keys(zoom).length === Object.keys(saved.zoom).length ? saved : { ...saved, zoom };
 }
 
 /** `saved` with `tab` zoomed into `pane`, or zoomed out with `null`. */

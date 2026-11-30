@@ -90,11 +90,13 @@ struct PillBarView: ExpoSwiftUI.View {
   /** A drag of the highlight, which the system clears when the gesture ends or is cancelled. */
   @GestureState(resetTransaction: Transaction(animation: PillBarView.motion))
   private var touch: Touch?
+  /** Whether the touch now has moved `tap` or farther, cleared when it ends or is cancelled. */
+  @GestureState private var movedNow = false
   /**
-   * Where the last touch to move `tap` or farther came down, so a drag back to its start is not a
-   * tap. It names the touch by that point, since a cancelled gesture does not clear it.
+   * `movedNow` as the touch's last change left it, for its end, where `movedNow` is already
+   * cleared. Each touch's first change sets it, so a cancelled touch does not carry over.
    */
-  @State private var moved: CGPoint?
+  @State private var moved = false
   @State private var width: CGFloat = 0
   /** The row's width at rest, before a held capsule takes the buttons' room. */
   @State private var rest: CGFloat = 0
@@ -436,17 +438,17 @@ struct PillBarView: ExpoSwiftUI.View {
         if touch == nil { transaction.animation = Self.motion }
         touch = Touch(start: value.startLocation.x, now: value.location.x)
       }
+      .updating($movedNow) { value, movedNow, _ in
+        if Self.travelled(value) { movedNow = true }
+      }
       .onChanged { value in
-        if moved != value.startLocation,
-          abs(value.translation.width) >= Self.tap || abs(value.translation.height) >= Self.tap
-        {
-          moved = value.startLocation
-        }
+        let now = movedNow || Self.travelled(value)
+        if moved != now { moved = now }
       }
       .onEnded { value in
-        // A tap on the highlighted pill is its own event; a drag, even one back to the pill, is not.
-        let dragged = moved == value.startLocation
-        moved = nil
+        // A tap on the highlighted pill is its own event; a drag, even back to the pill, is not.
+        let dragged = moved || Self.travelled(value)
+        moved = false
         if !dragged {
           props.onReselect()
           return
@@ -456,6 +458,10 @@ struct PillBarView: ExpoSwiftUI.View {
         pick(over)
         lifts += 1
       }
+  }
+
+  private static func travelled(_ value: DragGesture.Value) -> Bool {
+    abs(value.translation.width) >= tap || abs(value.translation.height) >= tap
   }
 
   private func pick(_ key: String) {

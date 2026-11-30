@@ -20,7 +20,9 @@ import {
 } from "./content-slide";
 import { slideStart, type SlideDirection } from "./slide";
 
-const SLIDE = { duration: 380, easing: Easing.inOut(Easing.cubic) };
+/** A Tab switch slides across the width, quicker than a Workspace switch slides down the height. */
+const TAB_SLIDE = { duration: 260, easing: Easing.inOut(Easing.cubic) };
+const WORKSPACE_SLIDE = { duration: 380, easing: Easing.inOut(Easing.cubic) };
 
 /**
  * Holds the Workspace's slides, for the session that switches Tabs and Workspaces and the frame
@@ -118,7 +120,9 @@ function Stage({ stage, children }: { stage: StageState; children: ReactNode }) 
     // picture covers it until then, and the slide starts once the frames come steadily.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        progress.value = withTiming(1, SLIDE, (finished) => {
+        const timing =
+          slide.direction === "left" || slide.direction === "right" ? TAB_SLIDE : WORKSPACE_SLIDE;
+        progress.value = withTiming(1, timing, (finished) => {
           if (finished) scheduleOnRN(onEnd);
         });
       });

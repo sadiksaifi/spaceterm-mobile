@@ -17,9 +17,15 @@ import {
   TopAppBar,
   useMaterialColors,
 } from "@expo/ui/jetpack-compose";
-import { alpha, defaultMinSize, fillMaxSize, size } from "@expo/ui/jetpack-compose/modifiers";
+import {
+  alpha,
+  background,
+  defaultMinSize,
+  fillMaxSize,
+  size,
+} from "@expo/ui/jetpack-compose/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -56,6 +62,8 @@ const SNACKBAR_ROOM = 96;
 const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 220;
+/** How long the cover keeps what it said after it stops showing. */
+const COVER_KEPT = 300;
 
 /**
  * The Workspace's top app bar and bottom bar around its routes, which stay as a Pane screen comes
@@ -72,6 +80,16 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const connected = session.view.kind === "tabs";
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
+  // What the cover says, kept a moment after the Machine is back, so it leaves whole.
+  const [cover, setCover] = useState(covered ? { state: view.state, machine: view.machine } : null);
+  if (covered && (cover?.state !== view.state || cover.machine !== view.machine)) {
+    setCover({ state: view.state, machine: view.machine });
+  }
+  useEffect(() => {
+    if (covered) return;
+    const timer = setTimeout(() => setCover(null), COVER_KEPT);
+    return () => clearTimeout(timer);
+  }, [covered]);
 
   // Back cancels Split Right or Split Down rather than leave the Workspace.
   usePreventRemove(picking !== null, () => session.pickSplit(null));
@@ -123,13 +141,21 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           </View>
           {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it.
               It is part of what the stage moves, so a switch to another Workspace slides the
-              state away, not the screen it covered. */}
-          {covered && (
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
-              <ScreenHost>
-                <Box modifiers={[fillMaxSize()]}>
+              state away, not the screen it covered. The cover is always there and shows by its
+              alpha: Compose draws a changed alpha and the header's changed title in the same
+              frame, one frame after React Native would draw a view of its own. */}
+          <View
+            style={StyleSheet.absoluteFill}
+            pointerEvents={covered ? "auto" : "none"}
+            importantForAccessibility={covered ? "auto" : "no-hide-descendants"}
+          >
+            <ScreenHost>
+              <Box
+                modifiers={[fillMaxSize(), alpha(covered ? 1 : 0), background(colors.background)]}
+              >
+                {cover !== null && (
                   <Unreachable
-                    view={{ kind: "unreachable", state: view.state, machine: view.machine }}
+                    view={{ kind: "unreachable", ...cover }}
                     actions={{
                       onTryAgain: session.onTryAgain,
                       onMachineSettings: session.onMachineSettings,
@@ -137,10 +163,10 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                     }}
                     bottom={bottom + BAR_HEIGHT}
                   />
-                </Box>
-              </ScreenHost>
-            </View>
-          )}
+                )}
+              </Box>
+            </ScreenHost>
+          </View>
         </SlideStage>
         {failure !== null && !sheet && (
           <View style={[styles.snackbar, { bottom: bottom + BAR_HEIGHT }]} pointerEvents="box-none">
@@ -193,7 +219,7 @@ function Header({ session, header }: { session: WorkspaceSession; header: Header
       <TopAppBar.NavigationIcon>
         {/* One button for Zoom Out and Back, with both icons in it and one of them shown, so it
             changes with the title. Compose draws a new button, or a new icon in it, a frame or
-            two after the title. The title itself changes a frame after the content under it. */}
+            two after the title. */}
         <IconButton
           onClick={
             named !== null

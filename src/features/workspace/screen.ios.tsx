@@ -99,7 +99,8 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
 /** The Pane whose screen is on top, then, after it zooms out, until the zoom has ended. */
 function useZooming(session: WorkspaceSession): string | null {
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
-  const zoomed = session.zoomed?.id ?? null;
+  // On its way out the header still names the Pane, until its screen starts back.
+  const zoomed = session.zoomed?.id ?? session.named?.id ?? null;
   const [returning, setReturning] = useState<string | null>(null);
   if (zoomed !== null && zoomed !== returning) setReturning(zoomed);
   useEffect(() => {

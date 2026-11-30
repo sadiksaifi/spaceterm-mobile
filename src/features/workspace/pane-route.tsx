@@ -74,12 +74,18 @@ export default function PaneRoute() {
   useEffect(() => {
     rendersAs(leavingAs);
   }, [leavingAs]);
+  // What moves the screen away tells the Workspace so: the system's transition, which the
+  // canvas's screen reports, or the stage's picture, over a pop that shows nothing.
+  const way = zoomOutWay(enter, process.env.EXPO_OS === "android" ? "android" : "ios");
   const zoomOut = () => {
-    const way = zoomOutWay(enter, process.env.EXPO_OS === "android" ? "android" : "ios");
-    if (way === "system") return pop();
-    if (way === "back") return popAs("zoom");
-    slide.zoomOut(paneId, { anchor: header, scale: PANE_TEXT_SCALE }, (covered) =>
-      popAs(covered ? "zoom" : "fade"),
+    if (way === "system") pop();
+    if (way === "back") popAs("zoom");
+    if (way !== "shrink") return;
+    slide.zoomOut(
+      paneId,
+      { anchor: header, scale: PANE_TEXT_SCALE },
+      (covered) => popAs(covered ? "zoom" : "fade"),
+      session.paneMoved,
     );
   };
   const leave = (animated: boolean) => {
@@ -91,7 +97,13 @@ export default function PaneRoute() {
   // Every Pane screen that comes on top reports itself, one whose Pane closed before it came in
   // too, so the Workspace takes it away.
   const show = useEffectEvent(() =>
-    session.onShow({ id: paneId, pane: listed ?? last ?? null, leave }),
+    session.onShow({
+      id: paneId,
+      pane: listed ?? last ?? null,
+      zooms: enter === undefined,
+      out: way === "shrink" ? "stage" : "system",
+      leave,
+    }),
   );
   useEffect(() => {
     if (focused) show();
@@ -107,14 +119,22 @@ export default function PaneRoute() {
     const subscription = BackHandler.addEventListener("hardwareBackPress", back);
     return () => subscription.remove();
   }, [focused]);
+  // The screen starting in, and there: the header names a Pane that grows out of its tile as it
+  // starts, and the canvas draws under it once it is in.
+  const moving = useEffectEvent(() => session.paneMoving(paneId));
   const shownIn = useEffectEvent(() => session.paneIn(paneId));
-  useEffect(
-    () =>
-      navigation.addListener("transitionEnd", (event) => {
-        if (!event.data.closing) shownIn();
-      }),
-    [navigation],
-  );
+  useEffect(() => {
+    const starts = navigation.addListener("transitionStart", (event) => {
+      if (!event.data.closing) moving();
+    });
+    const ends = navigation.addListener("transitionEnd", (event) => {
+      if (!event.data.closing) shownIn();
+    });
+    return () => {
+      starts();
+      ends();
+    };
+  }, [navigation]);
 
   // Told to leave, as another Tab or Workspace is selected, it shows what it leaves for already:
   // the Pane that one is zoomed into, whose screen takes this one's place, or the canvas under it.

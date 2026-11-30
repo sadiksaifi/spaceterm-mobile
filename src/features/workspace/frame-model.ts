@@ -26,16 +26,16 @@ export type HeaderText = { title: string; subtitle: string | null };
  */
 export function headerText({
   view,
-  zoomed,
+  named,
   picking,
-}: Pick<WorkspaceSession, "view" | "zoomed" | "picking">): HeaderText {
+}: Pick<WorkspaceSession, "view" | "named" | "picking">): HeaderText {
   if (picking !== null) {
     return {
       title: picking === "right" ? text.splitRight : text.splitDown,
       subtitle: text.tapPaneToSplit,
     };
   }
-  if (zoomed !== null) return { title: zoomed.name, subtitle: view.workspace.name };
+  if (named !== null) return { title: named.name, subtitle: view.workspace.name };
   const machine = view.machine.name;
   if (view.kind === "unreachable" && view.workspace.name === "") {
     return { title: machine, subtitle: connectionStateText(view.state) };

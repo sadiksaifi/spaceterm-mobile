@@ -38,7 +38,7 @@ const LIFT = 12;
  */
 export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const session = useWorkspace();
-  const { commands, alerts, row, zoomed, picking } = session;
+  const { commands, alerts, row, named, picking } = session;
   const insets = useSafeAreaInsets();
   const colors = useColors();
   const terminal = useTerminalColors();
@@ -69,13 +69,13 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       <Stack.Screen
         options={{
           title: header.title,
-          headerBackVisible: zoomed === null,
-          gestureEnabled: zoomed === null,
+          headerBackVisible: named === null,
+          gestureEnabled: named === null && session.zoomed === null && !session.backHeld,
         }}
       />
       <Stack.Title>{header.title}</Stack.Title>
       <NavigationSubtitle text={header.subtitle} />
-      {zoomed !== null && (
+      {named !== null && (
         <Stack.Toolbar placement="left">
           <Stack.Toolbar.Button
             icon="arrow.down.right.and.arrow.up.left"

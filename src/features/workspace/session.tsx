@@ -2,6 +2,7 @@ import {
   useFocusEffect,
   useIsFocused,
   useNavigation,
+  usePreventRemove,
   useRoute,
   useRouter,
   type Href,
@@ -26,7 +27,7 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace, Worktree } from "@/shared/machines/model";
 
 import { askAction, takeAction, type WorkspaceAction } from "./entry";
-import { useContentSlide } from "./content-slide";
+import { useContentSlide, useShrinking } from "./content-slide";
 import { gridView, type WorktreeChoice } from "./grid";
 import { readGridState, useGridState } from "./grid-store";
 import { killState, staleKill } from "./kill-state";
@@ -45,9 +46,19 @@ export type PaneEnter = "zoom" | "right" | "down" | "fade" | "none";
 
 /**
  * A Pane screen on top, which leaves for the canvas when told to: animated, or at once. `pane` is
- * `null` for a Pane the Machine stopped listing before its screen came on top.
+ * `null` for a Pane the Machine does not list as its screen comes on top: one it stopped listing,
+ * or one a link names before the Machine has listed anything. `zooms` says the screen grows out of
+ * its tile, which the system may start some time after the screen is on top here. `out` is what
+ * moves the screen away on Zoom Out and reports it: the system's transition, by the canvas's own
+ * screen, or the stage's picture, by `paneMoved`.
  */
-export type ShownPane = { id: string; pane: Pane | null; leave: (animated: boolean) => void };
+export type ShownPane = {
+  id: string;
+  pane: Pane | null;
+  zooms: boolean;
+  out: "system" | "stage";
+  leave: (animated: boolean) => void;
+};
 
 export type WorkspaceSession = {
   machineId: string;
@@ -72,10 +83,22 @@ export type WorkspaceSession = {
   only: Pane | null;
   /**
    * The Pane the shown Tab is zoomed into, whose screen is on top or on its way; `null` on the
-   * canvas, and while the Machine is not connected. The header and bar follow it, so they change
-   * with the selected Tab rather than once its screen arrives.
+   * canvas, and while the Machine is not connected.
    */
   zoomed: Pane | null;
+  /**
+   * The Pane the header names, with Zoom Out in place of Back: `zoomed`, from the moment its
+   * screen starts to grow out of its tile until its screen starts back into it. A Tab selected
+   * zoomed into a Pane names it at once, with the Tab. `null` on the canvas, and while the
+   * Machine is not connected.
+   */
+  named: Pane | null;
+  /**
+   * Whether Back and the swipe back do nothing: from a tap that zooms in or out until a moment
+   * after that zoom has ended. A second tap on Zoom Out then never leaves the Workspace by the
+   * Back that takes its place.
+   */
+  backHeld: boolean;
   /**
    * The Pane whose screen is on its way while the canvas is on top, as a Tab zoomed into it is
    * selected. The canvas shows that screen meanwhile, never its tiles, so the Pane screen's
@@ -117,10 +140,16 @@ export type WorkspaceSession = {
    * alone decides when a Pane screen leaves.
    */
   onShow: (shown: ShownPane | null) => void;
+  /** The screen of the Pane `id` has started in. */
+  paneMoving: (id: string) => void;
   /** The screen of the Pane `id` has come all the way in. */
   paneIn: (id: string) => void;
+  /** The stage's picture of a Pane screen has started to leave, or will not. */
+  paneMoved: () => void;
   /** The canvas's screen has started back on top, as a Pane screen starts to leave. */
   canvasBack: () => void;
+  /** The canvas's screen has come all the way back on top. */
+  canvasIn: () => void;
   switchTo: (row: WorkspaceRow) => void;
   /** The Worktree submenu of a Workspaces sheet row. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
@@ -283,18 +312,34 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const release = (request: number) => setHeld((now) => (now?.request === request ? null : now));
   // The Pane whose screen has come all the way in.
   const [settled, setSettled] = useState<string | null>(null);
-  // The Pane whose screen was told to zoom out, until the canvas starts back on top. The system
-  // can start a zoom out some time after it is asked, as while the zoom in before it settles, and
-  // the header keeps naming the Pane until its screen moves.
-  const [leaving, setLeaving] = useState<Pane | null>(null);
+  // The Pane whose screen grows out of its tile and has yet to start. The system can start a zoom
+  // some time after it is asked, as while the zoom before it settles, and the header names the
+  // Pane once its screen moves.
+  const [arriving, setArriving] = useState<string | null>(null);
+  useEffect(() => {
+    if (arriving === null) return;
+    const timer = setTimeout(() => setArriving(null), MOVE_FOR);
+    return () => clearTimeout(timer);
+  }, [arriving]);
+  // The Pane screen told to zoom out, until it has: the header keeps naming its Pane until the
+  // screen is `moving`, and Back is held until it is gone. `by` is what moves it and says so.
+  const [leaving, setLeaving] = useState<{
+    pane: Pane | null;
+    by: "system" | "stage";
+    moving: boolean;
+  } | null>(null);
   useEffect(() => {
     if (leaving === null) return;
-    const timer = setTimeout(() => setLeaving(null), LEAVE_FOR);
+    const timer = setTimeout(() => setLeaving(null), MOVE_FOR);
     return () => clearTimeout(timer);
   }, [leaving]);
+  // Whether a Pane screen was told to zoom out, until a moment after it is out.
+  const [justOut, setJustOut] = useState(false);
   const leaveZoomed = () => {
     if (zoomed == null) return;
-    setLeaving(zoomed.pane);
+    // Set first: the stage may say at once that nothing will move.
+    setLeaving({ pane: zoomed.pane, by: zoomed.out, moving: false });
+    setJustOut(true);
     zoomed.leave(true);
   };
   useEffect(() => {
@@ -407,10 +452,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // top again, so it never replaces that screen.
   const heading = useRef<string | null | undefined>(undefined);
   const wanted = shown.pane;
-  // Only while its Tab still shows and lists it.
+  // The Pane the header still names on its way out: only while its Tab still shows and lists it.
+  const departing = leaving !== null && !leaving.moving ? leaving.pane : null;
   const leavingPane =
-    leaving !== null && tab !== null && tab.panes.some((pane) => pane.id === leaving.id)
-      ? leaving
+    departing !== null && tab !== null && tab.panes.some((pane) => pane.id === departing.id)
+      ? departing
       : null;
   const showing = zoomed === undefined ? undefined : (zoomed?.id ?? null);
   const follow = useEffectEvent(() => {
@@ -496,6 +542,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Kill Workspace, or the Machine leaving, ends the Workspace: Home shows without it. A
   // Workspace under another screen waits to be shown again.
   const gone = view.kind === "gone";
+  // Back does nothing while a Pane screen is on its way in or out, and for a moment after it is
+  // out. The header shows Back as the screen starts out, where Zoom Out was, and a second tap
+  // meant for Zoom Out would leave the Workspace.
+  const shrinking = useShrinking();
+  const zoomingOut = leaving !== null || shrinking;
+  useEffect(() => {
+    if (zoomingOut || !justOut) return;
+    const timer = setTimeout(() => setJustOut(false), BACK_AFTER);
+    return () => clearTimeout(timer);
+  }, [zoomingOut, justOut]);
+  const backHeld = !gone && (arriving !== null || zoomingOut || justOut);
+  usePreventRemove(backHeld, () => {});
   useFocusEffect(
     useCallback(() => {
       if (gone) navigation.goBack();
@@ -551,8 +609,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     screens,
     tab,
     only,
+    zoomed: connected ? wanted : null,
     // The Machine's state covers a Pane screen too, so the header names the Workspace then.
-    zoomed: connected ? (wanted ?? leavingPane) : null,
+    named: !connected
+      ? null
+      : (leavingPane ?? (wanted !== null && wanted.id !== arriving ? wanted : null)),
+    backHeld,
     ahead: connected && showing == null ? wanted : null,
     settled,
     picking: zoomed ? null : (picking?.side ?? null),
@@ -592,8 +654,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setZoomed(next);
       setSettled((now) => (now === next?.id ? now : null));
       if (next !== null) setLeaving(null);
-      if (next === null) setHeld(null);
       if (next === null) {
+        setHeld(null);
+        setArriving(null);
         // The shown Tab zooms out only as its zoomed Pane's screen leaves for the canvas. The
         // canvas coming back on top from another screen, or showing first as the Workspace comes
         // in, under the Pane it then restores, changes nothing.
@@ -603,15 +666,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
+      // A screen that grows out of its tile over the canvas is named once it moves. Any other is
+      // named at once, as it comes in with the Tab or under a picture.
+      if (left?.id !== next.id) setArriving(next.zooms && left === null ? next.id : null);
       // A Pane no longer listed is not saved: the Workspace takes its screen away.
       const owner = workspace.tabs.find((each) => each.panes.some(({ id }) => id === next.id));
       if (owner !== undefined) views.zoom(machineId, workspaceId, owner.id, next.id);
     },
+    paneMoving: (id) => setArriving((now) => (now === id ? null : now)),
     paneIn: (id) => {
       setHeld(null);
+      setArriving((now) => (now === id ? null : now));
       if (showingNow.current?.id === id) setSettled(id);
     },
-    canvasBack: () => setLeaving(null),
+    paneMoved: () => setLeaving((now) => (now?.by === "stage" ? null : now)),
+    canvasBack: () =>
+      setLeaving((now) => (now?.by === "system" && !now.moving ? { ...now, moving: true } : now)),
+    canvasIn: () => setLeaving((now) => (now?.by === "system" ? null : now)),
     switchTo: (next) => {
       if (next.key !== key) switchTo(next);
     },
@@ -646,8 +717,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
 /** How long a split's hold waits for the new Pane's screen to come all the way in. */
 const ARRIVE_FOR = 3000;
-/** How long the header names a Pane told to zoom out whose canvas does not report starting back. */
-const LEAVE_FOR = 800;
+/**
+ * How long a Pane screen's way in or out counts as under way with no word of its next step: its
+ * start, or its end. The system starts a zoom within half a second of the one before it.
+ */
+const MOVE_FOR = 800;
+/** How long Back stays held once a Pane screen is out: the second tap of a double tap comes sooner. */
+const BACK_AFTER = 350;
 
 /** Stands in while the Workspace is gone, until the layout leaves. */
 const EMPTY: Workspace = {

@@ -50,6 +50,7 @@ jest.mock("expo-router", () => {
     useRoute: () => ({ key: "pane-route", params: mockParams }),
     useIsFocused: () => true,
     useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
+    usePreventRemove: () => {},
     Color: { ios: new Proxy({}, { get: () => "#000" }), android: {} },
     // The tile's link draws its child; the zoom and the menu are the system's.
     Link: Object.assign(({ children }: { children: ReactNode }) => children, {

@@ -16,6 +16,7 @@ import type {
 } from "@/shared/machines/model";
 
 import { pruneCommands } from "./command-store";
+import { SlideContext, type ContentSlide } from "./content-slide";
 import PaneRoute from "./pane-route";
 import { SavedViewsProvider } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
@@ -25,8 +26,12 @@ afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
 // The stack the Workspace layout declares, and the Pane route on it. `focused` is whether the
 // Workspace is on top of the app's stack; the Pane route is on top of the Workspace's.
-// `transitionEnd` reports the Pane screen's push, as the test says.
-const mockTransitionEnd = new Set<(event: { data: { closing: boolean } }) => void>();
+// `transitionStart` and `transitionEnd` report the Pane screen's push, as the test says.
+// `mockBack.held` is whether the Workspace keeps Back from taking its route away.
+type MockTransition = (event: { data: { closing: boolean } }) => void;
+const mockTransitionStart = new Set<MockTransition>();
+const mockTransitionEnd = new Set<MockTransition>();
+const mockBack = { held: false };
 // The Pane route's `leaving` param, which the route renders with once `setParams` has set it:
 // at once, or while a test holds it, when the test says by `show`.
 const mockLeaving = {
@@ -58,16 +63,18 @@ const mockNavigation = {
   dispatch: jest.fn(),
   goBack: jest.fn(),
   getState: () => ({ key: "workspace-stack" }),
-  addListener: (
-    _name: "transitionEnd",
-    listener: (event: { data: { closing: boolean } }) => void,
-  ) => {
-    mockTransitionEnd.add(listener);
-    return () => mockTransitionEnd.delete(listener);
+  addListener: (name: "transitionStart" | "transitionEnd", listener: MockTransition) => {
+    const listeners = name === "transitionStart" ? mockTransitionStart : mockTransitionEnd;
+    listeners.add(listener);
+    return () => listeners.delete(listener);
   },
 };
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), navigate: jest.fn() };
-const mockParams = { machineId: "", workspaceId: "w", paneId: "" };
+const mockParams: { machineId: string; workspaceId: string; paneId: string; enter?: string } = {
+  machineId: "",
+  workspaceId: "w",
+  paneId: "",
+};
 let mockStored: string | null = null;
 
 jest.mock("expo-router", () => {
@@ -86,6 +93,7 @@ jest.mock("expo-router", () => {
     useRoute: () => ({ key: "pane-route", params: mockParams }),
     useIsFocused: () => mockNavigation.focused,
     useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
+    usePreventRemove: (held: boolean) => useEffect(() => void (mockBack.held = held), [held]),
   };
 });
 jest.mock("react-native-worklets", () => ({
@@ -164,6 +172,18 @@ function fakeClient(machineId: string, tabs: Tab[], cold = false) {
 let machines = 0;
 /** The session as the Workspace rendered it last. */
 let session: WorkspaceSession;
+/**
+ * A stage that takes a zoom out's picture and moves it when the test says, by `moves`. `null` for
+ * no stage: a zoom out then only takes the Pane screen away.
+ */
+let staged: { moves: (() => void) | null } | null = null;
+const stagedSlide: ContentSlide = {
+  move: (_direction, apply) => void apply(),
+  zoomOut: (_pane, _fit, apply, moved) => {
+    apply(true);
+    staged!.moves = moved ?? null;
+  },
+};
 
 function Probe() {
   const current = useWorkspace();
@@ -189,7 +209,7 @@ async function open(
   Object.assign(mockParams, { machineId, paneId: onTop });
   mockStored = JSON.stringify({ [machineId]: { w: view } });
   const fake = fakeClient(machineId, tabs, cold);
-  const tree = (): ReactNode => (
+  const workspace = (): ReactNode => (
     <MachinesProvider client={fake.client}>
       <SavedViewsProvider>
         <WorkspaceProvider>
@@ -199,6 +219,22 @@ async function open(
       </SavedViewsProvider>
     </MachinesProvider>
   );
+  const tree = (): ReactNode =>
+    staged === null ? (
+      workspace()
+    ) : (
+      <SlideContext
+        value={{
+          slide: stagedSlide,
+          stage: null,
+          tiles: null,
+          canvasShown: () => {},
+          tileDrawn: () => {},
+        }}
+      >
+        {workspace()}
+      </SlideContext>
+    );
   const screen = await render(<>{tree()}</>);
   const rerender = () => act(async () => screen.rerender(<>{tree()}</>));
   return { ...fake, machineId, rerender };
@@ -212,11 +248,15 @@ const toPane = (paneId: string) =>
 
 beforeEach(() => {
   mockNavigation.focused = true;
+  mockTransitionStart.clear();
   mockTransitionEnd.clear();
+  mockBack.held = false;
   mockLeaving.value = undefined;
   mockLeaving.held = false;
   mockUi.busy = false;
   mockUi.queued.length = 0;
+  delete mockParams.enter;
+  staged = null;
   jest.clearAllMocks();
 });
 
@@ -623,10 +663,10 @@ describe("Zoom Out the system starts late", () => {
     await act(async () => session.zoomOut());
     // The canvas is the route on top at once; the Pane screen has yet to move.
     await act(async () => session.onShow(null));
-    expect(session.zoomed?.id).toBe("a1");
+    expect(session.named?.id).toBe("a1");
 
     await act(async () => session.canvasBack());
-    expect(session.zoomed).toBeNull();
+    expect(session.named).toBeNull();
   });
 
   it("names the Workspace at once for a Tab switch meanwhile", async () => {
@@ -635,7 +675,7 @@ describe("Zoom Out the system starts late", () => {
     await act(async () => session.onShow(null));
     await act(async () => session.switchTab("t2"));
 
-    expect(session.zoomed).toBeNull();
+    expect(session.named).toBeNull();
   });
 
   it("names the Workspace after a while when the canvas does not report", async () => {
@@ -645,13 +685,123 @@ describe("Zoom Out the system starts late", () => {
       await act(async () => session.zoomOut());
       await act(async () => session.onShow(null));
       await act(async () => jest.advanceTimersByTime(700));
-      expect(session.zoomed?.id).toBe("a1");
+      expect(session.named?.id).toBe("a1");
 
       await act(async () => jest.advanceTimersByTime(100));
-      expect(session.zoomed).toBeNull();
+      expect(session.named).toBeNull();
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe("Zoom Out by the stage's picture", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+
+  it("names the Pane until the picture starts to leave, whatever the hidden pop reports", async () => {
+    // A Pane screen a split brought in has no tile to zoom back into, so the stage moves it.
+    mockParams.enter = "right";
+    staged = { moves: null };
+    await open(tabs, view);
+    await act(async () => session.zoomOut());
+    await act(async () => session.onShow(null));
+    // The Pane screen goes at once under the picture, and the canvas reports that pop.
+    await act(async () => session.canvasBack());
+    await act(async () => session.canvasIn());
+    expect(session.named?.id).toBe("a1");
+
+    await act(async () => staged!.moves!());
+    expect(session.named).toBeNull();
+  });
+});
+
+describe("a Pane screen that grows out of its tile", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+  const start = () =>
+    act(async () => mockTransitionStart.forEach((each) => each({ data: { closing: false } })));
+
+  it("is named in the header once it starts to move, not as it is asked for", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} });
+    await act(async () => session.onShow(null));
+    // The tile is tapped: its Pane screen is the route on top at once.
+    mockParams.paneId = "a1";
+    await machine.rerender();
+    expect(session.zoomed?.id).toBe("a1");
+    expect(session.named).toBeNull();
+
+    await start();
+    expect(session.named?.id).toBe("a1");
+  });
+
+  it("is named after a while when its screen does not report", async () => {
+    jest.useFakeTimers();
+    try {
+      const machine = await open(tabs, { tab: "t1", zoom: {} });
+      await act(async () => session.onShow(null));
+      mockParams.paneId = "a1";
+      await machine.rerender();
+      await act(async () => jest.advanceTimersByTime(700));
+      expect(session.named).toBeNull();
+
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(session.named?.id).toBe("a1");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("is named at once when it comes in with its Tab, under the slide's picture", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: { t2: "b1" } });
+    await act(async () => session.onShow(null));
+    await act(async () => session.switchTab("t2"));
+    // The Workspace asks for the Pane screen, which fades in over the canvas that shows it.
+    expect(mockRouter.push).toHaveBeenCalledWith(toPane("b1"));
+    Object.assign(mockParams, { paneId: "b1", enter: "fade" });
+    await machine.rerender();
+
+    expect(session.named?.id).toBe("b1");
+  });
+});
+
+describe("Back, where Zoom Out was", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+
+  it("is held from Zoom Out until a moment after the canvas is back", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
+      expect(mockBack.held).toBe(false);
+
+      await act(async () => session.zoomOut());
+      await act(async () => session.onShow(null));
+      expect(mockBack.held).toBe(true);
+      await act(async () => session.canvasBack());
+      // The header shows Back from here on, as the Pane screen moves away.
+      expect(session.named).toBeNull();
+      expect(mockBack.held).toBe(true);
+
+      await act(async () => session.canvasIn());
+      await act(async () => jest.advanceTimersByTime(300));
+      expect(mockBack.held).toBe(true);
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(mockBack.held).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("is held while a Pane screen has yet to start out of its tile", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} });
+    await act(async () => session.onShow(null));
+    mockParams.paneId = "a1";
+    await machine.rerender();
+    expect(mockBack.held).toBe(true);
+
+    await act(async () =>
+      mockTransitionStart.forEach((each) => each({ data: { closing: false } })),
+    );
+    expect(mockBack.held).toBe(false);
   });
 });
 

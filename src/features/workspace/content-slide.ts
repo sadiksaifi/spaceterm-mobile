@@ -71,9 +71,15 @@ export type ContentSlide = {
    * picture stays whole until the canvas says it shows, by `useCanvasShown`, and the tile says it
    * is drawn, by `useTileDrawn`. Without both in time, the picture fades instead. `apply` learns
    * whether the picture covers the screen's leaving. As with `move`, a later move that changed the
-   * content first leaves `apply` unrun.
+   * content first leaves `apply` unrun. `moved` is called once, as the picture starts to move on
+   * screen or the zoom out comes to nothing.
    */
-  zoomOut: (pane: string, fit: TileFit, apply: (covered: boolean) => void) => void;
+  zoomOut: (
+    pane: string,
+    fit: TileFit,
+    apply: (covered: boolean) => void,
+    moved?: () => void,
+  ) => void;
 };
 
 /** What the stage between the header and the bar draws a move with. */
@@ -86,6 +92,8 @@ export type StageState = {
   /** The layer the content moves with. */
   active: SharedValue<Layer>;
   size: RefObject<Size | null>;
+  /** The motion of `move` has started on screen. */
+  onStart: (move: number) => void;
   /** The slide of `move` has come to rest. */
   onEnd: (move: number) => void;
 };
@@ -106,7 +114,10 @@ export const SlideContext = createContext<{
 }>({
   slide: {
     move: (_direction, apply) => void apply(),
-    zoomOut: (_pane, _fit, apply) => apply(false),
+    zoomOut: (_pane, _fit, apply, moved) => {
+      apply(false);
+      moved?.();
+    },
   },
   stage: null,
   tiles: null,
@@ -122,6 +133,11 @@ export function useContentSlide(): ContentSlide {
 /** Whether the content is moving now, over a picture of what showed. */
 export function useSliding(): boolean {
   return (use(SlideContext).stage?.slide ?? null) !== null;
+}
+
+/** Whether a picture of a Pane screen is shrinking into its tile, or fading, over the canvas. */
+export function useShrinking(): boolean {
+  return use(SlideContext).stage?.slide?.kind === "shrink";
 }
 
 /** Marks the view a Pane's screen zooms out into: its tile's snapshot. */

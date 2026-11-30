@@ -186,7 +186,8 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     (running.current !== null && running.current > move) ||
     [...waiting].some((each) => each > move);
   // The picture, out of sight where the move left it, goes before its layer comes back to rest.
-  const end = () =>
+  const end = () => {
+    tellMoving();
     void clear().then(() => {
       if (running.current !== null || waiting.size > 0) return;
       pictured.current = null;
@@ -194,6 +195,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       moved.current = null;
       setSlide(null);
     });
+  };
   /**
    * `move` waits no more and starts nothing. A move that still waits keeps the picture up: it
    * starts over that one, or takes its own over it. With none waiting, the picture up goes unless
@@ -215,15 +217,29 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
    */
   const retire = () => {
     if (running.current === null) return;
+    tellMoving();
     running.current = null;
     pictured.current = null;
     void clear();
     if (moved.current !== null) rest(moved.current);
     moved.current = null;
   };
+  /**
+   * What a zoom out calls as its picture starts to move, kept until the stage says its motion has
+   * started on screen, some frames after `start`, or until another move takes its place.
+   */
+  const moving = useRef<{ move: number; tell: () => void } | null>(null);
+  const tellMoving = (move?: number) => {
+    const now = moving.current;
+    if (now === null || (move !== undefined && now.move !== move)) return;
+    moving.current = null;
+    now.tell();
+  };
   /** Starts `next`, the move `move` asked for, over its picture in `layer`, which is at rest. */
-  const start = (move: number, layer: Layer, next: SlideMotion) => {
+  const start = (move: number, layer: Layer, next: SlideMotion, onMoving?: () => void) => {
     waiting.delete(move);
+    tellMoving();
+    if (onMoving !== undefined) moving.current = { move, tell: onMoving };
     // The picture up is this move's from here on, whichever move took it.
     pictured.current = move;
     // The layer of the move before lost its picture as this one was taken.
@@ -284,11 +300,16 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           settle(move);
         });
       },
-      zoomOut: (pane, fit, apply) => {
+      zoomOut: (pane, fit, apply, onMoved) => {
         const { move, decided } = ask();
         const place = () => {
           const tile = tiles.get(pane);
           return tile === undefined ? Promise.resolve(null) : measureFrom(content.current, tile);
+        };
+        /** The zoom out comes to nothing: another move has the stage, or nothing covers it. */
+        const leave = () => {
+          onMoved?.();
+          settle(move);
         };
         void take(move).then(async (taken) => {
           // A later move that changed the content has taken the Pane screen's place already.
@@ -297,23 +318,28 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           if (applies) apply(taken !== null);
           decided(applies);
           if (applies && taken === null) retire();
-          if (!applies || taken === null) return settle(move);
+          if (!applies || taken === null) return leave();
           // The Pane screen goes at once, natively, a few frames from now. The canvas under it is
           // then put in the window and its tiles drawn. The picture stays whole over all of that.
           const ready = await untilCanvasReady(move, pane, before);
           // A move asked meanwhile has taken its own picture over this one, and owns the stage.
-          if (overtaken(move)) return settle(move);
+          if (overtaken(move)) return leave();
           // The tile is measured where the canvas shows it. A canvas that did not say in time
           // that it shows its tile is uncovered by a fade, which aims at nothing.
           let tile = ready ? await place() : null;
           for (let tries = 0; ready && tile === null && tries < PLACE_TRIES; tries += 1) {
             await nextFrame();
-            if (overtaken(move)) return settle(move);
+            if (overtaken(move)) return leave();
             tile = await place();
           }
-          if (overtaken(move)) return settle(move);
+          if (overtaken(move)) return leave();
           const target = shownTile(tile, taken.size);
-          start(move, taken.layer, { kind: "shrink", size: taken.size, tile: target, fit });
+          start(
+            move,
+            taken.layer,
+            { kind: "shrink", size: taken.size, tile: target, fit },
+            onMoved,
+          );
         });
       },
     } satisfies ContentSlide,
@@ -324,6 +350,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       layers,
       active,
       size,
+      onStart: tellMoving,
       onEnd: (move: number) => {
         // A move started since has cancelled this one's motion, which may still report its end.
         if (move !== running.current) return;
@@ -389,7 +416,7 @@ function Stage({
   page: string;
   children: ReactNode;
 }) {
-  const { slide, layers, active, onEnd } = stage;
+  const { slide, layers, active, onStart, onEnd } = stage;
   const header = use(HeaderInset);
   const [bounds, setBounds] = useState<Size>({ width: 0, height: 0 });
   useEffect(() => {
@@ -426,6 +453,7 @@ function Stage({
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
           if (owner.value !== move) return;
+          scheduleOnRN(onStart, move);
           if (motion !== null) {
             progress.value = withTiming(1, motion, done);
           } else if (shrink === null) {

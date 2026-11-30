@@ -185,7 +185,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
 }
 
 function Header({ session, header }: { session: WorkspaceSession; header: HeaderText }) {
-  const { picking, zoomed } = session;
+  const { picking, named } = session;
   const colors = useColors();
   const material = useMaterialColors();
   return (
@@ -196,7 +196,7 @@ function Header({ session, header }: { session: WorkspaceSession; header: Header
             two after the title. The title itself changes a frame after the content under it. */}
         <IconButton
           onClick={
-            zoomed !== null
+            named !== null
               ? session.zoomOut
               : picking !== null
                 ? () => session.pickSplit(null)
@@ -206,13 +206,13 @@ function Header({ session, header }: { session: WorkspaceSession; header: Header
           <Box contentAlignment="center">
             <Icon
               source={zoomOutIcon}
-              contentDescription={zoomed !== null ? text.zoomOut : undefined}
-              modifiers={[alpha(zoomed !== null ? 1 : 0)]}
+              contentDescription={named !== null ? text.zoomOut : undefined}
+              modifiers={[alpha(named !== null ? 1 : 0)]}
             />
             <Icon
               source={backIcon}
-              contentDescription={zoomed !== null ? undefined : text.back}
-              modifiers={[alpha(zoomed !== null ? 0 : 1)]}
+              contentDescription={named !== null ? undefined : text.back}
+              modifiers={[alpha(named !== null ? 0 : 1)]}
             />
           </Box>
         </IconButton>

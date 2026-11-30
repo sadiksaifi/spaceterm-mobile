@@ -46,6 +46,7 @@ function session(
     tab: shown,
     only: shown?.panes.length === 1 ? shown.panes[0] : null,
     zoomed,
+    named: zoomed,
     picking: null,
     commands,
     split: vi.fn(),

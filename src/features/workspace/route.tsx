@@ -34,13 +34,15 @@ export default function CanvasRoute() {
   // The canvas's screen starting back on top, and there: the header and a zoom out wait for them.
   const canvasShown = useCanvasShown();
   const back = useEffectEvent(() => session.canvasBack());
+  const backIn = useEffectEvent(() => session.canvasIn());
   useEffect(() => {
     const starts = navigation.addListener("transitionStart", (event) => {
       if (!event.data.closing) back();
     });
     const ends = navigation.addListener("transitionEnd", (event) => {
-      if (event.data.closing) setHeld(null);
-      else canvasShown();
+      if (event.data.closing) return setHeld(null);
+      backIn();
+      canvasShown();
     });
     return () => {
       starts();

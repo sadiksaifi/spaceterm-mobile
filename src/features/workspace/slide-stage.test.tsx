@@ -359,6 +359,53 @@ describe("a zoom out", () => {
   });
 });
 
+describe("a zoom out's word that its picture moves", () => {
+  it("comes as the picture starts to leave, not as the Pane screen goes", async () => {
+    await renderStage();
+    const moved = jest.fn();
+    await act(async () => shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, () => {}, moved));
+    await runNative();
+    await canvasShows();
+    await frames();
+    expect(moved).not.toHaveBeenCalled();
+
+    // The stage has the move, and starts its motion two frames on.
+    await act(async () => jest.advanceTimersByTime(300));
+    expect(shown.sliding).toBe(true);
+    expect(mockMotions).toBe(0);
+    expect(moved).not.toHaveBeenCalled();
+
+    await frames();
+    expect(mockMotions).toBe(1);
+    expect(moved).toHaveBeenCalledTimes(1);
+  });
+
+  it("comes at once when the picture cannot be taken", async () => {
+    await renderStage();
+    mockFails = true;
+    const moved = jest.fn();
+    const covered: boolean[] = [];
+    await act(async () =>
+      shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, (each) => covered.push(each), moved),
+    );
+    await runNative();
+    expect(covered).toEqual([false]);
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(mockMotions).toBe(0);
+  });
+
+  it("comes as a Tab switch takes the stage from it", async () => {
+    await renderStage();
+    const moved = jest.fn();
+    await act(async () => shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, () => {}, moved));
+    await runNative();
+    expect(moved).not.toHaveBeenCalled();
+
+    await act(async () => move("left", () => {}));
+    expect(moved).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a zoom out and a Tab switch", () => {
   const zoomOut = () =>
     act(async () => shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, () => {}));

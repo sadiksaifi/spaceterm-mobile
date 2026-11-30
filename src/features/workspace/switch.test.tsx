@@ -221,7 +221,11 @@ const mockSlide: ContentSlide = {
     if (held === null) apply();
     else held.push(() => void apply());
   },
-  zoomOut: (_pane, _fit, apply) => apply(false),
+  // No picture is taken, so the Pane screen only leaves.
+  zoomOut: (_pane, _fit, apply, moved) => {
+    apply(false);
+    moved?.();
+  },
 };
 
 function MockProbe() {
@@ -542,6 +546,11 @@ describe("a Workspace left zoomed into a Pane", () => {
     await act(async () => sessions.get("b")!.zoomOut());
     await nextFrame();
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    // Back takes the place of Zoom Out, and does nothing until the Pane screen has been out a
+    // moment: a second tap on Zoom Out stays in the Workspace.
+    await act(async () => sessions.get("b")!.onBack());
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    await act(async () => jest.advanceTimersByTime(400));
     await act(async () => sessions.get("b")!.onBack());
     expect(screen).toHavePathname("/");
   });

@@ -340,14 +340,15 @@ describe("a zoom out", () => {
     await runNative();
     expect(mockNative).toEqual(["take", "leave"]);
     expect(covered).toEqual([true]);
-    // The picture stays whole until the canvas says its screen is back on top.
+    // The picture stays whole until the canvas says its screen is back on top with its tile drawn.
     await frames();
     expect(mockMotions).toBe(0);
     await canvasShows();
-    // With no tile on the canvas to shrink into, it waits a few frames for one, then fades.
-    for (let frame = 0; frame < 8; frame += 1) {
-      await act(async () => jest.advanceTimersByTime(16));
-    }
+    await frames();
+    expect(mockMotions).toBe(0);
+    expect(shown.sliding).toBe(false);
+    // With no tile drawn on the canvas to shrink into, it waits for one, then fades.
+    await act(async () => jest.advanceTimersByTime(300));
     expect(shown.sliding).toBe(true);
 
     await frames();

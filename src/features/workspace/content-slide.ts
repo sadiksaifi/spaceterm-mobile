@@ -1,4 +1,4 @@
-import { createContext, use, type ComponentRef, type RefObject } from "react";
+import { createContext, use, useId, type ComponentRef, type RefObject } from "react";
 import type { View } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
 
@@ -68,7 +68,8 @@ export type ContentSlide = {
   /**
    * Runs `apply`, which takes the Pane screen of `pane` away at once, and shrinks a picture of it
    * into the Pane's tile, as the system zooms a Pane screen back into the tile it came from. The
-   * picture stays whole until the canvas says it shows, by `useCanvasShown`. `apply` learns
+   * picture stays whole until the canvas says it shows, by `useCanvasShown`, and the tile says it
+   * is drawn, by `useTileDrawn`. Without both in time, the picture fades instead. `apply` learns
    * whether the picture covers the screen's leaving. As with `move`, a later move that changed the
    * content first leaves `apply` unrun.
    */
@@ -97,6 +98,11 @@ export const SlideContext = createContext<{
   tiles: Map<string, ViewHandle> | null;
   /** The canvas's screen has come back on top. */
   canvasShown: () => void;
+  /**
+   * The tile of the Pane `pane` that goes by `tile` shows on screen, as the system draws it, or
+   * no longer does.
+   */
+  tileDrawn: (pane: string, tile: string, shows: boolean) => void;
 }>({
   slide: {
     move: (_direction, apply) => void apply(),
@@ -105,6 +111,7 @@ export const SlideContext = createContext<{
   stage: null,
   tiles: null,
   canvasShown: () => {},
+  tileDrawn: () => {},
 });
 
 /** How a Workspace's content moves to another Tab or Workspace. */
@@ -127,6 +134,17 @@ export function useZoomTarget(pane: string): (view: ViewHandle | null) => (() =>
       if (tiles.get(pane) === view) tiles.delete(pane);
     };
   };
+}
+
+/**
+ * What the tile of `pane` calls as the system puts what it shows on screen, with `true`, and takes
+ * it off, with `false`: a canvas under a Pane screen is off screen, and its tiles are drawn again
+ * as it comes back. A zoom out shrinks into a tile only while it shows.
+ */
+export function useTileDrawn(pane: string): (shows: boolean) => void {
+  const { tileDrawn } = use(SlideContext);
+  const tile = useId();
+  return (shows) => tileDrawn(pane, tile, shows);
 }
 
 /**

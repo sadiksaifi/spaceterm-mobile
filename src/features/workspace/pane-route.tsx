@@ -2,6 +2,7 @@ import type { NativeStackNavigationOptions, NativeStackNavigationProp } from "ex
 import { useIsFocused, useLocalSearchParams, useNavigation, useRoute } from "expo-router";
 import { use, useEffect, useEffectEvent, useRef, useState } from "react";
 import { BackHandler } from "react-native";
+import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 
 import { useContentSlide, useSliding } from "./content-slide";
 import { HeaderInset } from "./frame-model";
@@ -19,7 +20,7 @@ type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
  * when: once its Pane closes, or its Tab is left with one Pane, or at once for a Pane already gone.
  */
 export default function PaneRoute() {
-  const { paneId, enter } = useLocalSearchParams<Params>();
+  const { paneId, enter, leaving: leavingAs } = useLocalSearchParams<Params>();
   const session = useWorkspace();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const route = useRoute();
@@ -46,10 +47,33 @@ export default function PaneRoute() {
       source: route.key,
       target: navigation.getState()?.key,
     });
-  const popAs = (leaving: PaneLeaving) => {
-    navigation.setParams({ leaving } as never);
-    requestAnimationFrame(pop);
+  // The screen leaves the way its `leaving` param says, which the system reads from the screen as
+  // it pops. The pop is asked once the system's screen has the param: a frame after this one
+  // renders with it, and after the UI thread has done what was queued for it by then. Asked
+  // sooner, a busy UI thread takes both as one change, and the screen leaves the way it came in.
+  const leavesAs = useRef(leavingAs);
+  const popping = useRef<PaneLeaving | null>(null);
+  const popSoon = () => {
+    popping.current = null;
+    requestAnimationFrame(() =>
+      scheduleOnUI(() => {
+        "worklet";
+        scheduleOnRN(pop);
+      }),
+    );
   };
+  const popAs = (leaving: PaneLeaving) => {
+    popping.current = leaving;
+    navigation.setParams({ leaving } as never);
+    if (leavesAs.current === leaving) popSoon();
+  };
+  const rendersAs = useEffectEvent((leaving: PaneLeaving | undefined) => {
+    leavesAs.current = leaving;
+    if (popping.current !== null && popping.current === leaving) popSoon();
+  });
+  useEffect(() => {
+    rendersAs(leavingAs);
+  }, [leavingAs]);
   const zoomOut = () => {
     const way = zoomOutWay(enter, process.env.EXPO_OS === "android" ? "android" : "ios");
     if (way === "system") return pop();

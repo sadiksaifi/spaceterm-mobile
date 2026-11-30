@@ -137,12 +137,32 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const [deciding] = useState(() => new Map<number, Promise<void>>());
   const [waiting] = useState(() => new Set<number>());
   const running = useRef<number | null>(null);
+  /**
+   * What a zoom out waits for before it uncovers the canvas: the canvas's screen back on top,
+   * counted, and the tile it shrinks into drawn, as the view that said so. It stops waiting as a
+   * later move is asked, which takes its own picture.
+   */
+  const shows = useRef(0);
+  const [drawn] = useState(() => new Map<string, { view: ViewHandle | undefined; tile: string }>());
+  const [told] = useState(() => new Set<() => void>());
+  const tell = () => [...told].forEach((each) => each());
+  const canvasShown = () => {
+    shows.current += 1;
+    tell();
+  };
+  const tileDrawn = (pane: string, tile: string, shown: boolean) => {
+    if (shown) drawn.set(pane, { view: tiles.get(pane), tile });
+    // A tile that took this one's place has said it shows already.
+    else if (drawn.get(pane)?.tile === tile) drawn.delete(pane);
+    tell();
+  };
   /** A new move: its number, and what it calls once it has changed the content, or will not. */
   const ask = () => {
     const move = (asked.current += 1);
     let decide = () => {};
     deciding.set(move, new Promise<void>((done) => (decide = done)));
     waiting.add(move);
+    tell();
     return {
       move,
       decided: (changed: boolean) => {
@@ -222,18 +242,28 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     setSlide({ ...next, move, layer });
   };
 
-  /** The canvas's screen coming back on top, for the zoom outs that wait for it. */
-  const [shown] = useState(() => new Set<() => void>());
-  const canvasShown = () => [...shown].forEach((tell) => tell());
-  const untilCanvasShows = () =>
-    new Promise<void>((done) => {
-      const tell = () => {
-        clearTimeout(timer);
-        shown.delete(tell);
-        done();
+  /**
+   * Whether the canvas has come on top since it had shown `before` times, with the tile of `pane`
+   * drawn, before a move asked after `move` took the stage or the wait ran out.
+   */
+  const untilCanvasReady = (move: number, pane: string, before: number) =>
+    new Promise<boolean>((done) => {
+      const ready = () => {
+        const tile = tiles.get(pane);
+        return shows.current > before && tile !== undefined && drawn.get(pane)?.view === tile;
       };
-      const timer = setTimeout(tell, SHOWN_WAIT);
-      shown.add(tell);
+      if (ready()) return done(true);
+      const finish = (met: boolean) => {
+        clearTimeout(timer);
+        told.delete(check);
+        done(met);
+      };
+      const check = () => {
+        if (overtaken(move)) finish(false);
+        else if (ready()) finish(true);
+      };
+      const timer = setTimeout(() => finish(false), READY_WAIT);
+      told.add(check);
     });
 
   const value = {
@@ -263,19 +293,20 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         void take(move).then(async (taken) => {
           // A later move that changed the content has taken the Pane screen's place already.
           const applies = await mayApply(move);
+          const before = shows.current;
           if (applies) apply(taken !== null);
           decided(applies);
           if (applies && taken === null) retire();
           if (!applies || taken === null) return settle(move);
           // The Pane screen goes at once, natively, a few frames from now. The canvas under it is
-          // then put in the window and drawn. The picture stays whole over all of that, and the
-          // tile is measured where the canvas shows it.
-          await untilCanvasShows();
+          // then put in the window and its tiles drawn. The picture stays whole over all of that.
+          const ready = await untilCanvasReady(move, pane, before);
           // A move asked meanwhile has taken its own picture over this one, and owns the stage.
           if (overtaken(move)) return settle(move);
-          let tile = await place();
-          // A canvas that never showed lays its tiles out a frame or two after it comes on top.
-          for (let tries = 0; tile === null && tries < PLACE_TRIES; tries += 1) {
+          // The tile is measured where the canvas shows it. A canvas that did not say in time
+          // that it shows its tile is uncovered by a fade, which aims at nothing.
+          let tile = ready ? await place() : null;
+          for (let tries = 0; ready && tile === null && tries < PLACE_TRIES; tries += 1) {
             await nextFrame();
             if (overtaken(move)) return settle(move);
             tile = await place();
@@ -303,19 +334,20 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     },
     tiles,
     canvasShown,
+    tileDrawn,
   };
   return <SlideContext value={value}>{children}</SlideContext>;
 }
 
 const ZERO = { x: 0, y: 0 };
 const NOW = Promise.resolve();
-/** Frames a zoom out waits for its tile's place, under its picture, before it fades instead. */
+/** Frames a zoom out waits for its drawn tile's place, under its picture, before it fades instead. */
 const PLACE_TRIES = 6;
 /**
- * How long a zoom out waits for the canvas to say it shows. The canvas says so within a few
- * frames; this stands in for a report that never comes.
+ * How long a zoom out waits for the canvas to say it shows, with its tile drawn. Both come within
+ * a few frames; past this the zoom out fades instead.
  */
-const SHOWN_WAIT = 300;
+const READY_WAIT = 300;
 
 const nextFrame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
 

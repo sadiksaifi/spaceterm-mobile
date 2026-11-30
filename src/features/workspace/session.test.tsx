@@ -27,11 +27,34 @@ afterEach(() => pruneCommands({ starting: false, machines: [] }));
 // Workspace is on top of the app's stack; the Pane route is on top of the Workspace's.
 // `transitionEnd` reports the Pane screen's push, as the test says.
 const mockTransitionEnd = new Set<(event: { data: { closing: boolean } }) => void>();
+// The Pane route's `leaving` param, which the route renders with once `setParams` has set it:
+// at once, or while a test holds it, when the test says by `show`.
+const mockLeaving = {
+  value: undefined as string | undefined,
+  told: new Set<() => void>(),
+  held: false,
+  show: (value: string | undefined) => {
+    mockLeaving.value = value;
+    mockLeaving.told.forEach((tell) => tell());
+  },
+};
+// The UI thread, which runs what is queued for it at once, or while a test keeps it busy, when the
+// test says by `free`.
+const mockUi = {
+  busy: false,
+  queued: [] as (() => void)[],
+  free: () => {
+    mockUi.busy = false;
+    mockUi.queued.splice(0).forEach((run) => run());
+  },
+};
 const mockNavigation = {
   focused: true,
   isFocused: () => mockNavigation.focused,
   setOptions: jest.fn(),
-  setParams: jest.fn(),
+  setParams: jest.fn((params: { leaving?: string }) => {
+    if (!mockLeaving.held) mockLeaving.show(params.leaving);
+  }),
   dispatch: jest.fn(),
   goBack: jest.fn(),
   getState: () => ({ key: "workspace-stack" }),
@@ -48,9 +71,16 @@ const mockParams = { machineId: "", workspaceId: "w", paneId: "" };
 let mockStored: string | null = null;
 
 jest.mock("expo-router", () => {
-  const { useEffect } = jest.requireActual<typeof import("react")>("react");
+  const { useEffect, useSyncExternalStore } = jest.requireActual<typeof import("react")>("react");
+  const subscribe = (tell: () => void) => {
+    mockLeaving.told.add(tell);
+    return () => void mockLeaving.told.delete(tell);
+  };
   return {
-    useLocalSearchParams: () => mockParams,
+    useLocalSearchParams: () => ({
+      ...mockParams,
+      leaving: useSyncExternalStore(subscribe, () => mockLeaving.value),
+    }),
     useRouter: () => mockRouter,
     useNavigation: () => mockNavigation,
     useRoute: () => ({ key: "pane-route", params: mockParams }),
@@ -58,6 +88,10 @@ jest.mock("expo-router", () => {
     useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
   };
 });
+jest.mock("react-native-worklets", () => ({
+  scheduleOnRN: (run: () => void) => run(),
+  scheduleOnUI: (run: () => void) => (mockUi.busy ? void mockUi.queued.push(run) : run()),
+}));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
   default: { getItemSync: () => mockStored, setItem: async () => {} },
@@ -179,6 +213,10 @@ const toPane = (paneId: string) =>
 beforeEach(() => {
   mockNavigation.focused = true;
   mockTransitionEnd.clear();
+  mockLeaving.value = undefined;
+  mockLeaving.held = false;
+  mockUi.busy = false;
+  mockUi.queued.length = 0;
   jest.clearAllMocks();
 });
 
@@ -614,6 +652,43 @@ describe("Zoom Out the system starts late", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe("a Pane screen told to leave", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const pops = () =>
+    mockNavigation.dispatch.mock.calls.filter(
+      ([action]) => (action as { type: string }).type === "POP",
+    );
+
+  // Asked for in the same change as the way out, the pop would go the way the screen came in.
+  it("waits for the way out before the pop when it leaves at once", async () => {
+    const machine = await open([...tabs, tab("t2", "b1")], { tab: "t1", zoom: { t1: "a1" } });
+    mockLeaving.held = true;
+    // Its Pane closes: the Workspace takes the screen away, faded.
+    await act(async () => machine.publish([tab("t1", "a2"), tab("t2", "b1")]));
+    await settle();
+    expect(mockNavigation.setParams).toHaveBeenCalledWith({ leaving: "fade" });
+    expect(pops()).toHaveLength(0);
+
+    // The screen renders with the param, and pops a frame later.
+    await act(async () => mockLeaving.show("fade"));
+    await settle();
+    expect(pops()).toHaveLength(1);
+  });
+
+  // A busy UI thread has not given the system's screen the way out a frame later.
+  it("waits for the UI thread to take the way out before the pop", async () => {
+    const machine = await open([...tabs, tab("t2", "b1")], { tab: "t1", zoom: { t1: "a1" } });
+    mockUi.busy = true;
+    await act(async () => machine.publish([tab("t1", "a2"), tab("t2", "b1")]));
+    await settle();
+    expect(mockNavigation.setParams).toHaveBeenCalledWith({ leaving: "fade" });
+    expect(pops()).toHaveLength(0);
+
+    await act(async () => mockUi.free());
+    expect(pops()).toHaveLength(1);
   });
 });
 

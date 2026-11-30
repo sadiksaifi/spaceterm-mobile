@@ -16,10 +16,15 @@ import { ContentSlideProvider, SlideStage } from "./slide-stage";
 // The Workspace's stack, with the Pane route of a split on top. The canvas under it, never shown,
 // places its tiles in the window only once the Pane route is popped.
 let mockLaidOut = false;
+// The Pane route's `leaving` param, which the route renders with once `setParams` has set it.
+const mockLeaving = { value: undefined as string | undefined, told: new Set<() => void>() };
 const mockNavigation = {
   isFocused: () => true,
   setOptions: jest.fn(),
-  setParams: jest.fn(),
+  setParams: jest.fn((params: { leaving?: string }) => {
+    mockLeaving.value = params.leaving;
+    mockLeaving.told.forEach((tell) => tell());
+  }),
   dispatch: jest.fn((action: { type: string }) => {
     if (action.type === "POP") mockLaidOut = true;
   }),
@@ -30,9 +35,16 @@ const mockNavigation = {
 const mockParams: Record<string, string> = {};
 
 jest.mock("expo-router", () => {
-  const { useEffect } = jest.requireActual<typeof import("react")>("react");
+  const { useEffect, useSyncExternalStore } = jest.requireActual<typeof import("react")>("react");
+  const subscribe = (tell: () => void) => {
+    mockLeaving.told.add(tell);
+    return () => void mockLeaving.told.delete(tell);
+  };
   return {
-    useLocalSearchParams: () => mockParams,
+    useLocalSearchParams: () => ({
+      ...mockParams,
+      leaving: useSyncExternalStore(subscribe, () => mockLeaving.value),
+    }),
     useRouter: () => ({ push: jest.fn(), replace: jest.fn(), navigate: jest.fn() }),
     useNavigation: () => mockNavigation,
     useRoute: () => ({ key: "pane-route", params: mockParams }),
@@ -77,21 +89,49 @@ jest.mock("react-native/Libraries/Components/View/View", () => {
     },
   };
 });
-// The SwiftUI views draw natively; their children and their place are what count here.
+// The SwiftUI views draw natively; their children and their place are what count here. A view
+// says it has appeared when the test has the system draw the tiles.
+const mockAppears = new Set<() => void>();
+const mockDisappears = new Set<() => void>();
 jest.mock("@expo/ui", () => ({
   Host: ({ children }: { children?: ReactNode }) => children ?? null,
 }));
 jest.mock("@expo/ui/swift-ui", () => {
+  const { useEffect } = jest.requireActual<typeof import("react")>("react");
   const passing = ({ children }: { children?: ReactNode }) => children ?? null;
-  return { Button: passing, Image: () => null, Text: () => null, ZStack: passing };
+  function MockZStack({
+    children,
+    modifiers = [],
+  }: {
+    children?: ReactNode;
+    modifiers?: { onAppear?: () => void; onDisappear?: () => void }[];
+  }) {
+    const appear = modifiers.find((each) => each.onAppear !== undefined)?.onAppear;
+    const disappear = modifiers.find((each) => each.onDisappear !== undefined)?.onDisappear;
+    useEffect(() => {
+      if (appear === undefined || disappear === undefined) return;
+      mockAppears.add(appear);
+      mockDisappears.add(disappear);
+      return () => {
+        mockAppears.delete(appear);
+        mockDisappears.delete(disappear);
+      };
+    }, [appear, disappear]);
+    return children ?? null;
+  }
+  return { Button: passing, Image: () => null, Text: () => null, ZStack: MockZStack };
 });
 jest.mock(
   "@expo/ui/swift-ui/modifiers",
   () =>
     new Proxy(
-      { shapes: { circle: () => ({}) } },
       {
-        get: (target, name) => (name in target ? target[name as "shapes"] : () => ({})),
+        shapes: { circle: () => ({}) },
+        onAppear: (handler: () => void) => ({ onAppear: handler }),
+        onDisappear: (handler: () => void) => ({ onDisappear: handler }),
+      } as Record<string, unknown>,
+      {
+        get: (target, name) => (name in target ? target[name as string] : () => ({})),
       },
     ),
 );
@@ -218,6 +258,9 @@ let machines = 0;
 beforeEach(() => {
   jest.useFakeTimers();
   mockLaidOut = false;
+  mockAppears.clear();
+  mockDisappears.clear();
+  mockLeaving.value = undefined;
   slide = null;
   jest.clearAllMocks();
 });
@@ -251,9 +294,15 @@ it.each(["right", "down"])(
       nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } },
     });
     await act(async () => session.zoomOut());
-    // The stack says the canvas is on top; the picture covers it until then.
+    // The stack says the canvas is on top, and then the system draws its tiles. The picture covers
+    // the canvas until both.
     expect(slide).toBeNull();
     await act(async () => canvasShown());
+    for (let frame = 0; frame < 4; frame += 1) {
+      await act(async () => jest.advanceTimersByTime(16));
+    }
+    expect(slide).toBeNull();
+    await act(async () => mockAppears.forEach((appear) => appear()));
     for (let frame = 0; frame < 4; frame += 1) {
       await act(async () => jest.advanceTimersByTime(16));
     }
@@ -265,3 +314,76 @@ it.each(["right", "down"])(
     expect(slide?.kind === "shrink" && slide.tile!.width).toBeGreaterThan(0);
   },
 );
+
+// A tile that does not say it is drawn is no target: the canvas may not show it yet.
+it("fades the picture, and shrinks into nothing, when the tile is not drawn in time", async () => {
+  const machineId = `mac-${(machines += 1)}`;
+  Object.assign(mockParams, { machineId, workspaceId: "w", paneId: "a3", enter: "right" });
+  await render(
+    <ContentSlideProvider>
+      <MachinesProvider client={fakeClient(machineId, [tab("t1", "a1", "a3")])}>
+        <SavedViewsProvider>
+          <WorkspaceProvider>
+            <Probe />
+            <SlideStage>
+              <Canvas />
+              <PaneRoute />
+            </SlideStage>
+          </WorkspaceProvider>
+        </SavedViewsProvider>
+      </MachinesProvider>
+    </ContentSlideProvider>,
+  );
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } },
+  });
+  await act(async () => session.zoomOut());
+  // The tiles are laid out, and the stack never says the canvas is on top.
+  await act(async () => jest.advanceTimersByTime(250));
+  expect(slide).toBeNull();
+
+  await act(async () => jest.advanceTimersByTime(100));
+  expect(slide).toMatchObject({ kind: "shrink", tile: null });
+});
+
+// The canvas showed its tiles before the Pane screen covered it. Under that screen it is off
+// screen, and the system draws its tiles again as it comes back.
+it("waits for a tile that showed before to show again", async () => {
+  const machineId = `mac-${(machines += 1)}`;
+  Object.assign(mockParams, { machineId, workspaceId: "w", paneId: "a3", enter: "right" });
+  await render(
+    <ContentSlideProvider>
+      <MachinesProvider client={fakeClient(machineId, [tab("t1", "a1", "a3")])}>
+        <SavedViewsProvider>
+          <WorkspaceProvider>
+            <Probe />
+            <SlideStage>
+              <Canvas />
+              <PaneRoute />
+            </SlideStage>
+          </WorkspaceProvider>
+        </SavedViewsProvider>
+      </MachinesProvider>
+    </ContentSlideProvider>,
+  );
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } },
+  });
+  await act(async () => mockAppears.forEach((appear) => appear()));
+  await act(async () => mockDisappears.forEach((disappear) => disappear()));
+
+  await act(async () => session.zoomOut());
+  await act(async () => canvasShown());
+  for (let frame = 0; frame < 4; frame += 1) {
+    await act(async () => jest.advanceTimersByTime(16));
+  }
+  expect(slide).toBeNull();
+
+  await act(async () => mockAppears.forEach((appear) => appear()));
+  for (let frame = 0; frame < 4; frame += 1) {
+    await act(async () => jest.advanceTimersByTime(16));
+  }
+  expect(slide).toMatchObject({ kind: "shrink", tile: { x: 16, y: 120 } });
+});

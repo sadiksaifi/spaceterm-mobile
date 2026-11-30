@@ -95,7 +95,15 @@ jest.mock("./slide-stage", () => {
   const { SlideContext } = jest.requireActual<typeof import("./content-slide")>("./content-slide");
   return {
     ContentSlideProvider: ({ children }: { children: ReactNode }) => (
-      <SlideContext value={{ slide: mockSlide, stage: null, tiles: null, canvasShown: () => {} }}>
+      <SlideContext
+        value={{
+          slide: mockSlide,
+          stage: null,
+          tiles: null,
+          canvasShown: () => {},
+          tileDrawn: () => {},
+        }}
+      >
         {children}
       </SlideContext>
     ),

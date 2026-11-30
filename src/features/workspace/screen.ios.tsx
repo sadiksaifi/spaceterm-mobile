@@ -12,6 +12,8 @@ import {
   frame,
   glassEffect,
   lineLimit,
+  onAppear,
+  onDisappear,
   padding,
   shapes,
   strokeBorder,
@@ -26,7 +28,7 @@ import { useColors } from "@/shared/theme/colors";
 import { CANVAS } from "./canvas";
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
-import { useZoomTarget } from "./content-slide";
+import { useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
@@ -122,6 +124,7 @@ function Snapshot({
   text: type,
   hidden,
   framed = true,
+  onDrawn,
 }: {
   session: WorkspaceSession;
   paneId: string;
@@ -130,6 +133,8 @@ function Snapshot({
   /** In a tile, whose Pane name speaks for it. */
   hidden?: boolean;
   framed?: boolean;
+  /** The system has put the snapshot on screen, or taken it off. */
+  onDrawn?: (shows: boolean) => void;
 }) {
   const colors = useColors();
   const terminal = useTerminalColors();
@@ -141,6 +146,7 @@ function Snapshot({
         modifiers={[
           frame({ maxWidth: FILL, maxHeight: FILL }),
           background(terminal.background),
+          ...(onDrawn ? [onAppear(() => onDrawn(true)), onDisappear(() => onDrawn(false))] : []),
           ...(framed
             ? [
                 clipShape("roundedRectangle", CORNER),
@@ -196,9 +202,10 @@ function Tile({
   const size = { width: tile.width, height: snapshotHeight };
   // A Pane screen that came in another way than from this tile zooms out into it all the same.
   const target = useZoomTarget(pane.id);
+  const drawn = useTileDrawn(pane.id);
   const snapshot = (
     <View ref={target} style={size}>
-      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden />
+      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden onDrawn={drawn} />
     </View>
   );
   // The system hides the zoom's source while it zooms, so a copy under it keeps the tile in place:

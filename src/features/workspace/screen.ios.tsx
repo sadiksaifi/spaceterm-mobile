@@ -19,7 +19,6 @@ import {
 import { Link, useNavigation, type NativeStackNavigationProp } from "expo-router";
 import { use, useEffect, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import Animated, { useAnimatedStyle, withTiming } from "react-native-reanimated";
 
 import type { SplitSide } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
@@ -38,12 +37,8 @@ import { text } from "./text";
 const CORNER = 16;
 const CLOSE_SIZE = 30;
 const CLOSE_INSET = 8;
-/**
- * How long the tile waits for the system's zoom out, whose moving snapshot has faded by then on
- * iOS 27, and how long its own snapshot then takes to fade in.
- */
-const ZOOM_OUT = 240;
-const LAND = { duration: 140 };
+/** Longer than the system's zoom out, which reports its end late. */
+const ZOOM_OUT = 600;
 
 /**
  * Where a tile of `width` by `height` lands on the Pane screen when the zoom has grown it: at the
@@ -69,7 +64,7 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
   const inset = use(BarInset);
   const header = use(HeaderInset);
   const terminal = useTerminalColors();
-  const returning = useReturning(session);
+  const zooming = useZooming(session);
   if (tab === null) return <View style={styles.fill} />;
   if (tab.panes.length === 1) {
     // The whole page, in the terminal's background, with the text between the bars.
@@ -90,23 +85,18 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
       tab={tab}
       onEmpty={() => session.pickSplit(null)}
       renderTile={(props) => (
-        <Tile {...props} session={session} landing={props.tile.pane.id === returning} />
+        <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />
       )}
     />
   );
 }
 
-/**
- * The Pane whose screen is on top, then, after it zooms out, until the canvas has come back. The
- * zoom out shrinks the Pane screen's snapshot into its tile, so the tile's own snapshot waits to
- * show until that one is gone, and the two never show at once.
- */
-function useReturning(session: WorkspaceSession): string | null {
+/** The Pane whose screen is on top, then, after it zooms out, until the zoom has ended. */
+function useZooming(session: WorkspaceSession): string | null {
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const zoomed = session.zoomed?.id ?? null;
   const [returning, setReturning] = useState<string | null>(null);
   if (zoomed !== null && zoomed !== returning) setReturning(zoomed);
-  // The system reports the end late, so the zoom's own length stands in when it is shorter.
   useEffect(() => {
     if (zoomed !== null || returning === null) return;
     const timer = setTimeout(() => setReturning(null), ZOOM_OUT);
@@ -181,21 +171,36 @@ function Tile({
   snapshotHeight,
   nameHidden,
   session,
-  landing,
+  zooming,
 }: TileProps & {
   session: WorkspaceSession;
-  /** A zoom out is landing on this tile, which shows its snapshot once it has. */
-  landing: boolean;
+  /** This tile's Pane screen is on top or zooming in or out. */
+  zooming: boolean;
 }) {
   const { pane } = tile;
   const { tab, commands, picking } = session;
   const header = use(HeaderInset);
   const closing = commands.closing(pane.id);
-  const shown = useAnimatedStyle(() => ({ opacity: landing ? 0 : withTiming(1, LAND) }));
+  const [touch, setTouch] = useState<"none" | "down" | "up">("none");
+  // A tap zooms after the touch ends, and the Pane screen counts as on top a little later.
+  useEffect(() => {
+    if (touch !== "up") return;
+    const timer = setTimeout(() => setTouch("none"), ZOOM_OUT);
+    return () => clearTimeout(timer);
+  }, [touch]);
+  const size = { width: tile.width, height: snapshotHeight };
   const snapshot = (
-    <Animated.View style={[{ width: tile.width, height: snapshotHeight }, shown]}>
+    <View style={size}>
       <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden />
-    </Animated.View>
+    </View>
+  );
+  // The system hides the zoom's source while it zooms, so a copy under it keeps the tile in place:
+  // the Pane screen grows out of the tile and shrinks back into it. It comes with the touch, which
+  // gives its view time to draw before the zoom starts.
+  const copy = (touch !== "none" || zooming) && picking === null && (
+    <View style={[styles.copy, size]} pointerEvents="none" accessibilityElementsHidden>
+      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden />
+    </View>
   );
   const body =
     picking !== null ? (
@@ -211,7 +216,13 @@ function Tile({
       <Link href={session.paneHref(pane)} asChild>
         <Link.Trigger>
           <Link.AppleZoom alignmentRect={zoomAlignment(tile.width, snapshotHeight, header)}>
-            <Pressable accessibilityRole="button" accessibilityLabel={pane.name}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={pane.name}
+              style={styles.source}
+              onPressIn={() => setTouch("down")}
+              onPressOut={() => setTouch("up")}
+            >
               {snapshot}
             </Pressable>
           </Link.AppleZoom>
@@ -237,6 +248,7 @@ function Tile({
 
   return (
     <View style={styles.fill}>
+      {copy}
       {body}
       {picking === null && (
         <Host style={styles.close} ignoreSafeArea="all">
@@ -319,6 +331,9 @@ const styles = StyleSheet.create({
   },
   name: { position: "absolute", left: 0, right: 0, bottom: 0, height: CANVAS.label - 4 },
   hidden: { opacity: 0 },
+  copy: { position: "absolute", top: 0, left: 0 },
+  // The zoom's mask starts and ends with the tile's corners.
+  source: { borderRadius: CORNER, overflow: "hidden" },
   plus: { position: "absolute" },
   half: { position: "absolute", borderRadius: CORNER, opacity: 0.22 },
   halfEdge: { position: "absolute", borderRadius: CORNER, borderWidth: 2 },

@@ -1,18 +1,20 @@
 import { beforeEach, expect, it, jest } from "@jest/globals";
-import { act, render } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { use, useEffect, type ReactNode, type Ref } from "react";
 
 import { MachinesProvider } from "@/shared/machines/client";
 import type { MachineClient, MachinesSnapshot, Pane, Tab } from "@/shared/machines/model";
 
-import { SlideContext, useZoomTarget, type Slide, type ViewHandle } from "./content-slide";
+import { SlideContext, type Slide } from "./content-slide";
 import PaneRoute from "./pane-route";
+// The iOS canvas, as Jest renders for iOS.
+import CanvasScreen from "./screen";
 import { SavedViewsProvider } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
 import { ContentSlideProvider, SlideStage } from "./slide-stage";
 
-// The Workspace's stack, with the Pane route of a split on top. The canvas under it lays out its
-// tiles once the Pane route is popped, as a canvas that never showed does.
+// The Workspace's stack, with the Pane route of a split on top. The canvas under it, never shown,
+// places its tiles in the window only once the Pane route is popped.
 let mockLaidOut = false;
 const mockNavigation = {
   isFocused: () => true,
@@ -36,14 +38,70 @@ jest.mock("expo-router", () => {
     useRoute: () => ({ key: "pane-route", params: mockParams }),
     useIsFocused: () => true,
     useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
+    Color: { ios: new Proxy({}, { get: () => "#000" }), android: {} },
+    // The tile's link draws its child; the zoom and the menu are the system's.
+    Link: Object.assign(({ children }: { children: ReactNode }) => children, {
+      Trigger: ({ children }: { children: ReactNode }) => children,
+      AppleZoom: ({ children }: { children: ReactNode }) => children,
+      Menu: () => null,
+      MenuAction: () => null,
+    }),
   };
 });
+// Every native view's place in the window: none until the canvas is on top, then the views of a
+// tile's size sit at (16, 220).
+jest.mock("react-native/Libraries/Components/View/View", () => {
+  const { useImperativeHandle } = jest.requireActual<typeof import("react")>("react");
+  const { default: ActualView } = jest.requireActual<{ default: (props: object) => ReactNode }>(
+    "react-native/Libraries/Components/View/View",
+  );
+  return {
+    __esModule: true,
+    default: function MockNativeView({
+      ref,
+      ...props
+    }: {
+      ref?: Ref<object>;
+      style?: { width?: number; height?: number };
+    }) {
+      useImperativeHandle(ref, () => ({
+        measureInWindow: (done: (...place: number[]) => void) => {
+          const { width = 0, height = 0 } = (props.style ?? {}) as {
+            width?: number;
+            height?: number;
+          };
+          return mockLaidOut ? done(16, 220, width, height) : done(0, 0, 0, 0);
+        },
+      }));
+      return <ActualView {...props} />;
+    },
+  };
+});
+// The SwiftUI views draw natively; their children and their place are what count here.
+jest.mock("@expo/ui", () => ({
+  Host: ({ children }: { children?: ReactNode }) => children ?? null,
+}));
+jest.mock("@expo/ui/swift-ui", () => {
+  const passing = ({ children }: { children?: ReactNode }) => children ?? null;
+  return { Button: passing, Image: () => null, Text: () => null, ZStack: passing };
+});
+jest.mock(
+  "@expo/ui/swift-ui/modifiers",
+  () =>
+    new Proxy(
+      { shapes: { circle: () => ({}) } },
+      {
+        get: (target, name) => (name in target ? target[name as "shapes"] : () => ({})),
+      },
+    ),
+);
+jest.mock("./components/ios/pane-snapshot", () => ({ PaneSnapshot: () => null }));
+jest.mock("./terminal", () => ({ useTerminalColors: () => ({ background: "#fff" }) }));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
   default: { getItemSync: () => null, setItem: async () => {} },
 }));
 jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
-jest.mock("./screen", () => ({ __esModule: true, default: () => null }));
 // The picture shows at once, over a stage of 400 x 700 points.
 jest.mock("@/modules/still", () => {
   const { useLayoutEffect, useImperativeHandle } =
@@ -83,6 +141,9 @@ jest.mock("react-native-reanimated", () => {
       },
     },
     Easing: { inOut: (curve: unknown) => curve, cubic: () => 0 },
+    FadeOut: { duration: () => ({}) },
+    LinearTransition: { duration: () => ({}) },
+    LayoutAnimationConfig: ({ children }: { children: ReactNode }) => children,
     cancelAnimation: () => {},
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
@@ -129,16 +190,9 @@ function fakeClient(machineId: string, tabs: Tab[]) {
   } as unknown as MachineClient;
 }
 
-/** The canvas's tile of `pane`, at (16, 220) in the window once the canvas lays out. */
-function Tile({ pane: id }: { pane: string }) {
-  const target = useZoomTarget(id);
-  useEffect(() =>
-    target({
-      measureInWindow: (done: (...place: number[]) => void) =>
-        mockLaidOut ? done(16, 220, 180, 210) : done(0, 0, 0, 0),
-    } as unknown as ViewHandle),
-  );
-  return null;
+/** The app's iOS canvas of the Workspace's selected Tab, with its tiles. */
+function Canvas() {
+  return <CanvasScreen session={useWorkspace()} />;
 }
 
 let session: WorkspaceSession;
@@ -175,7 +229,7 @@ it.each(["right", "down"])(
             <WorkspaceProvider>
               <Probe />
               <SlideStage>
-                <Tile pane="a3" />
+                <Canvas />
                 <PaneRoute />
               </SlideStage>
             </WorkspaceProvider>
@@ -184,6 +238,11 @@ it.each(["right", "down"])(
       </ContentSlideProvider>,
     );
 
+    // The canvas has its size, so it draws its tiles.
+    const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+    await fireEvent(canvas, "layout", {
+      nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } },
+    });
     await act(async () => session.zoomOut());
     for (let frame = 0; frame < 4; frame += 1) {
       await act(async () => jest.advanceTimersByTime(16));
@@ -191,9 +250,8 @@ it.each(["right", "down"])(
 
     expect(mockNavigation.setParams).toHaveBeenCalledWith({ leaving: "zoom" });
     expect(mockNavigation.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "POP" }));
-    expect(slide).toMatchObject({
-      kind: "shrink",
-      tile: { x: 16, y: 120, width: 180, height: 210 },
-    });
+    // The tile's snapshot, 100 points above its place in the window, as the stage's content is.
+    expect(slide).toMatchObject({ kind: "shrink", tile: { x: 16, y: 120 } });
+    expect(slide?.kind === "shrink" && slide.tile!.width).toBeGreaterThan(0);
   },
 );

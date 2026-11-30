@@ -63,28 +63,38 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   };
   const clear = () => source.current?.clear().catch(() => {}) ?? Promise.resolve();
   /**
-   * Moves asked, the one moving now, and whether its motion is under way. The move asked last owns
-   * the picture: a move that waited while another was asked does nothing more, and the end of a
-   * motion counts only for the move showing.
+   * The moves asked, by number: the last one asked, the ones still waiting for their picture or
+   * their tile, and the one whose motion is under way, which owns it until its own end. A move
+   * that waited while a later one was asked starts nothing. The picture goes, and the content
+   * takes touch again, once no move waits and none is under way.
    */
   const asked = useRef(0);
-  const shown = useRef(0);
-  const sliding = useRef(false);
+  const [waiting] = useState(() => new Set<number>());
+  const running = useRef<number | null>(null);
+  /** Whether a move asked after `move` waits or is under way. */
+  const overtaken = (move: number) =>
+    (running.current !== null && running.current > move) ||
+    [...waiting].some((each) => each > move);
   // The picture, out of sight where the move left it, goes before it comes back to its place.
   const end = () =>
     void clear().then(() => {
-      if (sliding.current || asked.current !== shown.current) return;
+      if (running.current !== null || waiting.size > 0) return;
       offset.value = ZERO;
       progress.value = 0;
       setSlide(null);
     });
+  /** `move` has come to nothing: it ends what is left unless another move is under way. */
+  const settle = (move: number) => {
+    waiting.delete(move);
+    if (running.current === null && waiting.size === 0) end();
+  };
   /** Starts `next`, the move `move` asked for, over its picture. */
   const start = (move: number, next: SlideMotion) => {
+    waiting.delete(move);
     cancelAnimation(progress);
     progress.value = 0;
     offset.value = next.kind === "slide" ? slideStart(next.direction, next.size) : ZERO;
-    shown.current = move;
-    sliding.current = true;
+    running.current = move;
     setSlide({ ...next, move });
   };
 
@@ -92,23 +102,23 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     slide: {
       move: (direction, apply) => {
         const move = (asked.current += 1);
+        waiting.add(move);
         // The picture shows before `apply` changes the content, natively, so no frame shows the
         // change before the picture covers it.
         void (direction === null ? Promise.resolve(null) : take()).then((taken) => {
-          if (apply() !== false && direction !== null && taken !== null) {
+          const changed = apply() !== false;
+          if (changed && direction !== null && taken !== null && !overtaken(move)) {
             start(move, { kind: "slide", direction, size: taken });
             return;
           }
-          // Nothing moves. A move under way goes on, without this picture of it; one that ended
-          // while this move waited ends now. A move asked since takes over from this one.
-          if (asked.current !== move) return;
-          shown.current = move;
-          if (!sliding.current) end();
-          else if (taken !== null) void clear();
+          // Nothing moves. A move under way goes on, without this picture of it.
+          if (running.current !== null && taken !== null && !overtaken(move)) void clear();
+          settle(move);
         });
       },
       zoomOut: (pane, fit, apply) => {
         const move = (asked.current += 1);
+        waiting.add(move);
         // The tile's place, measured as the canvas lays it out under the Pane screen; a canvas
         // that never showed lays it out only once it is on top, a frame or two after.
         const place = () => {
@@ -117,20 +127,15 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         };
         void Promise.all([take(), place()]).then(async ([taken, early]) => {
           apply(taken !== null);
-          if (taken === null) {
-            if (asked.current !== move) return;
-            shown.current = move;
-            if (!sliding.current) end();
-            return;
-          }
+          if (taken === null) return settle(move);
           // A move asked meanwhile has taken its own picture over this one, and owns the stage.
           let tile = early;
           for (let tries = 0; tile === null && tries < PLACE_TRIES; tries += 1) {
             await nextFrame();
-            if (asked.current !== move) return;
+            if (overtaken(move)) return settle(move);
             tile = await place();
           }
-          if (asked.current !== move) return;
+          if (overtaken(move)) return settle(move);
           start(move, { kind: "shrink", size: taken, tile, fit });
         });
       },
@@ -144,10 +149,10 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       size,
       onEnd: (move: number) => {
         // A move started since has cancelled this one's motion, which may still report its end.
-        if (move !== shown.current) return;
-        sliding.current = false;
+        if (move !== running.current) return;
+        running.current = null;
         // A move asked since has its picture up, or soon, and ends what is left.
-        if (asked.current === shown.current) end();
+        if (waiting.size === 0) end();
       },
     },
     tiles,

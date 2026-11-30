@@ -76,8 +76,11 @@ export type TabCommands = {
   dismissFailure: (failure: TabFailure) => void;
 };
 
-/** How long after its answer a split waits for the Machine to list its new Pane. */
-const FOLLOW_FOR = 2000;
+/**
+ * How long after its answer a split's new Pane may go unlisted before `onSplitLate`. The Machine
+ * may send the split on a connection of its own, so its list can come later than its answer.
+ */
+const UNLISTED_FOR = 2000;
 
 /** `expecting` while the Machine has not answered New Tab yet. */
 const PENDING = "";
@@ -121,6 +124,7 @@ export function useTabCommands({
   connected,
   onOpened,
   onSplit,
+  onSplitLate,
   view = null,
 }: {
   client: TabClient;
@@ -137,10 +141,12 @@ export function useTabCommands({
    * The end of a split that follows its new Pane, once for each: `pane` once the Machine lists it
    * while `view` still shows `from`, which `onSplit` checks again against what shows at that
    * moment, as a Tab arriving in the same listing may have changed it since this render; or `null`
-   * once it will not follow, as `from` no longer shows or the Pane is not listed `FOLLOW_FOR` after
-   * the answer. A split refused, or answered after the person left the Workspace, gets neither.
+   * once `view` no longer shows `from`. A split refused, or answered after the person left the
+   * Workspace, gets neither.
    */
   onSplit?: (pane: Pane | null, side: SplitSide, from: SplitView) => void;
+  /** A split that follows its new Pane still waits for it `UNLISTED_FOR` after the answer. */
+  onSplitLate?: (from: SplitView) => void;
   /** What the Workspace shows, `null` while another screen covers it. */
   view?: SplitView | null;
 }): TabCommands {
@@ -214,14 +220,16 @@ export function useTabCommands({
     const shows = pane !== null && stillShows(following.from, view);
     onSplit?.(shows ? pane : null, following.side, following.from);
   });
+  const late = useEffectEvent(() => {
+    if (following !== null && consumed.current !== following) onSplitLate?.(following.from);
+  });
+  const shows = following !== null && stillShows(following.from, view);
   useEffect(() => {
-    if (followed !== null) return showSplit(followed);
     if (following === null) return;
-    // The Machine lists a split's Pane before it answers. One missing since closed, so the split
-    // waits for it a moment only.
-    const timer = setTimeout(() => showSplit(null), FOLLOW_FOR);
+    if (followed !== null || !shows) return showSplit(followed);
+    const timer = setTimeout(late, UNLISTED_FOR);
     return () => clearTimeout(timer);
-  }, [following, followed]);
+  }, [following, followed, shows]);
 
   const run = <T extends CommandResult | NewTabResult | NewPaneResult>(
     failure: TabFailure,

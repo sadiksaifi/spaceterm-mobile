@@ -146,6 +146,38 @@ describe("a slide", () => {
     expect(shown.sliding).toBe(true);
   });
 
+  it("takes touch again as a slide ends, though a move asked during it changed nothing", async () => {
+    await renderStage();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+
+    // The Workspace picked has gone by the time its picture is taken, so nothing changes.
+    await act(async () => move("right", () => false));
+    await runNative();
+    expect(shown.sliding).toBe(true);
+
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("slides a move whose picture comes after a later move that slid nothing", async () => {
+    await renderStage();
+    await act(async () => move("left", () => void mockNative.push("apply")));
+    // A reselect, with no slide, settles before the first move's picture is taken.
+    await act(async () => move(null, () => {}));
+    await runNative();
+    expect(mockNative).toEqual(["take", "apply"]);
+    expect(shown.sliding).toBe(true);
+
+    await frames();
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "apply", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
   it("takes away a picture when nothing changes", async () => {
     await renderStage();
     await act(async () => move("left", () => false));

@@ -255,8 +255,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [sheet, setSheet] = useState(false);
   // A split from a Tab of one Pane keeps that Pane on the whole page until the new Pane's screen
   // has come in over it, from the side it split to. The canvas of the two never shows on the way:
-  // the Machine lists the new Pane before it answers the split. A split that will not bring the
-  // new Pane's screen, or whose screen does not come all the way in, ends it all the same.
+  // the Machine mostly lists the new Pane before it answers the split. A split that will not bring
+  // the new Pane's screen, whose Pane is listed late, or whose screen does not come all the way
+  // in, ends it all the same.
   const [held, setHeld] = useState<{
     tab: string;
     pane: string;
@@ -321,6 +322,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (zoomed) router.replace(href);
       else router.push(href);
     },
+    // A new Pane listed late comes in over the canvas, which shows meanwhile.
+    onSplitLate: (from) => setHeld((now) => (now?.tab === from.tab ? null : now)),
     view: splitView,
   });
   // The split ends there: refused, or the person moved on, or nothing shows it.

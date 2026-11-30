@@ -305,6 +305,28 @@ describe("a split from a Tab of one Pane", () => {
       expect(session.only).toBeNull();
     });
 
+    it("follows from a Tab of one Pane a new Pane the Machine lists late", async () => {
+      const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+      await act(async () => session.split(pane("a1"), "down"));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await wait(2100);
+      await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+
+      expect(mockRouter.push).toHaveBeenCalledTimes(1);
+      expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+    });
+
+    it("follows from a Pane screen a new Pane the Machine lists late", async () => {
+      const machine = await open([tab("t1", "a1", "a2")], { tab: "t1", zoom: { t1: "a1" } });
+      await act(async () => session.split(pane("a1"), "right"));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await wait(2100);
+      await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+
+      expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+      expect(mockRouter.replace).toHaveBeenCalledWith(toPane("a3"));
+    });
+
     it("shows the canvas once the new Pane's screen has not come in for a while", async () => {
       const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
       await act(async () => session.split(pane("a1"), "right"));

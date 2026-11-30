@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { Pane, PaneSide } from "@/shared/machines/model";
 
 import { canvasLayout, entrance, reveal, visibleArea, type Rect } from "./canvas";
-import { barFade } from "./frame-model";
 import { splitOf } from "./layout";
 
 const pane = (id: string, source: string | null = null, side: PaneSide = "right"): Pane => ({
@@ -150,18 +149,14 @@ describe("visibleArea", () => {
     expect(area.y + area.height).toBe(760);
   });
 
-  it("starts a Split Down with nothing below it under the solid part of the bar's fade", () => {
+  it("starts a Split Down with nothing below it past the bar's top edge", () => {
     const tile = { x: 0, y: 400, width: 200, height: 300 };
     const before = { a: { x: 0, y: 0, width: 200, height: 708 } };
-    const fade = barFade(90);
-    // Where the fade turns solid, down the screen.
-    const solidFrom = 874 - fade.height * fade.solid;
 
     const { from } = entrance(tile, "down", "a", before, area);
     const onScreen = from.y - 100 + 124;
-    expect(solidFrom).toBe(784);
     expect(onScreen).toBe(808);
-    expect(onScreen).toBeGreaterThanOrEqual(solidFrom);
+    expect(onScreen).toBeGreaterThanOrEqual(874 - 90);
   });
 });
 

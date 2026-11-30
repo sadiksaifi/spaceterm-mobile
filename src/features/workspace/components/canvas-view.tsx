@@ -43,10 +43,7 @@ import { splitOf } from "../layout";
 
 /** The space above the tiles, under the header. */
 const GAP_TOP = 8;
-/**
- * The space under the tiles, above the bar: the fade over the bar's edge, so a tile scrolled to
- * the end shows whole, its name and Close included.
- */
+/** The space under the tiles, above the bar, so a tile scrolled to the end clears the bar. */
 const BOTTOM = 24;
 const MOTION = { duration: 320 };
 

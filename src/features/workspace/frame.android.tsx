@@ -35,19 +35,14 @@ import { ScreenHost } from "@/shared/ui/android/screen-host";
 import { SnackbarSlot, useSnackbar } from "@/shared/ui/android/snackbar";
 
 import { RemovalDialogs } from "./components/android/removal-dialogs";
-import { EdgeFade } from "./components/edge-fade";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
 import type FrameContract from "./frame";
-import {
-  BarInset,
-  barFade,
-  headerText,
-  moreMenu,
-  useCanvasFade,
-  type HeaderText,
-} from "./frame-model";
+import { useContentSlide } from "./content-slide";
+import { BarInset, headerText, moreMenu, type HeaderText } from "./frame-model";
 import { useWorkspace, type WorkspaceSession } from "./session";
+import { SlideStage } from "./slide-stage";
+import { tabSlide } from "./slide";
 import { failureText, text } from "./text";
 import type { TabFailure } from "./use-tab-commands";
 
@@ -63,8 +58,6 @@ const SNACKBAR_ROOM = 96;
 const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 220;
-/** The fade under the top app bar, as deep as the space above the tiles. */
-const FADE_TOP = 8;
 
 /**
  * The Workspace's top app bar and bottom bar around its routes, which stay as a Pane screen comes
@@ -81,9 +74,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const connected = session.view.kind === "tabs";
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
-  const fading = useCanvasFade(session);
-  // The surface, as `#rrggbb`, which the fades take as a plain color.
-  const surface = String(colors.background);
+  const slide = useContentSlide();
 
   // Back cancels Split Right or Split Down rather than leave the Workspace.
   usePreventRemove(picking !== null, () => session.pickSplit(null));
@@ -125,16 +116,15 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       </View>
       <View style={styles.fill}>
         {/* Under the Machine's state, the routes take no touch and are hidden from TalkBack. */}
-        <View
-          style={styles.fill}
-          pointerEvents={covered ? "none" : "auto"}
-          importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
-        >
-          <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
-        </View>
-        {fading && <EdgeFade edge="top" height={FADE_TOP} color={surface} solid={0} />}
-        {/* Solid over the gesture area, so a tile at rest stays clear of it. */}
-        {fading && <EdgeFade edge="bottom" color={surface} {...barFade(bottom + BAR_HEIGHT)} />}
+        <SlideStage>
+          <View
+            style={styles.fill}
+            pointerEvents={covered ? "none" : "auto"}
+            importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
+          >
+            <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
+          </View>
+        </SlideStage>
         {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
         {covered && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
@@ -176,7 +166,11 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
               modifiers={[fillMaxSize()]}
               onSelect={(key) => {
                 const tab = commands.grid.tabs.find((each) => each.id === key);
-                if (tab !== undefined) session.selectTab(tab);
+                if (tab === undefined) return;
+                const order = commands.grid.tabs.map((each) => each.id);
+                slide.move(tabSlide(order, session.tab?.id ?? null, tab.id), () =>
+                  session.selectTab(tab),
+                );
               }}
               onReselect={session.zoomOut}
               onAction={() => {}}

@@ -35,6 +35,7 @@ import {
   workspaceHref,
   type WorkspaceAction,
 } from "./entry";
+import { useContentSlide } from "./content-slide";
 import { gridView, type WorktreeChoice } from "./grid";
 import { readGridState, useGridState } from "./grid-store";
 import { killState, staleKill } from "./kill-state";
@@ -44,6 +45,7 @@ import { useSavedView, useSavedViews } from "./saved-views";
 import { usePanePreviews, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
 import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
+import { workspaceSlide } from "./slide";
 import { worktreeMenu, type WorktreeMenu } from "./worktree-menu";
 import { zoomStep } from "./zoom-step";
 
@@ -181,17 +183,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
-  const replaceWith = (
+  // The next Workspace's content slides in from where the sheet lists it, below this one or above.
+  const slide = useContentSlide();
+  const replaceWith = (next: WorkspaceRow, action?: WorkspaceAction) =>
+    slide.leave(
+      workspaceSlide(
+        rows.map((each) => each.key),
+        key,
+        next.key,
+      ),
+      () => replaceNow(next, action),
+    );
+  const replaceNow = (
     { machineId: nextMachine, workspace: { id: nextId } }: WorkspaceRow,
     action?: WorkspaceAction,
-  ) => {
+  ): boolean => {
     // What is listed as the sheet goes, not as it was picked: a Workspace gone meanwhile would
     // replace this one only to leave for Home.
     const now = client.getSnapshot();
-    if (workspaceView(now, nextMachine, nextId, null).kind === "gone") return;
+    if (workspaceView(now, nextMachine, nextId, null).kind === "gone") return false;
     // This Workspace's own place on the app's stack, which another screen may be on top of by now.
     const stack = navigation.getState();
-    if (stack === undefined || !stack.routes.some((each) => each.key === route.key)) return;
+    if (stack === undefined || !stack.routes.some((each) => each.key === route.key)) return false;
     const pane = restoredPane(now, nextMachine, nextId, views.get(nextMachine, nextId));
     const href = workspaceHref(nextMachine, nextId, { action, instant: true, pane });
     navigation.dispatch({
@@ -204,6 +217,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     // would push the Pane over the canvas showing. A link to the Workspace while this one is on
     // top would open inside this one, so the replace goes first.
     if (pane !== null && action === undefined) router.navigate(href, { withAnchor: true });
+    return true;
   };
   const switchTo = (next: WorkspaceRow, action?: WorkspaceAction) => {
     if (!sheetUp.current) return replaceWith(next, action);

@@ -16,6 +16,7 @@ import type {
 } from "@/shared/machines/model";
 
 import { pruneCommands } from "./command-store";
+import { SlideContext, type ContentSlide } from "./content-slide";
 import { restoredPane, WORKSPACE_ROUTE, workspaceHref, workspaceScreenOptions } from "./entry";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
@@ -156,12 +157,24 @@ function Home() {
   return null;
 }
 
+/** The way each Workspace switch slid the content, with no slide drawn. */
+let slides: (string | null)[] = [];
+const slide: ContentSlide = {
+  move: (_direction, apply) => apply(),
+  leave: (direction, replace) => {
+    slides.push(direction);
+    replace();
+  },
+};
+
 function WorkspaceLayout() {
   return (
-    <WorkspaceProvider>
-      <Probe />
-      <Stack screenOptions={{ headerShown: false }} />
-    </WorkspaceProvider>
+    <SlideContext value={{ slide, stage: null }}>
+      <WorkspaceProvider>
+        <Probe />
+        <Stack screenOptions={{ headerShown: false }} />
+      </WorkspaceProvider>
+    </SlideContext>
   );
 }
 
@@ -227,6 +240,7 @@ beforeEach(() => {
   sessions.clear();
   mounts = [];
   canvases = [];
+  slides = [];
 });
 
 it.each([
@@ -391,6 +405,19 @@ describe("a switch from the Workspaces sheet", () => {
     // Once in, it animates its way out again.
     await act(async () => workspaceScreens()[0].props.onAppear?.());
     expect(workspaceScreens().map((each) => each.props.stackAnimation)).toEqual(["default"]);
+  });
+
+  it("slides the content up for a Workspace listed below, and down for one above", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+    await switchTo("a", "c");
+    await act(async () => sessions.get("a")!.sheetGone());
+    await act(async () => sessions.get("c")!.openWorkspaces());
+    await switchTo("c", "b");
+    await act(async () => sessions.get("c")!.sheetGone());
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    expect(slides).toEqual(["up", "down"]);
   });
 
   it("takes the first Workspace picked, not a second tap", async () => {

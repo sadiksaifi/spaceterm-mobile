@@ -3,7 +3,7 @@ import { VStack } from "@expo/ui/swift-ui";
 import { frame } from "@expo/ui/swift-ui/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
 import type { ReactNode } from "react";
-import { StyleSheet, useColorScheme, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
@@ -12,13 +12,15 @@ import { NavigationSubtitle } from "@/modules/navigation-subtitle";
 import { PillBar } from "@/modules/pill-bar/swift-ui";
 import { useColors } from "@/shared/theme/colors";
 
-import { EdgeFade } from "./components/edge-fade";
 import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
 import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, barFade, HeaderInset, headerText, moreMenu, useCanvasFade } from "./frame-model";
+import { useContentSlide } from "./content-slide";
+import { BarInset, HeaderInset, headerText, moreMenu } from "./frame-model";
 import { useWorkspace } from "./session";
+import { SlideStage } from "./slide-stage";
+import { tabSlide } from "./slide";
 import { text } from "./text";
 
 /** The bar's height from the mockups. */
@@ -40,15 +42,13 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const { commands, alerts, row, zoomed, picking } = session;
   const insets = useSafeAreaInsets();
   const colors = useColors();
-  // The system background, which a gradient takes as a plain color.
-  const background = useColorScheme() === "dark" ? "#000000" : "#FFFFFF";
   const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
   const connected = session.view.kind === "tabs";
   const header = headerText(session);
   const menu = moreMenu(session);
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
-  const fading = useCanvasFade(session);
+  const slide = useContentSlide();
 
   // Back cancels Split Right or Split Down rather than leave the Workspace.
   usePreventRemove(picking !== null, () => session.pickSplit(null));
@@ -136,17 +136,18 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       <View style={styles.fill}>
         {/* A provider here measures this view's safe area, which takes in the header. */}
         {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
-        <View
-          style={styles.fill}
-          pointerEvents={covered ? "none" : "auto"}
-          accessibilityElementsHidden={covered}
-          importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
-        >
-          <SafeAreaProvider style={styles.fill}>
-            <Insets bar={bottom + BAR_HEIGHT}>{children}</Insets>
-          </SafeAreaProvider>
-        </View>
-        {fading && <EdgeFade edge="bottom" color={background} {...barFade(bottom + BAR_HEIGHT)} />}
+        <SlideStage>
+          <View
+            style={styles.fill}
+            pointerEvents={covered ? "none" : "auto"}
+            accessibilityElementsHidden={covered}
+            importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
+          >
+            <SafeAreaProvider style={styles.fill}>
+              <Insets bar={bottom + BAR_HEIGHT}>{children}</Insets>
+            </SafeAreaProvider>
+          </View>
+        </SlideStage>
         {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
         {covered && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
@@ -189,7 +190,11 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                 }}
                 onSelect={(key) => {
                   const tab = commands.grid.tabs.find((each) => each.id === key);
-                  if (tab !== undefined) session.selectTab(tab);
+                  if (tab === undefined) return;
+                  const order = commands.grid.tabs.map((each) => each.id);
+                  slide.move(tabSlide(order, session.tab?.id ?? null, tab.id), () =>
+                    session.selectTab(tab),
+                  );
                 }}
                 onReselect={session.zoomOut}
                 onAction={() => {}}

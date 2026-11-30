@@ -1,13 +1,18 @@
 import type { NativeStackNavigationOptions } from "expo-router";
 import { useIsFocused, useLocalSearchParams, useNavigation, useRoute } from "expo-router";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+
+import { useSliding } from "./content-slide";
 
 import PaneScreen from "./pane-screen";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
 
-/** `leaving`: set as the Workspace takes the screen away at once, which then fades out. */
-type Params = { paneId: string; enter?: PaneEnter; leaving?: "fade" };
+/**
+ * `leaving`: set as the Workspace takes the screen away at once, which then fades out, or goes at
+ * once under a slide's picture.
+ */
+type Params = { paneId: string; enter?: PaneEnter; leaving?: "fade" | "none" };
 
 /**
  * A Pane's screen, zoomed in from its tile. It reports itself to the Workspace as it comes on
@@ -25,6 +30,12 @@ export default function PaneRoute() {
   // The Pane as shown last, which stays on screen on its way out.
   const [last, setLast] = useState(listed);
   if (listed !== undefined && listed !== last) setLast(listed);
+  // Read as the Workspace takes the screen away, in an effect of its own, which runs after this.
+  const isSliding = useSliding();
+  const sliding = useRef(false);
+  useEffect(() => {
+    sliding.current = isSliding;
+  }, [isSliding]);
 
   const leave = (animated: boolean) => {
     const pop = () =>
@@ -35,8 +46,9 @@ export default function PaneRoute() {
         target: navigation.getState()?.key,
       });
     if (animated) return pop();
-    // It shows already what it leaves for, so the fade hides the screen under it drawing late.
-    navigation.setParams({ leaving: "fade" } as never);
+    // It shows already what it leaves for, so the fade hides the screen under it drawing late. A
+    // slide's picture hides it already, and the way out would show as the picture leaves.
+    navigation.setParams({ leaving: sliding.current ? "none" : "fade" } as never);
     requestAnimationFrame(pop);
   };
   // Every Pane screen that comes on top reports itself, one whose Pane closed before it came in
@@ -75,14 +87,16 @@ export function paneOptions({
   return {
     presentation: over && process.env.EXPO_OS === "android" ? "transparentModal" : "card",
     animation:
-      leaving === "fade" || enter === "fade"
-        ? "fade"
-        : enter === "none"
-          ? "none"
-          : enter === "right"
-            ? "slide_from_right"
-            : enter === "down"
-              ? "slide_from_bottom"
-              : "default",
+      leaving === "none"
+        ? "none"
+        : leaving === "fade" || enter === "fade"
+          ? "fade"
+          : enter === "none"
+            ? "none"
+            : enter === "right"
+              ? "slide_from_right"
+              : enter === "down"
+                ? "slide_from_bottom"
+                : "default",
   };
 }

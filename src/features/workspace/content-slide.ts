@@ -21,8 +21,10 @@ export type TileFit = { anchor: number; scale: number };
 /**
  * A move under way, over a picture of what showed: a slide, which leaves as the content comes in,
  * or a Pane screen's zoom out, which shrinks into `tile` on the canvas, or fades with no tile.
+ * `move` is the move that asked for it, which its end reports.
  */
-export type Slide =
+export type Slide = { move: number } & SlideMotion;
+export type SlideMotion =
   | { kind: "slide"; direction: SlideDirection; size: Size }
   | { kind: "shrink"; size: Size; tile: Rect | null; fit: TileFit };
 
@@ -51,7 +53,8 @@ export type StageState = {
   offset: SharedValue<{ x: number; y: number }>;
   progress: SharedValue<number>;
   size: RefObject<Size | null>;
-  onEnd: () => void;
+  /** The slide of `move` has come to rest. */
+  onEnd: (move: number) => void;
 };
 
 /** Without a provider, a switch only happens. */

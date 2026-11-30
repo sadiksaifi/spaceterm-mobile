@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
-import { Stack, useIsFocused } from "expo-router";
+import { router, Stack, useIsFocused } from "expo-router";
 import { act, renderRouter, screen } from "expo-router/testing-library";
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -246,6 +246,7 @@ async function open(client: MachineClient, url: string) {
       },
       "workspace/[machineId]/[workspaceId]/index": RecordedCanvas,
       "workspace/[machineId]/[workspaceId]/pane/[paneId]": PaneRoute,
+      "settings/machines/[machineId]": () => null,
     },
     { initialUrl: url },
   );
@@ -315,6 +316,59 @@ it("keeps a split under way through a switch away and back, and its refusal for 
 
   await act(async () => machine.answerSplit({ kind: "failed" }));
   expect(sessions.get("a")!.commands.failure).toMatchObject({ command: "new-pane", side: "right" });
+});
+
+it("does not follow a split answered while another Workspace showed, back in its Workspace", async () => {
+  const machine = fakeClient();
+  machine.publish("connected", [tab("ta", "a1")]);
+  await open(machine.client, `/workspace/${machine.id}/a`);
+  await act(async () => {
+    const a = sessions.get("a")!;
+    a.split(a.tab!.panes[0], "right");
+  });
+  await switchTo("a", "b");
+  await act(async () => machine.answerSplit({ kind: "done", pane: "a3" }));
+  await act(async () => machine.publish("connected", [tab("ta", "a1", "a3")]));
+  await switchTo("b", "a");
+  await nextFrame();
+
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+  expect(sessions.get("a")!.only).toBeNull();
+});
+
+it("keeps a Tab's saved zoom on Back from Machine Settings to the canvas, under the Machine's state", async () => {
+  const machine = fakeClient();
+  const tabs = [tab("ta", "a1", "a2"), tab("tz", "z1", "z2")];
+  machine.publish("connected", tabs);
+  await open(machine.client, `/workspace/${machine.id}/a`);
+  await act(async () => views.zoom(machine.id, "a", "tz", "z2"));
+
+  await act(async () => machine.publish("not-connected", tabs));
+  await act(async () => sessions.get("a")!.switchTab("tz"));
+  await act(async () => sessions.get("a")!.onMachineSettings());
+  expect(screen).toHavePathname(`/settings/machines/${machine.id}`);
+  await act(async () => router.back());
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+  expect(views.get(machine.id, "a").zoom).toEqual({ tz: "z2" });
+
+  await act(async () => machine.publish("connected", tabs));
+  await nextFrame();
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/z2`);
+});
+
+it("keeps the selected Tab's saved zoom as another Tab's Pane screen goes back to the canvas", async () => {
+  const machine = fakeClient();
+  const tabs = [tab("ta", "a1", "a2"), tab("tz", "z1", "z2")];
+  machine.publish("connected", tabs);
+  await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+  await act(async () => views.zoom(machine.id, "a", "tz", "z2"));
+
+  await act(async () => machine.publish("not-connected", tabs));
+  await act(async () => sessions.get("a")!.switchTab("tz"));
+  // The system's own Back, as the edge swipe, takes Tab ta's Pane screen away.
+  await act(async () => router.back());
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+  expect(views.get(machine.id, "a").zoom).toEqual({ ta: "a1", tz: "z2" });
 });
 
 it.each([

@@ -182,3 +182,52 @@ describe("a zoom out", () => {
     expect(shown.sliding).toBe(false);
   });
 });
+
+describe("a zoom out and a Tab switch", () => {
+  const zoomOut = () =>
+    act(async () => shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, () => {}));
+  const frame = () => act(async () => jest.advanceTimersByTime(16));
+
+  it("gives the stage, and touch, to a Tab switch asked while the zoom out waits for its tile", async () => {
+    await renderStage();
+    await zoomOut();
+    await runNative();
+    await frame();
+
+    // A Tab is tapped before the zoom out has given up on its tile.
+    await act(async () => move("left", () => void mockNative.push("apply")));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "apply"]);
+    // The zoom out stops waiting, and starts nothing over the Tab's slide.
+    for (let each = 0; each < 8; each += 1) await frame();
+    await frames();
+    await act(async () => mockEnd(true));
+    await runNative();
+
+    expect(mockNative).toEqual(["take", "take", "apply", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("lets a zoom out's fade, ending after a Tab switch took over, leave the slide alone", async () => {
+    await renderStage();
+    await zoomOut();
+    await runNative();
+    for (let each = 0; each < 8; each += 1) await frame();
+    await frames();
+    const fadeEnd = mockEnd;
+
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+    // The fade, which the switch cancelled, reports its end late.
+    await act(async () => fadeEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take"]);
+    expect(shown.sliding).toBe(true);
+
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+});

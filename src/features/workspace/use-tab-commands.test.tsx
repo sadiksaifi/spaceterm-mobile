@@ -68,7 +68,7 @@ async function render(
 ) {
   const onKill = jest.fn();
   const onOpened = jest.fn<(tab: Tab) => void>();
-  const onSplit = jest.fn<(tab: Tab, pane: Pane, side: string, from: SplitView) => void>();
+  const onSplit = jest.fn<(pane: Pane | null, side: string, from: SplitView) => void>();
   const machineId = `mac-${(machines += 1)}`;
   const full: TabClient = {
     newTab: async () => ({ kind: "done", tab: "new" }),
@@ -455,7 +455,7 @@ describe("New Pane", () => {
 
     await rerender({ listed: workspace([idle, grown]) });
     expect(onSplit).toHaveBeenCalledTimes(1);
-    expect(onSplit).toHaveBeenCalledWith(grown, added, "right", zoomedIn);
+    expect(onSplit).toHaveBeenCalledWith(added, "right", zoomedIn);
     await rerender({ listed: workspace([idle, { ...grown }]) });
     expect(onSplit).toHaveBeenCalledTimes(1);
   });
@@ -469,7 +469,7 @@ describe("New Pane", () => {
     await act(async () => result.current.newPane(single, first, "down"));
     const split = { ...single, panes: [first, added] };
     await rerender({ listed: workspace([idle, split]) });
-    expect(onSplit).toHaveBeenCalledWith(split, added, "down", { tab: single.id, pane: null });
+    expect(onSplit).toHaveBeenCalledWith(added, "down", { tab: single.id, pane: null });
   });
 
   it("stays put after a split on a canvas of several Panes", async () => {
@@ -490,11 +490,12 @@ describe("New Pane", () => {
     await act(async () => result.current.newPane(busy, first, "right"));
     await rerender({ listed: workspace([idle, busy]), shows: { tab: idle.id, pane: null } });
     await rerender({ listed: workspace([idle, grown]), shows: { tab: idle.id, pane: null } });
-    expect(onSplit).not.toHaveBeenCalled();
+    expect(onSplit).toHaveBeenCalledTimes(1);
+    expect(onSplit).toHaveBeenCalledWith(null, "right", zoomedIn);
 
     // The split was let go of: coming back to the Pane does not follow it later.
     await rerender({ listed: workspace([idle, { ...grown }]), shows: zoomedIn });
-    expect(onSplit).not.toHaveBeenCalled();
+    expect(onSplit).toHaveBeenCalledTimes(1);
   });
 
   it("stays on the canvas the person zoomed out to before the Machine listed the Pane", async () => {
@@ -504,7 +505,8 @@ describe("New Pane", () => {
 
     await act(async () => result.current.newPane(busy, first, "right"));
     await rerender({ listed: workspace([idle, grown]), shows: { tab: busy.id, pane: null } });
-    expect(onSplit).not.toHaveBeenCalled();
+    expect(onSplit).toHaveBeenCalledTimes(1);
+    expect(onSplit).toHaveBeenCalledWith(null, "right", zoomedIn);
   });
 
   it("does not follow on Try Again once the person has left the Pane screen", async () => {

@@ -240,6 +240,30 @@ describe("a split from a Pane screen", () => {
     expect(mockRouter.replace).not.toHaveBeenCalled();
     expect(mockRouter.push).not.toHaveBeenCalled();
   });
+
+  it("stays while the Workspaces sheet is still going down", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.closeWorkspaces());
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("stays under the Machine's state", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")], "reconnecting"));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
 });
 
 describe("a split from a Tab of one Pane", () => {
@@ -258,6 +282,41 @@ describe("a split from a Tab of one Pane", () => {
     await machine.rerender();
     await act(async () => mockTransitionEnd.forEach((end) => end({ data: { closing: false } })));
     expect(session.only).toBeNull();
+  });
+
+  describe("whose new Pane's screen does not come", () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+    const wait = (ms: number) => act(async () => jest.advanceTimersByTime(ms));
+
+    it("shows the canvas once the new Pane goes unlisted, and another Pane comes", async () => {
+      const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+      await act(async () => session.split(pane("a1"), "right"));
+      // The Machine closed the new Pane before this device saw it listed.
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await act(async () => machine.publish([tab("t1", "a1", "a4")]));
+      await wait(2000);
+
+      expect(mockRouter.push).not.toHaveBeenCalled();
+      expect(session.only).toBeNull();
+    });
+
+    it("shows the canvas once the new Pane's screen has not come in for a while", async () => {
+      const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+      await act(async () => session.split(pane("a1"), "right"));
+      await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+      await wait(2900);
+      expect(session.only?.id).toBe("a1");
+
+      await wait(100);
+      expect(session.only).toBeNull();
+    });
   });
 
   it("shows the canvas for a second Pane listed after the split was refused", async () => {

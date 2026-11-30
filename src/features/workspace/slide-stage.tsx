@@ -18,6 +18,7 @@ import {
   type Rect,
   type Size,
   type Slide,
+  type SlideMotion,
   type StageState,
   type ViewHandle,
 } from "./content-slide";
@@ -61,7 +62,11 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     }
   };
   const clear = () => source.current?.clear().catch(() => {}) ?? Promise.resolve();
-  /** Moves asked, the one moving now, and whether its motion is under way. */
+  /**
+   * Moves asked, the one moving now, and whether its motion is under way. The move asked last owns
+   * the picture: a move that waited while another was asked does nothing more, and the end of a
+   * motion counts only for the move showing.
+   */
   const asked = useRef(0);
   const shown = useRef(0);
   const sliding = useRef(false);
@@ -74,13 +79,13 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       setSlide(null);
     });
   /** Starts `next`, the move `move` asked for, over its picture. */
-  const start = (move: number, next: Slide) => {
+  const start = (move: number, next: SlideMotion) => {
     cancelAnimation(progress);
     progress.value = 0;
     offset.value = next.kind === "slide" ? slideStart(next.direction, next.size) : ZERO;
     shown.current = move;
     sliding.current = true;
-    setSlide(next);
+    setSlide({ ...next, move });
   };
 
   const value = {
@@ -118,11 +123,14 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
             if (!sliding.current) end();
             return;
           }
+          // A move asked meanwhile has taken its own picture over this one, and owns the stage.
           let tile = early;
           for (let tries = 0; tile === null && tries < PLACE_TRIES; tries += 1) {
             await nextFrame();
+            if (asked.current !== move) return;
             tile = await place();
           }
+          if (asked.current !== move) return;
           start(move, { kind: "shrink", size: taken, tile, fit });
         });
       },
@@ -134,7 +142,9 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       offset,
       progress,
       size,
-      onEnd: () => {
+      onEnd: (move: number) => {
+        // A move started since has cancelled this one's motion, which may still report its end.
+        if (move !== shown.current) return;
         sliding.current = false;
         // A move asked since has its picture up, or soon, and ends what is left.
         if (asked.current === shown.current) end();
@@ -188,6 +198,9 @@ function Stage({ stage, children }: { stage: StageState; children: ReactNode }) 
       fade.value = 1;
       return;
     }
+    // A move that takes over from another starts with its picture whole.
+    cancelAnimation(fade);
+    fade.value = 1;
     shape.value =
       slide.kind === "shrink" && slide.tile !== null
         ? { size: slide.size, tile: slide.tile, ...slide.fit }
@@ -196,9 +209,10 @@ function Stage({ stage, children }: { stage: StageState; children: ReactNode }) 
     // picture covers it until then, and the move starts once the frames come steadily.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
+        const { move } = slide;
         const done = (finished?: boolean) => {
           "worklet";
-          if (finished) scheduleOnRN(onEnd);
+          if (finished) scheduleOnRN(onEnd, move);
         };
         if (slide.kind === "slide") {
           const horizontal = slide.direction === "left" || slide.direction === "right";

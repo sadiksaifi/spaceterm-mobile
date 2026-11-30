@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 
-import type { MachineClient, PaneScreen } from "@/shared/machines/model";
+import type { MachineClient, MachinesSnapshot, PaneScreen } from "@/shared/machines/model";
 
 /** How long a card's screen stands before it is read again. */
 export const PREVIEW_EVERY = 2000;
@@ -23,29 +23,50 @@ const NONE: Screens = {};
 /**
  * The last screen read of each Pane, by Machine and Pane, above any one Workspace. Another
  * Workspace from the Workspaces sheet shows these at once while its own first read is under way.
+ * It holds only Panes a paired Machine lists: see `pruneScreens`.
  */
 const lastRead = new Map<string, PaneScreen>();
 const at = (machineId: string, pane: string) => `${machineId}/${pane}`;
 
-const remember = (machineId: string, answer: Screens) =>
-  Object.entries(answer).forEach(([id, screen]) => lastRead.set(at(machineId, id), screen));
+/** Keeps the screens in `answer` of Panes in `listed`. */
+const remember = (machineId: string, answer: Screens, listed: ReadonlySet<string>) =>
+  Object.entries(answer).forEach(([id, screen]) => {
+    if (listed.has(id)) lastRead.set(at(machineId, id), screen);
+  });
+
+/** Every Pane `snapshot` lists for `machineId`, as it lists them now or kept them from before. */
+const listedBy = (snapshot: MachinesSnapshot, machineId: string): ReadonlySet<string> =>
+  new Set(
+    snapshot.machines
+      .find((each) => each.id === machineId)
+      ?.workspaces?.flatMap((each) => each.tabs.flatMap((tab) => tab.panes.map(({ id }) => id))),
+  );
+
+/** Lets go of the last screens of Panes `snapshot` no longer lists, and of unpaired Machines. */
+export function pruneScreens(snapshot: MachinesSnapshot) {
+  if (snapshot.starting) return;
+  const listed = new Set(
+    snapshot.machines.flatMap((machine) =>
+      [...listedBy(snapshot, machine.id)].map((pane) => at(machine.id, pane)),
+    ),
+  );
+  for (const each of lastRead.keys()) {
+    if (!listed.has(each)) lastRead.delete(each);
+  }
+}
 
 /**
- * Reads the screens of `panes` before their Workspace shows. `listed` is every Pane the Machine
- * lists; the last screens of its other Panes go.
+ * Reads the screens of `panes` before their Workspace shows, and keeps those of the Panes the
+ * Machine still lists once they arrive.
  */
 export async function readAhead(
-  client: Pick<MachineClient, "panePreviews">,
+  client: Pick<MachineClient, "panePreviews" | "getSnapshot">,
   machineId: string,
   panes: readonly string[],
-  listed: readonly string[],
 ) {
-  const kept = new Set(listed.map((pane) => at(machineId, pane)));
-  for (const each of lastRead.keys()) {
-    if (each.startsWith(`${machineId}/`) && !kept.has(each)) lastRead.delete(each);
-  }
   if (panes.length === 0) return;
-  remember(machineId, await client.panePreviews(machineId, panes).catch(() => NONE));
+  const answer = await client.panePreviews(machineId, panes).catch(() => NONE);
+  remember(machineId, answer, listedBy(client.getSnapshot(), machineId));
 }
 
 /**
@@ -107,7 +128,7 @@ export function usePanePreviews(
         const more = first ? missing(ids) : [];
         const answer = await panePreviews(machineId, [...ids, ...more]).catch(() => NONE);
         if (stopped) return;
-        remember(machineId, answer);
+        remember(machineId, answer, new Set(listedNow()));
         apply(answer);
         const fresh = Date.now() - since < FRESH_FOR && ids.some((id) => !written(answer[id]));
         timer = setTimeout(() => read(false), fresh ? FRESH_EVERY : PREVIEW_EVERY);

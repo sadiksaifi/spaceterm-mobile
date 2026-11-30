@@ -12,14 +12,7 @@ import type {
   Worktree,
 } from "@/shared/machines/model";
 
-import {
-  answerCommand,
-  expired,
-  failureListed,
-  readCommands,
-  toggled,
-  useCommands,
-} from "./command-store";
+import { answerCommand, expireCommands, readCommands, toggled, useCommands } from "./command-store";
 import { closePaneStep, closeTabStep, gridView, pick, type GridState, type GridView } from "./grid";
 import { useGridState } from "./grid-store";
 
@@ -168,19 +161,12 @@ export function useTabCommands({
   // As of the last event rather than the last render.
   const underway = (failure: TabFailure) =>
     readCommands(machineId, workspace.id).underway.has(flightId(failure));
-  // A refusal whose Try Again is no longer safe goes, as the person may be looking at it.
+  // The store lets a refusal go once Try Again is no longer safe; this shows it going on time.
   useEffect(() => {
-    const { failure: shown, expires } = commands;
-    if (shown === null || expires === null) return;
-    const timer = setTimeout(
-      () =>
-        changeHere((current) =>
-          current.failure === shown ? { ...current, failure: null, expires: null } : current,
-        ),
-      expires - Date.now(),
-    );
+    if (commands.expires === null) return;
+    const timer = setTimeout(expireCommands, commands.expires - Date.now());
     return () => clearTimeout(timer);
-  }, [commands, changeHere]);
+  }, [commands.expires]);
   const markClosing = (id: string, sent: boolean) =>
     changeHere((all) => ({ ...all, closing: toggled(all.closing, id, sent) }));
   // The Machine answers a Kill before it stops listing the Workspace. A Kill it did not refuse
@@ -349,9 +335,7 @@ export function useTabCommands({
   };
 
   const failure =
-    commands.failure !== null && failureListed(workspace, commands.failure)
-      ? commands.failure
-      : null;
+    commands.failure !== null && stillListed(workspace, commands.failure) ? commands.failure : null;
 
   // An alert asks about the Tab or Pane as it was then. Once that has gone or changed, or the
   // Machine has left, the alert closes, as its answer would act on something the person has not
@@ -387,12 +371,10 @@ export function useTabCommands({
     },
     cancel: () => change((current) => ({ ...current, alert: null })),
     retry(shown) {
-      if (shown !== failure) return;
-      const stale = expired(readCommands(machineId, workspace.id), Date.now());
+      // An earlier render's Try Again does nothing once the store no longer holds its refusal: it
+      // was dismissed, or it expired, past which sending it again could run it twice.
+      if (shown !== failure || readCommands(machineId, workspace.id).failure !== shown) return;
       changeHere((current) => ({ ...current, failure: null, expires: null }));
-      // Its answer can no longer be recovered, so sending it again could run it twice. Only a new
-      // New Tab or split from the person sends another.
-      if (stale) return;
       switch (shown.command) {
         case "close-tab": {
           const tab = listedTab(shown.tab.id);
@@ -478,4 +460,23 @@ function current(workspace: Workspace, alert: TabAlert): TabAlert | null {
   const pane = tab.panes.find((each) => each.id === alert.pane.id);
   if (pane === undefined || pane.revision !== alert.pane.revision) return null;
   return pane.name === alert.pane.name ? alert : { ...alert, tab, pane };
+}
+
+/** A refusal for a Tab or Pane that has gone offers nothing to try again. */
+function stillListed(workspace: Workspace, failure: TabFailure): boolean {
+  if (failure.command === "new-tab" || failure.command === "switch") {
+    const { worktree } = failure;
+    // A Tab for a Worktree that is gone would open in another, so its failure goes too.
+    return (
+      worktree === null ||
+      (workspace.repository?.worktrees.some((each) => each.path === worktree.path) ?? false)
+    );
+  }
+  if (!("tab" in failure)) return true;
+  const tab = workspace.tabs.find((each) => each.id === failure.tab.id);
+  if (tab === undefined) return false;
+  // A split whose Pane is gone has nothing to split; if it ran, its Pane is listed already.
+  if (failure.command === "new-pane")
+    return tab.panes.some((each) => each.id === failure.source.id);
+  return failure.command !== "close-pane" || tab.panes.some((each) => each.id === failure.pane.id);
 }

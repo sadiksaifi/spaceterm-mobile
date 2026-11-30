@@ -10,6 +10,7 @@ import type {
   Workspace,
 } from "@/shared/machines/model";
 
+import { readCommands } from "./command-store";
 import { useTabCommands, type KillState, type SplitView, type TabClient } from "./use-tab-commands";
 
 const MAIN = "/srv/api";
@@ -541,6 +542,21 @@ describe("New Pane", () => {
   });
 });
 
+describe("Try Again from an earlier render", () => {
+  it("does nothing once the person dismissed the refusal", async () => {
+    const newPane = jest.fn<TabClient["newPane"]>(async () => ({ kind: "failed" }));
+    const { result } = await render({ newPane });
+
+    await act(async () => result.current.newPane(busy, busy.panes[0], "right"));
+    const shown = result.current.failure!;
+    const { retry } = result.current;
+    await act(async () => result.current.dismissFailure(shown));
+    await act(async () => retry(shown));
+
+    expect(newPane).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a split's failure past the Machine's memory of its answer", () => {
   const failedPane = async (): Promise<NewPaneResult> => ({ kind: "failed" });
   // The native edit journal recovers a lost edit's answer for 30 minutes.
@@ -562,6 +578,21 @@ describe("a split's failure past the Machine's memory of its answer", () => {
 
     expect(newPane).toHaveBeenCalledTimes(1);
     expect(result.current.failure).toBeNull();
+  });
+
+  it("goes once past its time after the person left its Workspace", async () => {
+    const { result, rerender, machineId } = await render({ newPane: failedPane });
+    await act(async () => result.current.newPane(busy, busy.panes[0], "right"));
+    await rerender({ listed: workspace([idle], "other") });
+
+    const now = jest.spyOn(Date, "now").mockReturnValue(Date.now() + WINDOW);
+    try {
+      expect(readCommands(machineId, "w").failure).toBeNull();
+      await rerender({ listed: workspace([idle, busy]) });
+      expect(result.current.failure).toBeNull();
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("goes by itself while it shows", async () => {
@@ -616,7 +647,7 @@ describe("New Tab", () => {
     expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), fix, true);
   });
 
-  it("drops a New Tab failure whose Worktree is gone, rather than open the Tab elsewhere", async () => {
+  it("offers no Try Again for New Tab while its Worktree is not listed", async () => {
     const newTab = jest.fn<TabClient["newTab"]>(async () => ({ kind: "failed" }));
     const tabs = [idle, tab("f", undefined, FIX)];
     const { result, rerender } = await render({ newTab }, tabs);
@@ -631,8 +662,13 @@ describe("New Tab", () => {
     gone.repository = { root: MAIN, worktrees: [{ path: MAIN, name: "main" }] };
     await rerender({ listed: gone });
     expect(result.current.failure).toBeNull();
+    // Rather than open the Tab in another Worktree.
     await act(async () => result.current.retry(shown));
     expect(newTab).toHaveBeenCalledTimes(1);
+
+    // A list can leave the Worktrees out for a while, as while Git is still read.
+    await rerender({ listed: workspace(tabs) });
+    expect(result.current.failure).toBe(shown);
   });
 
   it("keeps a Workspace's New Tab failure for when the person comes back to it", async () => {

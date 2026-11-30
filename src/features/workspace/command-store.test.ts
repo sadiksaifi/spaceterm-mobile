@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { MachinesSnapshot, Pane, Tab, Workspace } from "@/shared/machines/model";
 
@@ -57,22 +57,23 @@ describe("the commands kept for a Workspace", () => {
     expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
   });
 
-  it("let go of a refusal with nothing left to try again, or past its time", () => {
+  it("keep a refusal while the list leaves out what it names, until its time", () => {
     const mac = machine();
-    const listed = [workspace("w", [tab("t", "a1", "a2")])];
     const split = { command: "new-pane", tab: tab("t", "a1", "a2"), source: pane("a2") } as const;
-    send(mac, "new-pane/t");
-    answerCommand(mac, "w", "new-pane/t", { ...split, side: "right" }, 100);
-
-    pruneCommands(snapshot(mac, listed), 99);
-    expect(readCommands(mac, "w").failure).not.toBeNull();
-    pruneCommands(snapshot(mac, listed), 100);
-    expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
-
-    send(mac, "new-pane/t");
-    answerCommand(mac, "w", "new-pane/t", { ...split, side: "right" }, null);
+    send(mac, "new-pane/t", "a2");
+    // The Machine stops listing the Pane before it answers.
     pruneCommands(snapshot(mac, [workspace("w", [tab("t", "a1")])]), 0);
-    expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
+    answerCommand(mac, "w", "new-pane/t", { ...split, side: "right" }, Date.now() + 1000);
+    pruneCommands(snapshot(mac, [workspace("w", [])]), 0);
+    expect(readCommands(mac, "w").failure).toMatchObject({ command: "new-pane" });
+
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
+    try {
+      // Read past its time, with no list or change since.
+      expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
+    } finally {
+      later.mockRestore();
+    }
   });
 
   it("let go of a Workspace the Machine stops listing, which takes no late answer", () => {

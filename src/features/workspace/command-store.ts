@@ -7,14 +7,18 @@ import type { TabFailure } from "./use-tab-commands";
 /**
  * A Workspace's Tab and Pane commands that outlive its screen, which a switch to another Workspace
  * replaces: a command the Machine has not answered still holds back a second one, and its refusal
- * still offers Try Again when the person comes back.
+ * still offers Try Again when the person comes back. A refusal past its `expires` goes when it is
+ * next read or the store next changes, shown or not.
  */
 export type CommandState = {
   /** The commands under way, one per target. */
   underway: ReadonlySet<string>;
   /** The Tabs and Panes a close was sent for, until the Machine refuses it or stops listing them. */
   closing: ReadonlySet<string>;
-  /** The last refusal, until Try Again or Cancel. */
+  /**
+   * The last refusal, until Try Again, Cancel, or `expires`. It is kept while what it names is not
+   * listed, as a list can leave things out for a while; the screen offers no Try Again meanwhile.
+   */
   failure: TabFailure | null;
   /** When Try Again of `failure` stops being safe, in milliseconds since the epoch; `null`: never. */
   expires: number | null;
@@ -40,8 +44,35 @@ const notify = () => listeners.forEach((listener) => listener());
 
 /** A Workspace's commands now, for a command that must not run twice. */
 export function readCommands(machineId: string, workspaceId: string): CommandState {
-  return states.get(machineId)?.get(workspaceId) ?? NO_COMMANDS;
+  const state = states.get(machineId)?.get(workspaceId);
+  if (state === undefined || !expired(state, Date.now())) return state ?? NO_COMMANDS;
+  // Read during a render, so whoever else shows it hears after the render.
+  keep(machineId, workspaceId, withoutFailure(state));
+  queueMicrotask(notify);
+  return readCommands(machineId, workspaceId);
 }
+
+/** Lets go of every refusal past its time. Whether any went. */
+function expire(now: number): boolean {
+  let changed = false;
+  // Deleting from a Map while iterating it is safe: deleted entries are skipped.
+  for (const [machineId, workspaces] of states)
+    for (const [workspaceId, state] of workspaces)
+      if (expired(state, now) && keep(machineId, workspaceId, withoutFailure(state)))
+        changed = true;
+  return changed;
+}
+
+/** Lets go of every refusal past its time, for a screen that shows one when it is due. */
+export function expireCommands() {
+  if (expire(Date.now())) notify();
+}
+
+const withoutFailure = (state: CommandState): CommandState => ({
+  ...state,
+  failure: null,
+  expires: null,
+});
 
 /** Keeps `state`, or lets the Workspace go once it holds nothing. Whether anything changed. */
 function keep(machineId: string, workspaceId: string, state: CommandState): boolean {
@@ -64,12 +95,15 @@ export function changeCommands(
   workspaceId: string,
   change: (state: CommandState) => CommandState,
 ) {
-  if (keep(machineId, workspaceId, change(readCommands(machineId, workspaceId)))) notify();
+  const expiredAny = expire(Date.now());
+  if (keep(machineId, workspaceId, change(readCommands(machineId, workspaceId))) || expiredAny)
+    notify();
 }
 
 /**
  * The Machine's answer to command `id`: it is no longer under way, and `failure`, if any, is its
- * refusal until `expires`. A Workspace let go meanwhile, as one killed, takes no late answer.
+ * refusal until `expires`, even when the list no longer names what it was for. A Workspace let go
+ * meanwhile, as one killed, takes no late answer.
  */
 export function answerCommand(
   machineId: string,
@@ -78,72 +112,46 @@ export function answerCommand(
   failure: TabFailure | null,
   expires: number | null,
 ) {
+  let changed = expire(Date.now());
   const state = states.get(machineId)?.get(workspaceId);
-  if (state === undefined) return;
-  const underway = toggled(state.underway, id, false);
-  const next = failure === null ? { ...state, underway } : { ...state, underway, failure, expires };
-  if (keep(machineId, workspaceId, next)) notify();
+  if (state !== undefined) {
+    const underway = toggled(state.underway, id, false);
+    const next =
+      failure === null ? { ...state, underway } : { ...state, underway, failure, expires };
+    if (keep(machineId, workspaceId, next)) changed = true;
+  }
+  if (changed) notify();
 }
 
 /** Whether Try Again of a Workspace's refusal is no longer safe at `now`. */
-export const expired = (state: CommandState, now: number) =>
+const expired = (state: CommandState, now: number) =>
   state.expires !== null && now >= state.expires;
 
 /**
- * Lets go of what each connected Machine's Workspaces no longer need: a close of a Tab or Pane
- * the Machine stopped listing, a refusal with nothing left to try again, and every Workspace the
- * Machine stopped listing or that is no longer paired. A Machine that is not connected keeps all
- * of its own, as its list may be out of date.
+ * Lets go of what each connected Machine's list settles: a close of a Tab or Pane it stopped
+ * listing, every Workspace it stopped listing or that is no longer paired, and refusals past their
+ * time. A Machine that is not connected keeps all of its own, as its list may be out of date.
  */
 export function pruneCommands({ starting, machines }: MachinesSnapshot, now: number) {
   if (starting) return;
-  let changed = false;
-  // Deleting from a Map while iterating it is safe: deleted entries are skipped.
+  let changed = expire(now);
   for (const [machineId, workspaces] of states) {
     const machine = machines.find((each) => each.id === machineId);
     if (machine !== undefined && machine.connection !== "connected") continue;
     for (const [workspaceId, state] of workspaces) {
       const workspace = machine?.workspaces.find((each) => each.id === workspaceId);
-      const next = workspace === undefined ? NO_COMMANDS : settled(state, workspace, now);
+      const next = workspace === undefined ? NO_COMMANDS : withListedCloses(state, workspace);
       if (keep(machineId, workspaceId, next)) changed = true;
     }
   }
   if (changed) notify();
 }
 
-/** `state` without the closes and the refusal `workspace`, as listed now, settles; else itself. */
-function settled(state: CommandState, workspace: Workspace, now: number): CommandState {
+/** `state` without a close of what `workspace` no longer lists; else itself. */
+function withListedCloses(state: CommandState, workspace: Workspace): CommandState {
   const listed = new Set(workspace.tabs.flatMap((tab) => [tab.id, ...tab.panes.map((p) => p.id)]));
   const closing = [...state.closing].filter((id) => listed.has(id));
-  const keepsFailure =
-    state.failure !== null && !expired(state, now) && failureListed(workspace, state.failure);
-  if (closing.length === state.closing.size && keepsFailure === (state.failure !== null))
-    return state;
-  return {
-    ...state,
-    closing: new Set(closing),
-    failure: keepsFailure ? state.failure : null,
-    expires: keepsFailure ? state.expires : null,
-  };
-}
-
-/** A refusal for a Tab or Pane that has gone offers nothing to try again. */
-export function failureListed(workspace: Workspace, failure: TabFailure): boolean {
-  if (failure.command === "new-tab" || failure.command === "switch") {
-    const { worktree } = failure;
-    // A Tab for a Worktree that is gone would open in another, so its failure goes too.
-    return (
-      worktree === null ||
-      (workspace.repository?.worktrees.some((each) => each.path === worktree.path) ?? false)
-    );
-  }
-  if (!("tab" in failure)) return true;
-  const tab = workspace.tabs.find((each) => each.id === failure.tab.id);
-  if (tab === undefined) return false;
-  // A split whose Pane is gone has nothing to split; if it ran, its Pane is listed already.
-  if (failure.command === "new-pane")
-    return tab.panes.some((each) => each.id === failure.source.id);
-  return failure.command !== "close-pane" || tab.panes.some((each) => each.id === failure.pane.id);
+  return closing.length === state.closing.size ? state : { ...state, closing: new Set(closing) };
 }
 
 export function useCommands(

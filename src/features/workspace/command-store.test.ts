@@ -52,34 +52,58 @@ describe("the commands kept for a Workspace", () => {
     answerCommand(mac, "w", "close-pane/a2", null, null);
     expect(readCommands(mac, "w").closing.has("a2")).toBe(true);
 
-    pruneCommands(snapshot(mac, [workspace("w", [tab("t", "a1")])]), 0);
+    pruneCommands(snapshot(mac, [workspace("w", [tab("t", "a1")])]));
     // Nothing is left, so the Workspace holds nothing.
     expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
   });
 
-  it("keep a refusal while the list leaves out what it names, until its time", () => {
+  it("keep a refusal while the list leaves out what it names", () => {
     const mac = machine();
     const split = { command: "new-pane", tab: tab("t", "a1", "a2"), source: pane("a2") } as const;
     send(mac, "new-pane/t", "a2");
     // The Machine stops listing the Pane before it answers.
-    pruneCommands(snapshot(mac, [workspace("w", [tab("t", "a1")])]), 0);
+    pruneCommands(snapshot(mac, [workspace("w", [tab("t", "a1")])]));
     answerCommand(mac, "w", "new-pane/t", { ...split, side: "right" }, Date.now() + 1000);
-    pruneCommands(snapshot(mac, [workspace("w", [])]), 0);
+    pruneCommands(snapshot(mac, [workspace("w", [])]));
     expect(readCommands(mac, "w").failure).toMatchObject({ command: "new-pane" });
+  });
+
+  it("let go of a refusal at its time by the store's own timer, read or not", () => {
+    vi.useFakeTimers();
+    try {
+      const mac = machine();
+      send(mac, "new-tab");
+      answerCommand(mac, "w", "new-tab", { command: "new-tab", worktree: null }, Date.now() + 1000);
+      vi.advanceTimersByTime(999);
+      expect(readCommands(mac, "w").failure).not.toBeNull();
+
+      vi.advanceTimersByTime(1);
+      expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("read the same refusal past its time until the store changes", () => {
+    const mac = machine();
+    send(mac, "new-tab");
+    answerCommand(mac, "w", "new-tab", { command: "new-tab", worktree: null }, Date.now() + 1000);
+    const before = readCommands(mac, "w");
 
     const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
     try {
-      // Read past its time, with no list or change since.
-      expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
+      expect(readCommands(mac, "w")).toBe(before);
+      expect(readCommands(mac, "w")).toBe(before);
     } finally {
       later.mockRestore();
     }
+    expect(readCommands(mac, "w")).toBe(before);
   });
 
   it("let go of a Workspace the Machine stops listing, which takes no late answer", () => {
     const mac = machine();
     send(mac, "new-tab");
-    pruneCommands(snapshot(mac, []), 0);
+    pruneCommands(snapshot(mac, []));
     expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
 
     answerCommand(mac, "w", "new-tab", { command: "new-tab", worktree: null }, null);
@@ -89,14 +113,14 @@ describe("the commands kept for a Workspace", () => {
   it("let go of a Machine no longer paired", () => {
     const mac = machine();
     send(mac, "new-tab");
-    pruneCommands({ starting: false, machines: [] }, 0);
+    pruneCommands({ starting: false, machines: [] });
     expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
   });
 
   it("keep everything while the Machine is not connected", () => {
     const mac = machine();
     send(mac, "new-tab");
-    pruneCommands(snapshot(mac, [], "reconnecting"), 0);
+    pruneCommands(snapshot(mac, [], "reconnecting"));
     expect(readCommands(mac, "w").underway.has("new-tab")).toBe(true);
   });
 });

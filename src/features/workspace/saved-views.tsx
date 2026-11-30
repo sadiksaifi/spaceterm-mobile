@@ -34,7 +34,7 @@ export function SavedViewsProvider({ children }: { children: ReactNode }) {
       for (const workspace of machine.workspaces)
         views.update(machine.id, workspace.id, (saved) => listedZooms(saved, workspace.tabs));
     }
-    pruneCommands(snapshot, Date.now());
+    pruneCommands(snapshot);
   }, [snapshot, views]);
   return <SavedViewsContext value={views}>{children}</SavedViewsContext>;
 }

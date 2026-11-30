@@ -12,7 +12,7 @@ import type {
   Worktree,
 } from "@/shared/machines/model";
 
-import { answerCommand, expireCommands, readCommands, toggled, useCommands } from "./command-store";
+import { answerCommand, expired, readCommands, toggled, useCommands } from "./command-store";
 import { closePaneStep, closeTabStep, gridView, pick, type GridState, type GridView } from "./grid";
 import { useGridState } from "./grid-store";
 
@@ -161,12 +161,11 @@ export function useTabCommands({
   // As of the last event rather than the last render.
   const underway = (failure: TabFailure) =>
     readCommands(machineId, workspace.id).underway.has(flightId(failure));
-  // The store lets a refusal go once Try Again is no longer safe; this shows it going on time.
+  // The Workspace as listed at the last render, for a Try Again from an earlier one.
+  const listedNow = useRef(workspace);
   useEffect(() => {
-    if (commands.expires === null) return;
-    const timer = setTimeout(expireCommands, commands.expires - Date.now());
-    return () => clearTimeout(timer);
-  }, [commands.expires]);
+    listedNow.current = workspace;
+  });
   const markClosing = (id: string, sent: boolean) =>
     changeHere((all) => ({ ...all, closing: toggled(all.closing, id, sent) }));
   // The Machine answers a Kill before it stops listing the Workspace. A Kill it did not refuse
@@ -371,9 +370,19 @@ export function useTabCommands({
     },
     cancel: () => change((current) => ({ ...current, alert: null })),
     retry(shown) {
-      // An earlier render's Try Again does nothing once the store no longer holds its refusal: it
-      // was dismissed, or it expired, past which sending it again could run it twice.
-      if (shown !== failure || readCommands(machineId, workspace.id).failure !== shown) return;
+      // An earlier render's Try Again does nothing once the store no longer holds its refusal, as
+      // after Cancel.
+      const stored = readCommands(machineId, workspace.id);
+      if (shown !== failure || stored.failure !== shown) return;
+      // Past its time, sending it again could run it twice, so it goes and nothing is sent.
+      if (expired(stored, Date.now())) {
+        changeHere((current) => ({ ...current, failure: null, expires: null }));
+        return;
+      }
+      // Nor while the Workspace as listed now leaves out what it names; it stays for when it is
+      // listed again.
+      const latest = listedNow.current;
+      if (latest.id !== workspace.id || !stillListed(latest, shown)) return;
       changeHere((current) => ({ ...current, failure: null, expires: null }));
       switch (shown.command) {
         case "close-tab": {

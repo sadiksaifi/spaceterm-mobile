@@ -580,18 +580,19 @@ describe("a split's failure past the Machine's memory of its answer", () => {
     expect(result.current.failure).toBeNull();
   });
 
-  it("goes once past its time after the person left its Workspace", async () => {
-    const { result, rerender, machineId } = await render({ newPane: failedPane });
-    await act(async () => result.current.newPane(busy, busy.panes[0], "right"));
-    await rerender({ listed: workspace([idle], "other") });
-
-    const now = jest.spyOn(Date, "now").mockReturnValue(Date.now() + WINDOW);
+  it("goes at its time after the person left its Workspace", async () => {
+    jest.useFakeTimers();
     try {
+      const { result, rerender, machineId } = await render({ newPane: failedPane });
+      await act(async () => result.current.newPane(busy, busy.panes[0], "right"));
+      await rerender({ listed: workspace([idle], "other") });
+
+      await act(async () => jest.advanceTimersByTime(WINDOW));
       expect(readCommands(machineId, "w").failure).toBeNull();
       await rerender({ listed: workspace([idle, busy]) });
       expect(result.current.failure).toBeNull();
     } finally {
-      now.mockRestore();
+      jest.useRealTimers();
     }
   });
 
@@ -650,21 +651,24 @@ describe("New Tab", () => {
   it("offers no Try Again for New Tab while its Worktree is not listed", async () => {
     const newTab = jest.fn<TabClient["newTab"]>(async () => ({ kind: "failed" }));
     const tabs = [idle, tab("f", undefined, FIX)];
-    const { result, rerender } = await render({ newTab }, tabs);
+    const { result, rerender, machineId } = await render({ newTab }, tabs);
     const fix = { path: FIX, name: "fix" };
 
     await act(async () => result.current.pickWorktree(fix));
     await act(async () => result.current.newTab());
     const shown = result.current.failure!;
     expect(shown).toEqual({ command: "new-tab", worktree: fix });
+    // Try Again as the screen still held it when the list changed.
+    const { retry } = result.current;
 
     const gone = workspace([idle]);
     gone.repository = { root: MAIN, worktrees: [{ path: MAIN, name: "main" }] };
     await rerender({ listed: gone });
     expect(result.current.failure).toBeNull();
     // Rather than open the Tab in another Worktree.
-    await act(async () => result.current.retry(shown));
+    await act(async () => retry(shown));
     expect(newTab).toHaveBeenCalledTimes(1);
+    expect(readCommands(machineId, "w").failure).toBe(shown);
 
     // A list can leave the Worktrees out for a while, as while Git is still read.
     await rerender({ listed: workspace(tabs) });

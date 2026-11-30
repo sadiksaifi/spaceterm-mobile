@@ -7,8 +7,8 @@ import type { TabFailure } from "./use-tab-commands";
 /**
  * A Workspace's Tab and Pane commands that outlive its screen, which a switch to another Workspace
  * replaces: a command the Machine has not answered still holds back a second one, and its refusal
- * still offers Try Again when the person comes back. A refusal past its `expires` goes when it is
- * next read or the store next changes, shown or not.
+ * still offers Try Again when the person comes back. A refusal goes at its `expires`, by the
+ * store's own timer, shown or not.
  */
 export type CommandState = {
   /** The commands under way, one per target. */
@@ -40,39 +40,36 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-const notify = () => listeners.forEach((listener) => listener());
+/** Waits for the earliest refusal's `expires`. */
+let timer: ReturnType<typeof setTimeout> | undefined;
 
-/** A Workspace's commands now, for a command that must not run twice. */
-export function readCommands(machineId: string, workspaceId: string): CommandState {
-  const state = states.get(machineId)?.get(workspaceId);
-  if (state === undefined || !expired(state, Date.now())) return state ?? NO_COMMANDS;
-  // Read during a render, so whoever else shows it hears after the render.
-  keep(machineId, workspaceId, withoutFailure(state));
-  queueMicrotask(notify);
-  return readCommands(machineId, workspaceId);
+/** Tells the screens, and waits for the earliest refusal's time from what is kept now. */
+function changed() {
+  clearTimeout(timer);
+  timer = undefined;
+  let earliest = Infinity;
+  for (const workspaces of states.values())
+    for (const { expires } of workspaces.values())
+      if (expires !== null) earliest = Math.min(earliest, expires);
+  if (earliest !== Infinity) timer = setTimeout(expire, Math.max(0, earliest - Date.now()));
+  listeners.forEach((listener) => listener());
 }
 
-/** Lets go of every refusal past its time. Whether any went. */
-function expire(now: number): boolean {
-  let changed = false;
+/** Lets go of every refusal past its time. */
+function expire() {
+  const now = Date.now();
   // Deleting from a Map while iterating it is safe: deleted entries are skipped.
   for (const [machineId, workspaces] of states)
     for (const [workspaceId, state] of workspaces)
-      if (expired(state, now) && keep(machineId, workspaceId, withoutFailure(state)))
-        changed = true;
-  return changed;
+      if (expired(state, now))
+        keep(machineId, workspaceId, { ...state, failure: null, expires: null });
+  changed();
 }
 
-/** Lets go of every refusal past its time, for a screen that shows one when it is due. */
-export function expireCommands() {
-  if (expire(Date.now())) notify();
+/** A Workspace's commands now, for a command that must not run twice. */
+export function readCommands(machineId: string, workspaceId: string): CommandState {
+  return states.get(machineId)?.get(workspaceId) ?? NO_COMMANDS;
 }
-
-const withoutFailure = (state: CommandState): CommandState => ({
-  ...state,
-  failure: null,
-  expires: null,
-});
 
 /** Keeps `state`, or lets the Workspace go once it holds nothing. Whether anything changed. */
 function keep(machineId: string, workspaceId: string, state: CommandState): boolean {
@@ -95,9 +92,7 @@ export function changeCommands(
   workspaceId: string,
   change: (state: CommandState) => CommandState,
 ) {
-  const expiredAny = expire(Date.now());
-  if (keep(machineId, workspaceId, change(readCommands(machineId, workspaceId))) || expiredAny)
-    notify();
+  if (keep(machineId, workspaceId, change(readCommands(machineId, workspaceId)))) changed();
 }
 
 /**
@@ -112,39 +107,35 @@ export function answerCommand(
   failure: TabFailure | null,
   expires: number | null,
 ) {
-  let changed = expire(Date.now());
   const state = states.get(machineId)?.get(workspaceId);
-  if (state !== undefined) {
-    const underway = toggled(state.underway, id, false);
-    const next =
-      failure === null ? { ...state, underway } : { ...state, underway, failure, expires };
-    if (keep(machineId, workspaceId, next)) changed = true;
-  }
-  if (changed) notify();
+  if (state === undefined) return;
+  const underway = toggled(state.underway, id, false);
+  const next = failure === null ? { ...state, underway } : { ...state, underway, failure, expires };
+  if (keep(machineId, workspaceId, next)) changed();
 }
 
 /** Whether Try Again of a Workspace's refusal is no longer safe at `now`. */
-const expired = (state: CommandState, now: number) =>
+export const expired = (state: CommandState, now: number) =>
   state.expires !== null && now >= state.expires;
 
 /**
  * Lets go of what each connected Machine's list settles: a close of a Tab or Pane it stopped
- * listing, every Workspace it stopped listing or that is no longer paired, and refusals past their
- * time. A Machine that is not connected keeps all of its own, as its list may be out of date.
+ * listing, and every Workspace it stopped listing or that is no longer paired. A Machine that is
+ * not connected keeps all of its own, as its list may be out of date.
  */
-export function pruneCommands({ starting, machines }: MachinesSnapshot, now: number) {
+export function pruneCommands({ starting, machines }: MachinesSnapshot) {
   if (starting) return;
-  let changed = expire(now);
+  let pruned = false;
   for (const [machineId, workspaces] of states) {
     const machine = machines.find((each) => each.id === machineId);
     if (machine !== undefined && machine.connection !== "connected") continue;
     for (const [workspaceId, state] of workspaces) {
       const workspace = machine?.workspaces.find((each) => each.id === workspaceId);
       const next = workspace === undefined ? NO_COMMANDS : withListedCloses(state, workspace);
-      if (keep(machineId, workspaceId, next)) changed = true;
+      if (keep(machineId, workspaceId, next)) pruned = true;
     }
   }
-  if (changed) notify();
+  if (pruned) changed();
 }
 
 /** `state` without a close of what `workspace` no longer lists; else itself. */

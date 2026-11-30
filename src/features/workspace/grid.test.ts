@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import type { Pane, Tab, Workspace } from "@/shared/machines/model";
 
-import { closePaneStep, closeTabStep, gridView, NO_GRID_STATE, used, type GridState } from "./grid";
+import {
+  closePaneStep,
+  closeTabStep,
+  gridView,
+  listedState,
+  NO_GRID_STATE,
+  used,
+  type GridState,
+} from "./grid";
 
 const MAIN = "/srv/api";
 const FIX = "/srv/api-fix";
@@ -111,5 +119,25 @@ describe("closing", () => {
     expect(closePaneStep(listed, busy, busy.panes[0])).toBe("close");
     expect(closePaneStep(listed, busy, busy.panes[1])).toBe("ask");
     expect(closePaneStep(workspace([held]), held, held.panes[0])).toBe("kill");
+  });
+});
+
+describe("the Tabs a grid state remembers", () => {
+  it("forgets the Tabs the Machine no longer lists", () => {
+    const before = state({ used: ["t3", "t1", "t2"] });
+
+    expect(listedState(before, [tab("t1", MAIN), tab("t2", MAIN)]).used).toEqual(["t1", "t2"]);
+  });
+
+  it("keeps the Tab New Tab opened until the Machine lists it", () => {
+    const before = state({ used: ["new", "t1"], expecting: "new" });
+
+    expect(listedState(before, [tab("t1", MAIN)])).toBe(before);
+  });
+
+  it("is the same state when every Tab is still listed", () => {
+    const before = state({ used: ["t1"] });
+
+    expect(listedState(before, [tab("t1", MAIN), tab("t2", FIX)])).toBe(before);
   });
 });

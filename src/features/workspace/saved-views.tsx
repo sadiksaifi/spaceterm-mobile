@@ -11,6 +11,7 @@ import {
 import { useMachines } from "@/shared/machines/client";
 
 import { pruneCommands } from "./command-store";
+import { pruneGridStates } from "./grid-store";
 import { listedZooms, stillListed, type SavedView } from "./saved-view";
 import { createSavedViews, type SavedViews } from "./saved-view-store";
 import { pruneScreens } from "./use-pane-previews";
@@ -22,7 +23,8 @@ const SavedViewsContext = createContext<SavedViews | null>(null);
  * Workspace its Machine no longer lists, as after Kill Workspace, is forgotten. So is a zoom a
  * connected Machine's list no longer allows, in every Workspace, shown or not, so a Workspace
  * shown again does not zoom into a Tab that had one Pane meanwhile. The Workspace's commands kept
- * above its screen, and the Panes' last screens, let go of what the list settles too.
+ * above its screen, its grid state, and the Panes' last screens, let go of what the list settles
+ * too.
  */
 export function SavedViewsProvider({ children }: { children: ReactNode }) {
   const [views] = useState(() => createSavedViews(Storage));
@@ -36,6 +38,7 @@ export function SavedViewsProvider({ children }: { children: ReactNode }) {
         views.update(machine.id, workspace.id, (saved) => listedZooms(saved, workspace.tabs));
     }
     pruneCommands(snapshot);
+    pruneGridStates(snapshot);
     pruneScreens(snapshot);
   }, [snapshot, views]);
   return <SavedViewsContext value={views}>{children}</SavedViewsContext>;

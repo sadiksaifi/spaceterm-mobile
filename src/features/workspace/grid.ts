@@ -68,6 +68,17 @@ export function gridView(
   };
 }
 
+/**
+ * `state` without the Tabs `tabs` no longer lists, or itself when it names none. The Tab New Tab
+ * opened stays while the Machine has yet to list it.
+ */
+export function listedState(state: GridState, tabs: readonly Tab[]): GridState {
+  const used = state.used.filter(
+    (id) => id === state.expecting || tabs.some((tab) => tab.id === id),
+  );
+  return used.length === state.used.length ? state : { ...state, used };
+}
+
 /** `state` after the person used `tab`. */
 export function used(state: GridState, tab: Tab): GridState {
   return { ...state, used: [tab.id, ...state.used.filter((id) => id !== tab.id)] };

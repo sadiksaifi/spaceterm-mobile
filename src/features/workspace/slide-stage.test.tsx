@@ -54,6 +54,7 @@ jest.mock("@/modules/still", () => {
         </MockView>
       );
     },
+    StillLayer: ({ children }: { children: ReactNode }) => <MockView>{children}</MockView>,
     StillPicture: () => null,
   };
 });

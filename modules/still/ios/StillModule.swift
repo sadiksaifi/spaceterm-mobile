@@ -17,6 +17,8 @@ public class StillModule: Module {
     }
 
     View(StillPictureView.self) {}
+
+    View(StillLayerView.self) {}
   }
 }
 
@@ -84,5 +86,32 @@ class StillPictureView: ExpoView {
   func show(_ image: UIImage?) {
     picture.image = image
     picture.frame = CGRect(origin: .zero, size: image?.size ?? .zero)
+    layerView?.shows = image != nil
+  }
+
+  /// The layer this picture is in, if any.
+  private var layerView: StillLayerView? {
+    var view = superview
+    while let each = view {
+      if let layer = each as? StillLayerView { return layer }
+      view = each.superview
+    }
+    return nil
+  }
+}
+
+/**
+ * What the app draws around one picture. It shows only while that picture has one, so a picture
+ * taken into another layer takes this layer's place whole, in the same frame. React Native sets
+ * `isHidden` from the layout, so the layer shows by its alpha.
+ */
+class StillLayerView: ExpoView {
+  var shows = false {
+    didSet { alpha = shows ? 1 : 0 }
+  }
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    alpha = 0
   }
 }

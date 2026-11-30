@@ -24,6 +24,8 @@ class StillModule : Module() {
     }
 
     View(StillPictureView::class) {}
+
+    View(StillLayerView::class) {}
   }
 }
 
@@ -75,10 +77,37 @@ class StillPictureView(context: Context, appContext: AppContext) : ExpoView(cont
   fun show(picture: Picture?) {
     shown = picture
     invalidate()
+    layerView()?.shows = picture != null
+  }
+
+  /** The layer this picture is in, if any. */
+  private fun layerView(): StillLayerView? {
+    var view = parent
+    while (view != null) {
+      if (view is StillLayerView) return view
+      view = view.parent
+    }
+    return null
   }
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
     shown?.let { canvas.drawPicture(it) }
+  }
+}
+
+/**
+ * What the app draws around one picture. It shows only while that picture has one, so a picture
+ * taken into another layer takes this layer's place whole, in the same frame.
+ */
+class StillLayerView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
+  var shows = false
+    set(value) {
+      field = value
+      alpha = if (value) 1f else 0f
+    }
+
+  init {
+    alpha = 0f
   }
 }

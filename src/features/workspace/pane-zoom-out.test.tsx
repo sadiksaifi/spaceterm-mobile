@@ -123,6 +123,7 @@ jest.mock("@/modules/still", () => {
       useLayoutEffect(() => onLayout(layout), []);
       return children;
     },
+    StillLayer: ({ children }: { children: ReactNode }) => children,
     StillPicture: () => null,
   };
 });

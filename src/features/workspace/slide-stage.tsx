@@ -10,7 +10,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 
-import { StillPicture, StillSource, type StillSourceRef } from "@/modules/still";
+import { StillLayer, StillPicture, StillSource, type StillSourceRef } from "@/modules/still";
 
 import {
   SlideContext,
@@ -493,15 +493,18 @@ function Picture({ values, bounds, fill }: { values: LayerValues; bounds: Size; 
       ],
     };
   });
+  // The native layer shows only while its picture has one. A picture taken into the other layer
+  // takes this one's place in the same frame, the dim and the fill of a shrink cut short too,
+  // before a frame can show them over it.
   return (
-    <>
+    <StillLayer style={StyleSheet.absoluteFill} pointerEvents="none" collapsable={false}>
       <Animated.View style={[StyleSheet.absoluteFill, styles.dim, dim]} pointerEvents="none" />
       <Animated.View style={[styles.clip, clip]} pointerEvents="none">
         <Animated.View style={[styles.picture, bounds, picture]}>
           <StillPicture style={styles.fill} />
         </Animated.View>
       </Animated.View>
-    </>
+    </StillLayer>
   );
 }
 

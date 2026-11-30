@@ -1,1 +1,1 @@
-export { StillPicture, StillSource, type StillSourceRef } from "./src/Still";
+export { StillLayer, StillPicture, StillSource, type StillSourceRef } from "./src/Still";

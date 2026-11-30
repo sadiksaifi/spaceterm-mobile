@@ -1,4 +1,12 @@
-import { use, useEffect, useRef, useState, type ComponentRef, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
 import {
   Platform,
   Pressable,
@@ -16,6 +24,7 @@ import Animated, {
   withTiming,
   type EntryAnimationsValues,
 } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 
 import type { SplitSide, Tab } from "@/shared/machines/model";
 
@@ -103,20 +112,26 @@ export function CanvasView({
   }
   const arrived = [...arrivals.keys()].join(" ");
 
-  // A tile that comes out from under its source shows its name once it has moved clear.
+  // A tile that comes out from under its source stays under it, its name hidden, until its way
+  // in ends. A timer stands in for an animation that never reports its end.
   const [emerging, setEmerging] = useState<ReadonlySet<string>>(new Set());
   const under = [...arrivals].flatMap(([id, { under }]) => (under ? [id] : [])).join(" ");
   const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const emerged = useCallback(
+    (id: string) =>
+      setEmerging((all) => (all.has(id) ? new Set([...all].filter((each) => each !== id)) : all)),
+    [],
+  );
   useEffect(() => {
     if (under === "") return;
     const ids = under.split(" ");
     setEmerging((all) => new Set([...all, ...ids]));
     const timer = setTimeout(() => {
       timers.current.delete(timer);
-      setEmerging((all) => new Set([...all].filter((id) => !ids.includes(id))));
-    }, MOTION.duration);
+      ids.forEach(emerged);
+    }, MOTION.duration * 3);
     timers.current.add(timer);
-  }, [under]);
+  }, [under, emerged]);
   useEffect(() => {
     const pending = timers.current;
     return () => pending.forEach(clearTimeout);
@@ -160,11 +175,15 @@ export function CanvasView({
         <LayoutAnimationConfig skipEntering>
           {layout.tiles.map((tile) => {
             const arrival = arrivals.get(tile.pane.id);
+            const beneath = arrival?.under === true || emerging.has(tile.pane.id);
             return (
               <Animated.View
                 key={tile.pane.id}
                 layout={LinearTransition.duration(MOTION.duration)}
-                entering={arrival && enteringFrom(arrival.from, top)}
+                entering={
+                  arrival &&
+                  enteringFrom(arrival.from, top, arrival.under ? tile.pane.id : null, emerged)
+                }
                 exiting={FadeOut.duration(200)}
                 style={[
                   styles.tile,
@@ -173,14 +192,14 @@ export function CanvasView({
                     top: tile.y + top,
                     width: tile.width,
                     height: tile.height,
-                    zIndex: arrival?.under ? 0 : 1,
+                    zIndex: beneath ? 0 : 1,
                   },
                 ]}
               >
                 {renderTile({
                   tile,
                   snapshotHeight: tile.height - CANVAS.label,
-                  nameHidden: arrival?.under === true || emerging.has(tile.pane.id),
+                  nameHidden: beneath,
                 })}
               </Animated.View>
             );
@@ -235,8 +254,11 @@ export function CanvasView({
   );
 }
 
-/** A tile's way in from `from`, in the canvas's content coordinates less its margins. */
-function enteringFrom(from: Rect, top: number) {
+/**
+ * A tile's way in from `from`, in the canvas's content coordinates less its margins. `onEnd` gets
+ * `id` once it ends, when it is given.
+ */
+function enteringFrom(from: Rect, top: number, id: string | null, onEnd: (id: string) => void) {
   const x = from.x + CANVAS.side;
   const y = from.y + top;
   return (values: EntryAnimationsValues) => {
@@ -245,7 +267,9 @@ function enteringFrom(from: Rect, top: number) {
       initialValues: { originX: x, originY: y, width: from.width, height: from.height },
       animations: {
         originX: withTiming(values.targetOriginX, MOTION),
-        originY: withTiming(values.targetOriginY, MOTION),
+        originY: withTiming(values.targetOriginY, MOTION, () => {
+          if (id !== null) scheduleOnRN(onEnd, id);
+        }),
         width: withTiming(values.targetWidth, MOTION),
         height: withTiming(values.targetHeight, MOTION),
       },

@@ -84,6 +84,11 @@ const PENDING = "";
  */
 export type SplitView = { tab: string; pane: string | null };
 
+/** Whether `live`, what the Workspace shows now, is still `from`, the view a split came from. */
+export function stillShows(from: SplitView, live: SplitView | null): boolean {
+  return live !== null && live.tab === from.tab && live.pane === from.pane;
+}
+
 type Local = {
   alert: TabAlert | null;
   failure: TabFailure | null;
@@ -124,8 +129,12 @@ export function useTabCommands({
   /** Whether the Machine is connected. Leaving it closes the alert. */
   connected: boolean;
   onOpened?: (tab: Tab) => void;
-  /** A split that follows its new Pane, once the Machine lists it. */
-  onSplit?: (tab: Tab, pane: Pane, side: SplitSide) => void;
+  /**
+   * A split that follows its new Pane, once the Machine lists it, while `view` still shows
+   * `from`. It gets each split once and checks `from` against what shows at that moment, which a
+   * Tab arriving in the same listing may have changed since this render.
+   */
+  onSplit?: (tab: Tab, pane: Pane, side: SplitSide, from: SplitView) => void;
   /** What the Workspace shows, `null` while another screen covers it. */
   view?: SplitView | null;
 }): TabCommands {
@@ -193,8 +202,7 @@ export function useTabCommands({
   const showSplit = useEffectEvent((tab: Tab, pane: Pane) => {
     if (following === null || consumed.current === following) return;
     consumed.current = following;
-    if (view !== null && view.tab === following.from.tab && view.pane === following.from.pane)
-      onSplit?.(tab, pane, following.side);
+    if (stillShows(following.from, view)) onSplit?.(tab, pane, following.side, following.from);
   });
   useEffect(() => {
     if (followedTab && followed) showSplit(followedTab, followed);

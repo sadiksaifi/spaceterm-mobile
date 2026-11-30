@@ -64,7 +64,7 @@ async function render(
 ) {
   const onKill = jest.fn();
   const onOpened = jest.fn<(tab: Tab) => void>();
-  const onSplit = jest.fn<(tab: Tab, pane: Pane, side: string) => void>();
+  const onSplit = jest.fn<(tab: Tab, pane: Pane, side: string, from: SplitView) => void>();
   const machineId = `mac-${(machines += 1)}`;
   const full: TabClient = {
     newTab: async () => ({ kind: "done", tab: "new" }),
@@ -451,7 +451,7 @@ describe("New Pane", () => {
 
     await rerender({ listed: workspace([idle, grown]) });
     expect(onSplit).toHaveBeenCalledTimes(1);
-    expect(onSplit).toHaveBeenCalledWith(grown, added, "right");
+    expect(onSplit).toHaveBeenCalledWith(grown, added, "right", zoomedIn);
     await rerender({ listed: workspace([idle, { ...grown }]) });
     expect(onSplit).toHaveBeenCalledTimes(1);
   });
@@ -465,7 +465,7 @@ describe("New Pane", () => {
     await act(async () => result.current.newPane(single, first, "down"));
     const split = { ...single, panes: [first, added] };
     await rerender({ listed: workspace([idle, split]) });
-    expect(onSplit).toHaveBeenCalledWith(split, added, "down");
+    expect(onSplit).toHaveBeenCalledWith(split, added, "down", { tab: single.id, pane: null });
   });
 
   it("stays put after a split on a canvas of several Panes", async () => {
@@ -515,6 +515,16 @@ describe("New Pane", () => {
     await rerender({ listed: workspace([idle, busy]), shows: { tab: busy.id, pane: null } });
     answer = { kind: "done", pane: "z" };
     await act(async () => result.current.retry(result.current.failure!));
+    // Try Again sends the split again, marked as a retry.
+    expect(newPane).toHaveBeenCalledTimes(2);
+    expect(newPane.mock.calls[1]).toEqual([
+      expect.any(String),
+      expect.anything(),
+      busy,
+      first,
+      "right",
+      true,
+    ]);
     await rerender({ listed: workspace([idle, grown]), shows: { tab: busy.id, pane: null } });
     expect(onSplit).not.toHaveBeenCalled();
   });

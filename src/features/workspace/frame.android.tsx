@@ -39,7 +39,7 @@ import { EdgeFade } from "./components/edge-fade";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, headerText, moreMenu, type HeaderText } from "./frame-model";
+import { BarInset, barFade, headerText, moreMenu, type HeaderText } from "./frame-model";
 import { useWorkspace, type WorkspaceSession } from "./session";
 import { failureText, text } from "./text";
 import type { TabFailure } from "./use-tab-commands";
@@ -56,8 +56,6 @@ const SNACKBAR_ROOM = 96;
 const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 220;
-/** How far above the bar the canvas starts to fade, as the canvas's bottom margin. */
-const FADE_ABOVE = 24;
 /** The fade under the top app bar, as deep as the space above the tiles. */
 const FADE_TOP = 8;
 
@@ -72,10 +70,10 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const colors = useColors();
   const material = useMaterialColors();
   const insets = useSafeAreaInsets();
-  const [sheet, setSheet] = useState(false);
   const bottom = insets.bottom + BAR_MARGIN;
   const connected = session.view.kind === "tabs";
-  const { view, tab, zoomed } = session;
+  const { view, tab, zoomed, sheet } = session;
+  const covered = view.kind === "unreachable";
   const canvas = connected && zoomed === null && tab !== null && tab.panes.length > 1;
   // The surface, as `#rrggbb`, which the fades take as a plain color.
   const surface = String(colors.background);
@@ -119,14 +117,19 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         </ScreenHost>
       </View>
       <View style={styles.fill}>
-        <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
+        {/* Under the Machine's state, the routes take no touch and are hidden from TalkBack. */}
+        <View
+          style={styles.fill}
+          pointerEvents={covered ? "none" : "auto"}
+          importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
+        >
+          <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
+        </View>
         {canvas && <EdgeFade edge="top" height={FADE_TOP} color={surface} solid={0} />}
         {/* Solid over the gesture area, so a tile at rest stays clear of it. */}
-        {canvas && (
-          <EdgeFade edge="bottom" height={bottom + BAR_HEIGHT + FADE_ABOVE} color={surface} />
-        )}
+        {canvas && <EdgeFade edge="bottom" color={surface} {...barFade(bottom + BAR_HEIGHT)} />}
         {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
-        {view.kind === "unreachable" && (
+        {covered && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
             <ScreenHost>
               <Box modifiers={[fillMaxSize()]}>
@@ -172,10 +175,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
               onAction={() => {}}
             >
               <PillBar.Leading>
-                {barButton(stacksIcon, text.workspaces, () => {
-                  session.pickSplit(null);
-                  setSheet(true);
-                })}
+                {barButton(stacksIcon, text.workspaces, session.openWorkspaces)}
               </PillBar.Leading>
               <PillBar.Trailing>
                 {barButton(addIcon, text.newTab, connected ? commands.newTab : undefined)}
@@ -183,7 +183,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
             </PillBar>
             {sheet && (
               <WorkspacesSheet
-                onClose={() => setSheet(false)}
+                onClose={session.closeWorkspaces}
                 snackbar={<SnackbarSlot {...snackbar} bottom={insets.bottom + 16} />}
               />
             )}

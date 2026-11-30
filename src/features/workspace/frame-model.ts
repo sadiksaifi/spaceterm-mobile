@@ -15,6 +15,20 @@ export const BarInset = createContext(0);
  */
 export const HeaderInset = createContext(0);
 
+/** How far above the bar the canvas starts to fade. */
+const FADE_ABOVE = 24;
+
+/**
+ * The fade under the bar, over a canvas: clear `FADE_ABOVE` points above the bar's controls and
+ * solid from their top edge down, so a tile's name and Close are gone before they reach the bar.
+ * `bar` is the bar's inset, from the screen's bottom to the top of its controls. `solid` is the
+ * part of `height`, nearest the bottom, that is opaque.
+ */
+export function barFade(bar: number): { height: number; solid: number } {
+  const height = bar + FADE_ABOVE;
+  return { height, solid: bar / height };
+}
+
 /** The header's two lines. */
 export type HeaderText = { title: string; subtitle: string | null };
 

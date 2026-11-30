@@ -38,7 +38,7 @@ import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
 import { usePanePreviews, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
-import { useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
+import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
 import { worktreeMenu, type WorktreeMenu } from "./worktree-menu";
 import { zoomStep } from "./zoom-step";
 
@@ -65,6 +65,11 @@ export type WorkspaceSession = {
   tab: Tab | null;
   /** The Pane whose screen is on top; `null` on the canvas, and while the Machine is not connected. */
   zoomed: Pane | null;
+  /** Whether the Workspaces sheet is open over the Workspace. */
+  sheet: boolean;
+  /** Opens the Workspaces sheet, which ends a pending split. */
+  openWorkspaces: () => void;
+  closeWorkspaces: () => void;
   /** Split Right or Split Down waiting for the Pane to split, on the canvas. */
   picking: SplitSide | null;
   pickSplit: (side: SplitSide | null) => void;
@@ -173,12 +178,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [state] = useGridState(key);
   const [zoomed, setZoomed] = useState<ShownPane | null | undefined>(undefined);
   const [picking, setPicking] = useState<SplitSide | null>(null);
+  const [sheet, setSheet] = useState(false);
+  // The Pane screen on top and the sheet as of the last event, not the last render, for a split
+  // that answers after the person moved on.
+  const showingNow = useRef<ShownPane | null | undefined>(undefined);
+  const sheetNow = useRef(false);
+  // Whether the Workspace route is on top: not under Settings, a New Worktree, or another screen.
   const focused = useIsFocused();
   // What the Workspace shows. The commands below read the same view of the Tabs.
   const shown = shownView(saved, gridView(workspace, state, saved.tab).tabs);
   const tab = shown.tab;
   const splitView: SplitView | null =
-    focused && tab !== null ? { tab: tab.id, pane: zoomed?.pane.id ?? null } : null;
+    focused && !sheet && tab !== null ? { tab: tab.id, pane: zoomed?.pane.id ?? null } : null;
+  // What the Workspace shows at this moment: the Tab saved as selected now, which a Tab opened
+  // since this render may be, and the Pane screen on top now. `null` under a sheet or a screen.
+  const viewNow = (): SplitView | null => {
+    if (sheetNow.current || !navigation.isFocused()) return null;
+    const saved = views.get(machineId, workspaceId);
+    const selected = shownView(saved, gridView(workspace, readGridState(key), saved.tab).tabs).tab;
+    return selected && { tab: selected.id, pane: showingNow.current?.pane.id ?? null };
+  };
 
   const paneHref = (pane: Pane, enter: PaneEnter = "zoom"): Href => ({
     pathname: "/workspace/[machineId]/[workspaceId]/pane/[paneId]",
@@ -195,7 +214,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     connected,
     onOpened: (tab) => selectTab(tab),
     // The new Pane's screen comes in from the side it split to, in place of the Pane screen.
-    onSplit: (_tab, pane, side) => {
+    onSplit: (_tab, pane, side, from) => {
+      if (!stillShows(from, viewNow())) return;
       const href = paneHref(pane, side);
       if (zoomed) router.replace(href);
       else router.push(href);
@@ -205,8 +225,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // What was saved, less what no longer exists, with the Tab shown in place of a gone one. It
   // settles the view saved now, which a Tab just opened may have changed since this render.
+  // Under another screen it waits, and settles again once the Workspace is on top.
   useEffect(() => {
-    if (!connected) return;
+    if (!connected || !focused) return;
     const visible = commands.grid.tabs;
     views.update(machineId, workspaceId, (current) =>
       settledView(current, shownView(current, visible), workspace.tabs),
@@ -215,12 +236,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // The Pane screens follow the shown Tab's saved zoom: a change of Tab or of Worktree, or the
   // zoomed Pane closing, goes to that Tab's zoomed Pane or its canvas at once. This is the one
-  // place a Pane screen is told to leave. `heading` is where the last step went.
+  // place a Pane screen is told to leave. `heading` is where the last step went. Under another
+  // screen, as Machine Settings opened from the Machine's state, it waits until the Workspace is on
+  // top again, so it never replaces that screen.
   const heading = useRef<string | null | undefined>(undefined);
   const wanted = shown.pane;
   const showing = zoomed === undefined ? undefined : (zoomed?.pane.id ?? null);
   const follow = useEffectEvent(() => {
-    if (showing === undefined || !connected) return;
+    if (showing === undefined || !connected || !navigation.isFocused()) return;
     if (showing === (wanted?.id ?? null)) {
       heading.current = undefined;
       return;
@@ -233,7 +256,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     // No transition says where the canvas came from, so the Pane screen goes at once.
     else zoomed?.leave(false);
   });
-  useEffect(() => follow(), [showing, wanted?.id, connected]);
+  useEffect(() => follow(), [showing, wanted?.id, connected, focused]);
 
   const selectTab = (next: Tab) => {
     setPicking(null);
@@ -313,6 +336,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     // The Machine's state covers a Pane screen too, so the header names the Workspace then.
     zoomed: connected ? (zoomed?.pane ?? null) : null,
     picking: zoomed ? null : picking,
+    sheet,
+    openWorkspaces: () => {
+      setPicking(null);
+      sheetNow.current = true;
+      setSheet(true);
+    },
+    closeWorkspaces: () => {
+      sheetNow.current = false;
+      setSheet(false);
+    },
     pickSplit: setPicking,
     split: (source, side) => {
       setPicking(null);
@@ -325,6 +358,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     paneHref,
     onShow: (next) => {
+      showingNow.current = next;
       setZoomed(next);
       const pane = next?.pane ?? null;
       // The canvas shows first as the Workspace comes in, under the Pane it then restores.

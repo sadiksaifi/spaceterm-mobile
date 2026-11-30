@@ -1,0 +1,252 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { act, render } from "@testing-library/react-native";
+import { useEffect, type ReactNode } from "react";
+
+import { MachinesProvider } from "@/shared/machines/client";
+import type {
+  ConnectionState,
+  MachineClient,
+  MachinesSnapshot,
+  NewPaneResult,
+  NewTabResult,
+  Pane,
+  Tab,
+  Workspace,
+} from "@/shared/machines/model";
+
+import PaneRoute from "./pane-route";
+import { SavedViewsProvider } from "./saved-views";
+import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
+
+// The stack the Workspace layout declares, and the Pane route on it. `focused` is whether the
+// Workspace is on top of the app's stack; the Pane route is on top of the Workspace's.
+const mockNavigation = {
+  focused: true,
+  isFocused: () => mockNavigation.focused,
+  setOptions: jest.fn(),
+  setParams: jest.fn(),
+  dispatch: jest.fn(),
+  getState: () => ({ key: "workspace-stack" }),
+};
+const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), navigate: jest.fn() };
+const mockParams = { machineId: "", workspaceId: "w", paneId: "" };
+let mockStored: string | null = null;
+
+jest.mock("expo-router", () => {
+  const { useEffect } = jest.requireActual<typeof import("react")>("react");
+  return {
+    useLocalSearchParams: () => mockParams,
+    useRouter: () => mockRouter,
+    useNavigation: () => mockNavigation,
+    useRoute: () => ({ key: "pane-route" }),
+    useIsFocused: () => mockNavigation.focused,
+    useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
+  };
+});
+jest.mock("expo-sqlite/kv-store", () => ({
+  __esModule: true,
+  default: { getItemSync: () => mockStored, setItem: async () => {} },
+}));
+// The Pane screen draws natively; the route's part is reporting itself and leaving.
+jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
+
+function pane(id: string): Pane {
+  return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
+}
+
+function tab(id: string, ...panes: string[]): Tab {
+  return { id, name: id, worktree: null, panes: panes.map(pane) };
+}
+
+function workspace(tabs: Tab[]): Workspace {
+  return {
+    id: "w",
+    name: "api",
+    directory: "~/api",
+    terminalSessions: tabs.length,
+    tabs,
+    repository: null,
+  };
+}
+
+/** An answer the test gives when it chooses. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+/** A Machine whose list changes only when the test publishes one, in a single snapshot. */
+function fakeClient(machineId: string, tabs: Tab[]) {
+  let snapshot: MachinesSnapshot = { starting: false, machines: [] };
+  const listeners = new Set<() => void>();
+  const publish = (next: Tab[], connection: ConnectionState = "connected") => {
+    const machine = {
+      id: machineId,
+      name: "MacBook Pro",
+      connection,
+      workspaces: [workspace(next)],
+    };
+    snapshot = { starting: false, machines: [machine as MachinesSnapshot["machines"][number]] };
+    listeners.forEach((listener) => listener());
+  };
+  publish(tabs);
+  const newTab = deferred<NewTabResult>();
+  const newPane = deferred<NewPaneResult>();
+  const client = {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    newTab: jest.fn(() => newTab.promise),
+    newPane: jest.fn(() => newPane.promise),
+    closeTab: jest.fn(async () => ({ kind: "done" })),
+    closePane: jest.fn(async () => ({ kind: "done" })),
+    connect: jest.fn(async () => {}),
+    panePreviews: jest.fn(async () => ({})),
+  } as unknown as MachineClient;
+  return { client, publish, newTab, newPane };
+}
+
+let machines = 0;
+/** The session as the Workspace rendered it last. */
+let session: WorkspaceSession;
+
+function Probe() {
+  const current = useWorkspace();
+  useEffect(() => {
+    session = current;
+  });
+  return null;
+}
+
+/**
+ * The Workspace with `tabs`, opened on the saved `view`, its Pane screen of `zoomed` on top.
+ * Each test gets its own Machine, so the grid state the app keeps does not carry over.
+ */
+async function open(tabs: Tab[], view: { tab: string; zoom: Record<string, string> }) {
+  const machineId = `mac-${(machines += 1)}`;
+  Object.assign(mockParams, { machineId, paneId: view.zoom[view.tab] ?? "" });
+  mockStored = JSON.stringify({ [machineId]: { w: view } });
+  const fake = fakeClient(machineId, tabs);
+  const tree = (): ReactNode => (
+    <MachinesProvider client={fake.client}>
+      <SavedViewsProvider>
+        <WorkspaceProvider>
+          <Probe />
+          {mockParams.paneId !== "" && <PaneRoute />}
+        </WorkspaceProvider>
+      </SavedViewsProvider>
+    </MachinesProvider>
+  );
+  const screen = await render(<>{tree()}</>);
+  const rerender = () => act(async () => screen.rerender(<>{tree()}</>));
+  return { ...fake, machineId, rerender };
+}
+
+/** Lets the Machine's answers, and a Pane screen's leaving on the next frame, arrive. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+const toPane = (paneId: string) =>
+  expect.objectContaining({ params: expect.objectContaining({ paneId }) });
+
+beforeEach(() => {
+  mockNavigation.focused = true;
+  jest.clearAllMocks();
+});
+
+afterEach(() => {
+  mockStored = null;
+});
+
+describe("a split from a Pane screen", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+
+  it("follows the new Pane in place of the Pane screen it came from", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+
+    expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+    expect(mockRouter.replace).toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it("stays when the Machine lists a Tab opened since in the same snapshot", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.commands.newTab());
+    await act(async () => {
+      machine.newPane.resolve({ kind: "done", pane: "a3" });
+      machine.newTab.resolve({ kind: "done", tab: "t2" });
+    });
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2"), tab("t2", "b1")]));
+    await settle();
+
+    expect(session.tab?.id).toBe("t2");
+    expect(mockRouter.replace).not.toHaveBeenCalledWith(toPane("a3"));
+    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it("stays under the Workspaces sheet", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.openWorkspaces());
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+});
+
+describe("the zoomed Pane closing", () => {
+  it.each([
+    ["two", ["p1", "p2"]],
+    ["three", ["p1", "p2", "p3"]],
+  ])("leaves its Pane screen once for the canvas in a Tab of %s", async (_count, panes) => {
+    const zoomed = panes.at(-1)!;
+    const machine = await open([tab("t", ...panes)], { tab: "t", zoom: { t: zoomed } });
+    await act(async () => machine.publish([tab("t", ...panes.slice(0, -1))]));
+    await settle();
+
+    expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.dispatch).toHaveBeenCalledWith({
+      type: "POP",
+      payload: { count: 1 },
+      source: "pane-route",
+      target: "workspace-stack",
+    });
+    expect(mockRouter.back).not.toHaveBeenCalled();
+    expect(session.tab?.id).toBe("t");
+  });
+});
+
+describe("reconnecting under another screen", () => {
+  it("waits for the Workspace to be on top before it zooms into the selected Tab", async () => {
+    const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+    const machine = await open(tabs, { tab: "t1", zoom: { t1: "a1", t2: "b1" } });
+
+    await act(async () => machine.publish(tabs, "not-connected"));
+    await act(async () => session.selectTab(session.commands.grid.tabs[1]));
+    // Machine Settings opens from the Machine's state, over the Workspace.
+    await act(async () => session.onMachineSettings());
+    mockNavigation.focused = false;
+    await machine.rerender();
+    await act(async () => machine.publish(tabs));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+
+    mockNavigation.focused = true;
+    await machine.rerender();
+    await settle();
+
+    expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+    expect(mockRouter.replace).toHaveBeenCalledWith(toPane("b1"));
+  });
+});

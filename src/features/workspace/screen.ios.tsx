@@ -60,13 +60,13 @@ function zoomAlignment(width: number, height: number, header: number) {
  * while it is not connected.
  */
 export default function CanvasScreen({ session }: { session: WorkspaceSession }) {
-  const { tab } = session;
+  const { tab, only } = session;
   const inset = use(BarInset);
   const header = use(HeaderInset);
   const terminal = useTerminalColors();
   const zooming = useZooming(session);
   if (tab === null) return <View style={styles.fill} />;
-  if (tab.panes.length === 1) {
+  if (only !== null) {
     // The whole page, in the terminal's background, with the text between the bars.
     return (
       <View
@@ -75,7 +75,7 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
           { paddingTop: header, paddingBottom: inset, backgroundColor: terminal.background },
         ]}
       >
-        <Snapshot session={session} paneId={tab.panes[0].id} scale={1.6} framed={false} />
+        <Snapshot session={session} paneId={only.id} scale={1.6} framed={false} />
       </View>
     );
   }
@@ -131,7 +131,9 @@ function Snapshot({
   const colors = useColors();
   const terminal = useTerminalColors();
   return (
-    <Host style={styles.fill} ignoreSafeArea="all">
+    // Another Pane's screen in its place comes in a host of its own. SwiftUI keeps the text a
+    // view drew, and moves a view taken out of a host it keeps.
+    <Host key={paneId} style={styles.fill} ignoreSafeArea="all">
       <ZStack
         modifiers={[
           frame({ maxWidth: FILL, maxHeight: FILL }),
@@ -149,9 +151,7 @@ function Snapshot({
             : []),
         ]}
       >
-        {/* Another Pane's screen in its place draws anew: SwiftUI keeps the text it drew. */}
         <PaneSnapshot
-          key={paneId}
           screen={session.screens[paneId]}
           terminal={terminal}
           scale={scale}

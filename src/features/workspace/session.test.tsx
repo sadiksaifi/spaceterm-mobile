@@ -24,6 +24,8 @@ afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
 // The stack the Workspace layout declares, and the Pane route on it. `focused` is whether the
 // Workspace is on top of the app's stack; the Pane route is on top of the Workspace's.
+// `transitionEnd` reports the Pane screen's push, as the test says.
+const mockTransitionEnd = new Set<(event: { data: { closing: boolean } }) => void>();
 const mockNavigation = {
   focused: true,
   isFocused: () => mockNavigation.focused,
@@ -32,6 +34,13 @@ const mockNavigation = {
   dispatch: jest.fn(),
   goBack: jest.fn(),
   getState: () => ({ key: "workspace-stack" }),
+  addListener: (
+    _name: "transitionEnd",
+    listener: (event: { data: { closing: boolean } }) => void,
+  ) => {
+    mockTransitionEnd.add(listener);
+    return () => mockTransitionEnd.delete(listener);
+  },
 };
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), navigate: jest.fn() };
 const mockParams = { machineId: "", workspaceId: "w", paneId: "" };
@@ -164,6 +173,7 @@ const toPane = (paneId: string) =>
 
 beforeEach(() => {
   mockNavigation.focused = true;
+  mockTransitionEnd.clear();
   jest.clearAllMocks();
 });
 
@@ -211,6 +221,33 @@ describe("a split from a Pane screen", () => {
 
     expect(mockRouter.replace).not.toHaveBeenCalled();
     expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+});
+
+describe("a split from a Tab of one Pane", () => {
+  it("shows the Pane it came from on the whole page until the new Pane's screen is in", async () => {
+    const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+    await act(async () => session.split(pane("a1"), "down"));
+    // The Machine lists the new Pane before it answers the split.
+    await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+    expect(session.only?.id).toBe("a1");
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await settle();
+    expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+    expect(session.only?.id).toBe("a1");
+
+    mockParams.paneId = "a3";
+    await machine.rerender();
+    await act(async () => mockTransitionEnd.forEach((end) => end({ data: { closing: false } })));
+    expect(session.only).toBeNull();
+  });
+
+  it("shows the canvas for a second Pane listed after the split was refused", async () => {
+    const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "failed" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+    expect(session.only).toBeNull();
   });
 });
 

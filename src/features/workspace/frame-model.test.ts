@@ -44,6 +44,7 @@ function session(
   return {
     view,
     tab: shown,
+    only: shown?.panes.length === 1 ? shown.panes[0] : null,
     zoomed,
     picking: null,
     commands,

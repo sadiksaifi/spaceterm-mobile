@@ -58,18 +58,17 @@ const MENU_WIDTH = 196;
  * while it is not connected.
  */
 export default function CanvasScreen({ session }: { session: WorkspaceSession }) {
-  const { tab } = session;
+  const { tab, only } = session;
   const inset = use(BarInset);
   const terminal = useTerminalColors();
   if (tab === null) return <View style={styles.fill} />;
-  if (tab.panes.length === 1) {
-    const [pane] = tab.panes;
+  if (only !== null) {
     return (
       // The whole page under the top app bar, in the terminal's background.
       <View style={[styles.fill, { paddingBottom: inset, backgroundColor: terminal.background }]}>
         <ScreenHost>
           <Box modifiers={[fillMaxSize()]}>
-            <PaneSnapshot screen={session.screens[pane.id]} terminal={terminal} scale={1.6} />
+            <PaneSnapshot screen={session.screens[only.id]} terminal={terminal} scale={1.6} />
           </Box>
         </ScreenHost>
       </View>

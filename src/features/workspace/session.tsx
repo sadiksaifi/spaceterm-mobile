@@ -35,7 +35,13 @@ import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
 import { readAhead, usePanePreviews, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
-import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
+import {
+  stillShows,
+  useTabCommands,
+  type SplitView,
+  type TabCommands,
+  type TabFailure,
+} from "./use-tab-commands";
 import { workspaceSlide } from "./slide";
 import { worktreeMenu, type WorktreeMenu } from "./worktree-menu";
 import { zoomStep } from "./zoom-step";
@@ -64,6 +70,12 @@ export type WorkspaceSession = {
   screens: Screens;
   /** The Tab the bar has selected, `null` while the active Worktree has none. */
   tab: Tab | null;
+  /**
+   * The Pane the canvas shows on the whole page: a Tab's only Pane, or the Pane a split of that Tab
+   * came from, until the new Pane's screen has come all the way in over it. `null` for a canvas
+   * of tiles.
+   */
+  only: Pane | null;
   /**
    * The Pane the shown Tab is zoomed into, whose screen is on top or on its way; `null` on the
    * canvas, and while the Machine is not connected. The header and bar follow it, so they change
@@ -102,6 +114,8 @@ export type WorkspaceSession = {
    * alone decides when a Pane screen leaves.
    */
   onShow: (shown: ShownPane | null) => void;
+  /** A Pane screen has come all the way in. */
+  paneIn: () => void;
   switchTo: (row: WorkspaceRow) => void;
   /** The Worktree submenu of a Workspaces sheet row. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
@@ -237,6 +251,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Split Right or Split Down waiting for a Pane, on the canvas of the Tab it started on.
   const [picking, setPicking] = useState<{ tab: string; side: SplitSide } | null>(null);
   const [sheet, setSheet] = useState(false);
+  // A split from a Tab of one Pane keeps that Pane on the whole page until the new Pane's screen
+  // has come in over it, from the side it split to. The canvas of the two never shows on the way:
+  // the Machine lists the new Pane before it answers the split.
+  const [held, setHeld] = useState<{
+    tab: string;
+    pane: string;
+    /** The refusal shown as the split was asked for, which is not this split's. */
+    before: TabFailure | null;
+  } | null>(null);
   // The Pane screen on top and the sheet as of the last event, not the last render, for a split
   // that answers after the person moved on.
   const showingNow = useRef<ShownPane | null | undefined>(undefined);
@@ -285,6 +308,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     view: splitView,
   });
+  // The split ends there: refused, or the person moved on, or nothing shows it.
+  const { failure } = commands;
+  const refused =
+    failure !== held?.before && failure?.command === "new-pane" && failure.tab.id === held?.tab;
+  if (
+    held !== null &&
+    (splitView === null ||
+      refused ||
+      tab?.id !== held.tab ||
+      !tab.panes.some((pane) => pane.id === held.pane))
+  ) {
+    setHeld(null);
+  }
+  const only =
+    tab === null
+      ? null
+      : tab.panes.length === 1
+        ? tab.panes[0]
+        : held?.tab === tab.id
+          ? (tab.panes.find((pane) => pane.id === held.pane) ?? null)
+          : null;
 
   // What was saved, less what no longer exists, with the Tab shown in place of a gone one. It
   // settles the view saved now, which a Tab just opened may have changed since this render.
@@ -430,6 +474,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     removal,
     screens,
     tab,
+    only,
     // The Machine's state covers a Pane screen too, so the header names the Workspace then.
     zoomed: connected ? wanted : null,
     ahead: connected && showing == null ? wanted : null,
@@ -453,17 +498,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),
     split: (source, side) => {
       setPicking(null);
-      if (tab !== null) commands.newPane(tab, source, side);
+      if (tab === null) return;
+      if (!zoomed && only?.id === source.id) {
+        setHeld({ tab: tab.id, pane: source.id, before: commands.failure });
+      }
+      commands.newPane(tab, source, side);
     },
     selectTab,
     zoomOut: () => {
       setPicking(null);
+      setHeld(null);
       zoomed?.leave(true);
     },
     paneHref,
     onShow: (next) => {
       showingNow.current = next;
       setZoomed(next);
+      if (next === null) setHeld(null);
       // The canvas shows first as the Workspace comes in, under the Pane it then restores.
       if (next === null && zoomed === undefined) return;
       // A Pane no longer listed is not saved: the Workspace takes its screen away.
@@ -473,6 +524,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           : (workspace.tabs.find((each) => each.panes.some(({ id }) => id === next.id)) ?? null);
       if (owner !== null) views.zoom(machineId, workspaceId, owner.id, next?.id ?? null);
     },
+    paneIn: () => setHeld(null),
     switchTo: (next) => {
       if (next.key !== key) switchTo(next);
     },

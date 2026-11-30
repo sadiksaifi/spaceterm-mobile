@@ -5,6 +5,16 @@ import type { MachineClient, PaneScreen } from "@/shared/machines/model";
 
 /** How long a card's screen stands before it is read again. */
 export const PREVIEW_EVERY = 2000;
+/**
+ * A shown Pane with nothing on its screen yet, as a new Pane's shell starting, is read again this
+ * soon, for up to `FRESH_FOR` after its Tab's Panes change: its first text shows within a read.
+ */
+export const FRESH_EVERY = 250;
+export const FRESH_FOR = 5000;
+
+/** Whether a screen has any text on it. */
+const written = (screen: PaneScreen | undefined) =>
+  screen?.rows.some((row) => row.some((run) => run.text.trim() !== "")) ?? false;
 
 export type Screens = Readonly<Record<string, PaneScreen>>;
 
@@ -41,7 +51,8 @@ export async function readAhead(
 /**
  * The last screens of the Workspace's `listed` Panes, by Pane, so a Tab shows its Panes' screens
  * at once when it comes back. While `reading` and the app is in front, the shown Tab's `panes` are
- * read again every `PREVIEW_EVERY`; the first read also reads every listed Pane with no screen yet,
+ * read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a new Pane
+ * does; the first read also reads every listed Pane with no screen yet,
  * so a Tab shown for the first time has its screens too. A Pane keeps its screen while a read
  * leaves it out, as one that did not arrive in time, and until it is no longer listed. Until its
  * first read, a Pane shows the screen last read of it anywhere, as by `readAhead`.
@@ -76,6 +87,7 @@ export function usePanePreviews(
   useEffect(() => {
     if (!reading || !inFront || wanted === "") return;
     const ids = wanted.split(" ");
+    const since = Date.now();
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const apply = (answer: Screens) => {
@@ -97,7 +109,8 @@ export function usePanePreviews(
         if (stopped) return;
         remember(machineId, answer);
         apply(answer);
-        timer = setTimeout(() => read(false), PREVIEW_EVERY);
+        const fresh = Date.now() - since < FRESH_FOR && ids.some((id) => !written(answer[id]));
+        timer = setTimeout(() => read(false), fresh ? FRESH_EVERY : PREVIEW_EVERY);
       });
     };
     read(true);

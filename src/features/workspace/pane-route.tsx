@@ -1,4 +1,4 @@
-import type { NativeStackNavigationOptions } from "expo-router";
+import type { NativeStackNavigationOptions, NativeStackNavigationProp } from "expo-router";
 import { useIsFocused, useLocalSearchParams, useNavigation, useRoute } from "expo-router";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
@@ -22,7 +22,7 @@ type Params = { paneId: string; enter?: PaneEnter; leaving?: "fade" | "none" };
 export default function PaneRoute() {
   const { paneId } = useLocalSearchParams<Params>();
   const session = useWorkspace();
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const route = useRoute();
   const focused = useIsFocused();
   const { tabs } = session.view.workspace;
@@ -59,6 +59,14 @@ export default function PaneRoute() {
   useEffect(() => {
     if (focused) show();
   }, [focused, listed]);
+  const shownIn = useEffectEvent(() => session.paneIn());
+  useEffect(
+    () =>
+      navigation.addListener("transitionEnd", (event) => {
+        if (!event.data.closing) shownIn();
+      }),
+    [navigation],
+  );
 
   // Told to leave, as another Tab or Workspace is selected, it shows what it leaves for already:
   // the Pane that one is zoomed into, whose screen takes this one's place, or the canvas under it.

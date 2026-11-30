@@ -3,7 +3,13 @@ import { act, renderHook } from "@testing-library/react-native";
 
 import type { MachineClient, PaneScreen } from "@/shared/machines/model";
 
-import { PREVIEW_EVERY, readAhead, usePanePreviews } from "./use-pane-previews";
+import {
+  FRESH_EVERY,
+  FRESH_FOR,
+  PREVIEW_EVERY,
+  readAhead,
+  usePanePreviews,
+} from "./use-pane-previews";
 
 const screen = (text: string): PaneScreen => ({
   rows: [
@@ -55,6 +61,61 @@ describe("Pane previews", () => {
       jest.advanceTimersByTime(PREVIEW_EVERY * 3);
     });
     expect(panePreviews).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a new Pane's blank screen again soon, until its text shows", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: screen("a1") })
+      .mockResolvedValueOnce({ a: screen("a1"), b: screen("  ") })
+      .mockResolvedValueOnce({ a: screen("a1") })
+      .mockResolvedValue({ a: screen("a1"), b: screen("$ ") });
+    const { result, rerender } = await renderHook(
+      ({ panes }: { panes: string[] }) => usePanePreviews({ panePreviews }, "mac", panes, true),
+      { initialProps: { panes: ["a"] } },
+    );
+    await act(async () => {});
+    // A Pane with text is read at the usual pace.
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(1);
+
+    await rerender({ panes: ["a", "b"] });
+    await act(async () => {});
+    expect(panePreviews).toHaveBeenCalledTimes(2);
+    // Blank, then left out of a read: read again soon each time.
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(3);
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(4);
+    expect(result.current.b).toEqual(screen("$ "));
+    // Its text has shown: back to the usual pace.
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY - 1);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(4);
+  });
+
+  it("stops reading a blank screen soon once the Panes have stood a while", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews.mockResolvedValue({ a: screen("") });
+    await renderHook(() => usePanePreviews({ panePreviews }, "mac", ["a"], true));
+    for (let waited = 0; waited < FRESH_FOR; waited += FRESH_EVERY) {
+      await act(async () => {
+        jest.advanceTimersByTime(FRESH_EVERY);
+      });
+    }
+    expect(panePreviews.mock.calls.length).toBeGreaterThan(FRESH_FOR / FRESH_EVERY / 2);
+    const reads = panePreviews.mock.calls.length;
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY * 2);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(reads);
   });
 
   it("starts a read only once the one under way answers", async () => {

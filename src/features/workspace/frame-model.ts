@@ -59,16 +59,16 @@ export type MoreMenu = {
 export function moreMenu({
   view,
   tab,
+  only,
   zoomed,
   commands,
   split,
   pickSplit,
 }: Pick<
   WorkspaceSession,
-  "view" | "tab" | "zoomed" | "commands" | "split" | "pickSplit"
+  "view" | "tab" | "only" | "zoomed" | "commands" | "split" | "pickSplit"
 >): MoreMenu {
   const usable = view.kind === "tabs" && tab !== null && !commands.closing(tab.id);
-  const only = tab?.panes.length === 1 ? tab.panes[0] : null;
   const source = zoomed ?? only;
   const splitTo = (side: "right" | "down"): Control => ({
     onPress: !usable

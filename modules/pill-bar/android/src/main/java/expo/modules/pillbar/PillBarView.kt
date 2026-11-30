@@ -252,8 +252,9 @@ private fun Pills(
       val held by animateFloatAsState(if (drag == null) 0f else 1f, motion.fastSpatialSpec())
 
       // At rest, the indicator springs to the resting pill and the row centers it, as far as its
-      // ends allow. A rename that changes the widths moves them the same way.
-      LaunchedEffect(resting, widths, viewport, drag == null) {
+      // ends allow. A rename that changes the widths moves them the same way, and so does a new
+      // order that moves the resting pill among pills as wide as it.
+      LaunchedEffect(resting, restingIndex, widths, viewport, drag == null) {
         if (drag != null || pills.isEmpty() || viewport <= 0f) return@LaunchedEffect
         val index = restingIndex
         if (!placed) {

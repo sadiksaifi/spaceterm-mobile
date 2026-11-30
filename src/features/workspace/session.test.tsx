@@ -15,7 +15,7 @@ import type {
 } from "@/shared/machines/model";
 
 import { pruneCommands } from "./command-store";
-import PaneRoute from "./pane-route";
+import PaneRoute, { paneOptions } from "./pane-route";
 import { SavedViewsProvider } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
 
@@ -195,6 +195,28 @@ describe("a split from a Pane screen", () => {
     expect(mockRouter.replace).toHaveBeenCalledWith(toPane("a3"));
   });
 
+  it.each(["right", "down"] as const)(
+    "brings the new Pane in by Split %s's side, with nothing of a zoom",
+    async (side) => {
+      const machine = await open(tabs, view);
+      await act(async () => session.split(pane("a1"), side));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+
+      const [href] = mockRouter.replace.mock.calls[0] as [{ params: object }];
+      expect(href.params).toEqual({
+        machineId: mockParams.machineId,
+        workspaceId: "w",
+        paneId: "a3",
+        enter: side,
+      });
+      expect(paneOptions({ route: { params: href.params } })).toEqual({
+        presentation: "card",
+        animation: side === "right" ? "slide_from_right" : "slide_from_bottom",
+      });
+    },
+  );
+
   it("stays when the Machine lists a Tab opened since in the same snapshot", async () => {
     const machine = await open(tabs, view);
     await act(async () => session.split(pane("a1"), "right"));
@@ -234,6 +256,11 @@ describe("a split from a Tab of one Pane", () => {
     await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
     await settle();
     expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+    const [href] = mockRouter.push.mock.calls[0] as [{ params: object }];
+    expect(paneOptions({ route: { params: href.params } })).toEqual({
+      presentation: "card",
+      animation: "slide_from_bottom",
+    });
     expect(session.only?.id).toBe("a1");
 
     mockParams.paneId = "a3";

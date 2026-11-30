@@ -21,16 +21,20 @@ describe("Zoom Out", () => {
     );
   });
 
-  it.each(ways)("leaves no swipe back to a Pane screen that came in %s", (enter) => {
-    for (const os of systems)
-      expect(paneTransition(enter, undefined, os).gestureEnabled).toBe(false);
-    expect(paneTransition(undefined, undefined, "ios").gestureEnabled).toBe(true);
-  });
-
-  it("still brings a split's Pane screen in from its side", () => {
-    expect(paneTransition("right", undefined, "ios").animation).toBe("slide_from_right");
-    expect(paneTransition("down", undefined, "android").animation).toBe("slide_from_bottom");
-  });
+  // A split creates by direction wherever it starts, and its screen gets only that push.
+  it.each(systems)(
+    "pushes a split's Pane screen in from its side, and nothing else, on %s",
+    (os) => {
+      expect(paneTransition("right", undefined, os)).toEqual({
+        presentation: "card",
+        animation: "slide_from_right",
+      });
+      expect(paneTransition("down", undefined, os)).toEqual({
+        presentation: "card",
+        animation: "slide_from_bottom",
+      });
+    },
+  );
 });
 
 const shape = {

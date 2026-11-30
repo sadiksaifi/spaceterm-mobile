@@ -196,7 +196,7 @@ function Tile({
   // A Pane screen that came in another way than from this tile zooms out into it all the same.
   const target = useZoomTarget(pane.id);
   const snapshot = (
-    <View ref={target} style={size} collapsable={false}>
+    <View ref={target} style={size}>
       <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden />
     </View>
   );

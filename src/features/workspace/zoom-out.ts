@@ -28,13 +28,14 @@ export function zoomOutWay(enter: PaneEnter | undefined, os: Os): "system" | "sh
  * a screen that shows it already, or at once. One that comes in faded or at once shows what the
  * canvas under it showed, so on Android the canvas stays drawn under it: shown again, a screen
  * the system had put away draws a few frames late. Zooming out, it never goes the way it came in
- * backward, and only one zoomed from its tile goes with the system's swipe.
+ * backward. A split's screen gets the push its side asks for and no other option: pushed with its
+ * swipe back turned off too, it came in with a zoom on an iPhone.
  */
 export function paneTransition(
   enter: PaneEnter | undefined,
   leaving: PaneLeaving | undefined,
   os: Os,
-): Pick<NativeStackNavigationOptions, "presentation" | "gestureEnabled" | "animation"> {
+): Pick<NativeStackNavigationOptions, "presentation" | "animation"> {
   const over = enter === "fade" || enter === "none";
   const animation =
     leaving === "zoom"
@@ -54,7 +55,6 @@ export function paneTransition(
                 : "default";
   return {
     presentation: over && os === "android" ? "transparentModal" : "card",
-    gestureEnabled: enter === undefined,
     animation,
   };
 }

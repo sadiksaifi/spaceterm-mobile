@@ -180,6 +180,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // the sheet goes down. A sheet takes one switch, the first asked of it.
   const sheetUp = useRef(false);
   const switched = useRef(false);
+  // Whether the sheet is asked for as of the last event: it can be opened again on its way down.
+  const sheetAsked = useRef(false);
+  const showSheet = (open: boolean) => {
+    sheetAsked.current = open;
+    setSheet(open);
+  };
   const slide = useContentSlide();
   const switchNow = (
     { machineId: nextMachine, workspace: { id: nextId } }: WorkspaceRow,
@@ -212,7 +218,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (sheetUp.current) {
       if (switched.current) return;
       switched.current = true;
-      setSheet(false);
+      showSheet(false);
     }
     const order = rows.map((each) => each.key);
     slide.move(workspaceSlide(order, key, next.key), () => switchNow(next, action));
@@ -523,13 +529,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       readSheetAhead();
       setPicking(null);
       sheetUp.current = true;
-      setSheet(true);
+      // Opened again on its way down, it is a new sheet, which takes a switch of its own.
+      switched.current = false;
+      showSheet(true);
     },
     sheetGone: () => {
+      // The system reports a sheet gone that was opened again on its way down, and then brings it
+      // back up: that sheet is still up.
+      if (sheetAsked.current) return;
       sheetUp.current = false;
       switched.current = false;
     },
-    closeWorkspaces: () => setSheet(false),
+    closeWorkspaces: () => showSheet(false),
     pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),
     split: (source, side) => {
       setPicking(null);

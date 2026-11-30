@@ -259,6 +259,24 @@ describe("a split from a Pane screen", () => {
     expect(mockRouter.push).not.toHaveBeenCalled();
   });
 
+  // The system reports the first sheet gone after the second was asked for, and brings it back up.
+  it("stays under a Workspaces sheet opened again on its way down", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.closeWorkspaces());
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    // The sheet goes down again, and the split answers before it is gone.
+    await act(async () => session.closeWorkspaces());
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
   it("stays under the Machine's state", async () => {
     const machine = await open(tabs, view);
     await act(async () => session.split(pane("a1"), "right"));

@@ -119,6 +119,15 @@ export function WorkspacesSheet({
     setBrowsing("medium");
     onClose();
   };
+  // Every way down ends here, the ones that never ran `close` too: the Workspace changing under
+  // the sheet closes it from outside. The next sheet starts with no search, at half height.
+  const gone = () => {
+    setQuery("");
+    setSearching(false);
+    setSettled(false);
+    setBrowsing("medium");
+    session.sheetGone();
+  };
 
   return (
     <BottomSheet
@@ -126,7 +135,7 @@ export function WorkspacesSheet({
       onIsPresentedChange={(presented) => !presented && close()}
       // Gone, the sheet takes a switch to another Workspace again: the first one asked of it ran
       // as it started down.
-      onDismiss={session.sheetGone}
+      onDismiss={gone}
     >
       <Group
         modifiers={[
@@ -358,7 +367,8 @@ function SheetRow({
                 key={choice.worktree.path}
                 label={choice.worktree.name}
                 isOn={choice.active}
-                onIsOnChange={() => choice.onPress?.()}
+                // A Worktree of another Workspace leaves the sheet, as the items under it do.
+                onIsOnChange={() => (checked ? choice : leaving(choice)).onPress?.()}
                 modifiers={[disabled(!choice.active && !choice.onPress)]}
               />
             ))}

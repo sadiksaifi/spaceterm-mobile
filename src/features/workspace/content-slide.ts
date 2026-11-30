@@ -12,15 +12,10 @@ export type Slide = { picture: number; direction: SlideDirection; size: Size };
 export type ContentSlide = {
   /**
    * Runs `apply`, which changes what the content shows, and slides the new content in `direction`
-   * over a picture of what showed. With no direction, or nothing to take a picture of, it only
-   * runs `apply`.
+   * over a picture of what showed. With no direction, nothing to take a picture of, or `apply`
+   * returning `false` as it changed nothing, the content stays where it is.
    */
-  move: (direction: SlideDirection | null, apply: () => void) => void;
-  /**
-   * Runs `replace`, which replaces this Workspace with another, and has the next Workspace slide
-   * its content in `direction` over a picture of this one's. `replace` returns whether it did.
-   */
-  leave: (direction: SlideDirection | null, replace: () => boolean) => void;
+  move: (direction: SlideDirection | null, apply: () => boolean | void) => void;
 };
 
 /** What the stage between the header and the bar draws a slide with. */
@@ -38,7 +33,7 @@ export type StageState = {
 
 /** Without a provider, a switch only happens. */
 export const SlideContext = createContext<{ slide: ContentSlide; stage: StageState | null }>({
-  slide: { move: (_direction, apply) => apply(), leave: (_direction, replace) => void replace() },
+  slide: { move: (_direction, apply) => void apply() },
   stage: null,
 });
 

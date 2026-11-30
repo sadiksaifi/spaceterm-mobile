@@ -3,7 +3,7 @@ import { act, renderHook } from "@testing-library/react-native";
 
 import type { MachineClient, PaneScreen } from "@/shared/machines/model";
 
-import { PREVIEW_EVERY, usePanePreviews } from "./use-pane-previews";
+import { PREVIEW_EVERY, readAhead, usePanePreviews } from "./use-pane-previews";
 
 const screen = (text: string): PaneScreen => ({
   rows: [
@@ -107,5 +107,32 @@ describe("Pane previews", () => {
     await act(async () => {});
     await rerender({ listed: ["a"] });
     expect(result.current).toEqual({ a: screen("a1") });
+  });
+
+  it("shows a screen read ahead until the Pane's own first read answers", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ x: screen("x0") })
+      .mockImplementation(() => new Promise(() => {}));
+    await act(async () => readAhead({ panePreviews }, "ahead", ["x"], ["x", "y"]));
+
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "ahead", ["x"], true),
+    );
+    expect(result.current).toEqual({ x: screen("x0") });
+  });
+
+  it("forgets a screen read ahead of a Pane its Machine no longer lists", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ x: screen("x0") })
+      .mockImplementation(() => new Promise(() => {}));
+    await act(async () => readAhead({ panePreviews }, "closed", ["x"], ["x"]));
+    await act(async () => readAhead({ panePreviews }, "closed", [], ["y"]));
+
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "closed", ["x"], true),
+    );
+    expect(result.current).toEqual({});
   });
 });

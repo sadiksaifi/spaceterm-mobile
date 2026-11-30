@@ -7,7 +7,6 @@ import { MachinesProvider } from "@/shared/machines/client";
 import type { MachineClient, MachinesSnapshot, NewTabResult, Tab } from "@/shared/machines/model";
 
 import { pruneCommands } from "../../command-store";
-import { WORKSPACE_ROUTE, workspaceScreenOptions } from "../../entry";
 import CanvasRoute from "../../route";
 import { SavedViewsProvider } from "../../saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "../../session";
@@ -207,9 +206,7 @@ async function openSheet({ id, client }: ReturnType<typeof fakeClient>) {
         default: () => (
           <MachinesProvider client={client}>
             <SavedViewsProvider>
-              <Stack>
-                <Stack.Screen name={WORKSPACE_ROUTE} options={workspaceScreenOptions} />
-              </Stack>
+              <Stack />
             </SavedViewsProvider>
           </MachinesProvider>
         ),
@@ -237,17 +234,13 @@ beforeEach(() => {
 });
 
 describe("a switch from the Workspaces sheet", () => {
-  it("runs New Tab on another Workspace once, after the sheet has slid down", async () => {
+  it("runs New Tab on another Workspace once, at once, as the sheet slides down over it", async () => {
     const machine = fakeClient();
     await openSheet(machine);
     await fireEvent(screen.getByText("b"), "longPress");
     await fireEvent.press(screen.getByText(text.newTab));
 
     expect(mockNative).toEqual(["hide"]);
-    expect(machine.client.newTab).not.toHaveBeenCalled();
-    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
-
-    await act(async () => mockSlid());
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
     expect(machine.client.newTab).toHaveBeenCalledTimes(1);
     expect(machine.client.newTab).toHaveBeenCalledWith(
@@ -256,6 +249,11 @@ describe("a switch from the Workspaces sheet", () => {
       null,
       false,
     );
+
+    // The sheet is the same one, which finishes its slide down.
+    await act(async () => mockSlid());
+    expect(mockNative).toEqual(["hide"]);
+    expect(machine.client.newTab).toHaveBeenCalledTimes(1);
   });
 
   it("closes the full-screen search before the sheet slides down", async () => {
@@ -266,7 +264,6 @@ describe("a switch from the Workspaces sheet", () => {
     await fireEvent.press(screen.getAllByText("b").at(-1)!);
 
     expect(mockNative).toEqual(["cover", "uncover", "hide"]);
-    await act(async () => mockSlid());
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
   });
 });

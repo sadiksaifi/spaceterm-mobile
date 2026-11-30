@@ -22,25 +22,17 @@ import { slideStart, type SlideDirection } from "./slide";
 
 const SLIDE = { duration: 380, easing: Easing.inOut(Easing.cubic) };
 
-/** The slide the next Workspace takes over, from the one it replaces. */
-let arriving: Slide | null = null;
-
 /**
- * Holds a Workspace's slides, for the session that switches Tabs and Workspaces and the frame
- * that draws the content between its header and bar. A Workspace that comes in from another's
- * sheet starts with the slide that one left it.
+ * Holds the Workspace's slides, for the session that switches Tabs and Workspaces and the frame
+ * that draws the content between its header and bar.
  */
 export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const source = useRef<StillSourceRef>(null);
   const size = useRef<Size | null>(null);
-  const [arrived] = useState(() => arriving);
-  const [slide, setSlide] = useState<Slide | null>(arrived);
-  const offset = useSharedValue(arrived ? slideStart(arrived.direction, arrived.size) : ZERO);
+  const [slide, setSlide] = useState<Slide | null>(null);
+  const offset = useSharedValue(ZERO);
   const progress = useSharedValue(0);
-  const cover = useSharedValue(arrived ? 1 : 0);
-  useEffect(() => {
-    if (arriving === arrived) arriving = null;
-  }, [arrived]);
+  const cover = useSharedValue(0);
 
   const take = async (direction: SlideDirection | null) => {
     const shown = size.current;
@@ -56,20 +48,12 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     slide: {
       move: (direction, apply) => {
         void take(direction).then((next) => {
-          if (next !== null) {
-            cancelAnimation(progress);
-            progress.value = 0;
-            offset.value = slideStart(next.direction, next.size);
-            cover.value = 1;
-            setSlide(next);
-          }
-          apply();
-        });
-      },
-      leave: (direction, replace) => {
-        void take(direction).then((next) => {
-          arriving = next;
-          if (!replace()) arriving = null;
+          if (apply() === false || next === null) return;
+          cancelAnimation(progress);
+          progress.value = 0;
+          offset.value = slideStart(next.direction, next.size);
+          cover.value = 1;
+          setSlide(next);
         });
       },
     } satisfies ContentSlide,

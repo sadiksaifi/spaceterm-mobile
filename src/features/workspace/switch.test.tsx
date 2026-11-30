@@ -17,7 +17,7 @@ import type {
 
 import { pruneCommands } from "./command-store";
 import { SlideContext, type ContentSlide } from "./content-slide";
-import { restoredPane, WORKSPACE_ROUTE, workspaceHref, workspaceScreenOptions } from "./entry";
+import { restoredPane, workspaceHref } from "./entry";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
 import type { SavedViews } from "./saved-view-store";
@@ -160,10 +160,9 @@ function Home() {
 /** The way each Workspace switch slid the content, with no slide drawn. */
 let slides: (string | null)[] = [];
 const slide: ContentSlide = {
-  move: (_direction, apply) => apply(),
-  leave: (direction, replace) => {
+  move: (direction, apply) => {
     slides.push(direction);
-    replace();
+    apply();
   },
 };
 
@@ -185,7 +184,7 @@ function Probe() {
     sessions.set(session.workspaceId, session);
     views = saved;
   });
-  // The Workspace this layout mounted with: a Workspace replaced in place would keep it.
+  // The Workspace this layout mounted with, which it keeps as another takes its place.
   const [mounted] = useState(session.workspaceId);
   useEffect(() => {
     mounts.push(mounted);
@@ -201,9 +200,7 @@ async function open(client: MachineClient, url: string) {
         default: () => (
           <MachinesProvider client={client}>
             <SavedViewsProvider>
-              <Stack>
-                <Stack.Screen name={WORKSPACE_ROUTE} options={workspaceScreenOptions} />
-              </Stack>
+              <Stack />
             </SavedViewsProvider>
           </MachinesProvider>
         ),
@@ -225,14 +222,19 @@ async function open(client: MachineClient, url: string) {
 const rowOf = (from: string, to: string) =>
   sessions.get(from)!.rows.find((row) => row.workspace.id === to)!;
 
+/** A Pane screen told to leave at once goes on the next frame. */
+const nextFrame = () => act(async () => jest.advanceTimersByTime(100));
+
 /** The Workspaces sheet's New Tab on Workspace `b`, from Workspace `a`. */
 async function newTabInB() {
   await act(async () => sessions.get("a")!.alerts.handlers.onNewTab?.(rowOf("a", "b")));
+  await nextFrame();
 }
 
 /** Switches from Workspace `from` to `to` in the Workspaces sheet. */
 async function switchTo(from: string, to: string) {
   await act(async () => sessions.get(from)!.switchTo(rowOf(from, to)));
+  await nextFrame();
 }
 
 beforeEach(() => {
@@ -252,11 +254,11 @@ it.each([
   await newTabInB();
 
   expect(screen).toHavePathname(`/workspace/${id}/b`);
-  expect(mounts).toEqual(["a", "b"]);
+  expect(mounts).toEqual(["a"]);
   expect(client.newTab).toHaveBeenCalledTimes(1);
   expect(client.newTab).toHaveBeenCalledWith(id, expect.objectContaining({ id: "b" }), null, false);
 
-  // Back leaves for Home, not for the Workspace it replaced.
+  // Back leaves for Home, not for the Workspace it took the place of.
   await act(async () => sessions.get("b")!.onBack());
   expect(screen).toHavePathname("/");
 });
@@ -271,7 +273,7 @@ it("keeps a split under way through a switch away and back, and its refusal for 
   await act(async () => split());
   await switchTo("a", "b");
   await switchTo("b", "a");
-  expect(mounts).toEqual(["a", "b", "a"]);
+  expect(mounts).toEqual(["a"]);
 
   // The Machine has not answered the first split, so a second tap sends nothing.
   await act(async () => split());
@@ -352,8 +354,9 @@ describe("a Workspace left zoomed into a Pane", () => {
     await switchTo("a", "b");
 
     expect(screen).toHavePathname(`/workspace/${machine.id}/b/pane/b2`);
-    expect(mounts).toEqual(["a", "b"]);
-    expect(canvases).toEqual(["a"]);
+    expect(mounts).toEqual(["a"]);
+    // The canvas route shows that Pane's screen until the Pane screen covers it.
+    expect(mockDrawn.filter((each) => each.startsWith("canvas tb"))).toEqual([]);
 
     // Zoom Out goes to the canvas under it, and Back from there still leaves for Home.
     await act(async () => sessions.get("b")!.zoomOut());
@@ -363,26 +366,6 @@ describe("a Workspace left zoomed into a Pane", () => {
   });
 });
 
-/** The native screen of each Workspace route on the app's stack, as the native stack draws it. */
-type NativeScreen = {
-  type: string;
-  props: { screenId?: string; stackAnimation?: string; onAppear?: () => void };
-  children: (NativeScreen | string)[] | null;
-};
-function workspaceScreens(): NativeScreen[] {
-  const found: NativeScreen[] = [];
-  const walk = (node: NativeScreen | NativeScreen[] | string | null) => {
-    if (node === null || typeof node === "string") return;
-    if (Array.isArray(node)) return node.forEach(walk);
-    if (node.type === "RNSScreen" && node.props.screenId?.startsWith(WORKSPACE_ROUTE)) {
-      found.push(node);
-    }
-    (node.children ?? []).forEach(walk);
-  };
-  walk(screen.toJSON() as NativeScreen | NativeScreen[] | null);
-  return found;
-}
-
 describe("a switch from the Workspaces sheet", () => {
   /** Workspace `a` on screen with its Workspaces sheet up. */
   const openSheet = async (machine: ReturnType<typeof fakeClient>) => {
@@ -390,70 +373,87 @@ describe("a switch from the Workspaces sheet", () => {
     await act(async () => sessions.get("a")!.openWorkspaces());
   };
 
-  it("waits for the sheet to go down, then shows the next Workspace at once", async () => {
+  it("shows the next Workspace at once in the same layout, as the sheet goes down", async () => {
     const machine = fakeClient();
     await openSheet(machine);
     await switchTo("a", "b");
 
-    expect(sessions.get("a")!.sheet).toBe(false);
-    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
-
-    await act(async () => sessions.get("a")!.sheetGone());
+    expect(sessions.get("b")!.sheet).toBe(false);
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
-    expect(workspaceScreens().map((each) => each.props.stackAnimation)).toEqual(["none"]);
+    expect(mounts).toEqual(["a"]);
 
-    // Once in, it animates its way out again.
-    await act(async () => workspaceScreens()[0].props.onAppear?.());
-    expect(workspaceScreens().map((each) => each.props.stackAnimation)).toEqual(["default"]);
+    // Back leaves for Home, not for the Workspace it took the place of.
+    await act(async () => sessions.get("b")!.sheetGone());
+    await act(async () => sessions.get("b")!.onBack());
+    expect(screen).toHavePathname("/");
+  });
+
+  it("reads the screens of each other Workspace's shown Tab as it opens", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+
+    expect(machine.client.panePreviews).toHaveBeenCalledWith(machine.id, ["b1", "b2", "c1", "c2"]);
+  });
+
+  it("shows the next Workspace's canvas over the Pane screen it leaves, never that Pane", async () => {
+    const machine = fakeClient();
+    await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+    await act(async () => sessions.get("a")!.openWorkspaces());
+    mockDrawn.length = 0;
+    await switchTo("a", "b");
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    const switched = mockDrawn.indexOf("canvas tb under undefined");
+    expect(switched).toBeGreaterThanOrEqual(0);
+    expect(mockDrawn.slice(switched).filter((each) => each.startsWith("pane a1"))).toEqual([]);
   });
 
   it("slides the content up for a Workspace listed below, and down for one above", async () => {
     const machine = fakeClient();
     await openSheet(machine);
     await switchTo("a", "c");
-    await act(async () => sessions.get("a")!.sheetGone());
+    await act(async () => sessions.get("c")!.sheetGone());
     await act(async () => sessions.get("c")!.openWorkspaces());
     await switchTo("c", "b");
-    await act(async () => sessions.get("c")!.sheetGone());
 
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
     expect(slides).toEqual(["up", "down"]);
   });
 
-  it("takes the first Workspace picked, not a second tap", async () => {
+  it("takes the first Workspace picked, not a second tap as the sheet goes down", async () => {
     const machine = fakeClient();
     await openSheet(machine);
     await switchTo("a", "b");
-    await switchTo("a", "c");
-    await act(async () => sessions.get("a")!.sheetGone());
-
+    await switchTo("b", "c");
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
-    expect(mounts).toEqual(["a", "b"]);
+
+    // The next time the sheet opens, it takes a switch again.
+    await act(async () => sessions.get("b")!.sheetGone());
+    await act(async () => sessions.get("b")!.openWorkspaces());
+    await switchTo("b", "c");
+    expect(screen).toHavePathname(`/workspace/${machine.id}/c`);
   });
 
-  it("stays on this Workspace when the next one goes while the sheet goes down", async () => {
+  it("stays on this Workspace when the one picked is no longer listed", async () => {
     const machine = fakeClient();
     await openSheet(machine);
-    await switchTo("a", "b");
+    const picked = rowOf("a", "b");
     await act(async () => machine.publish("connected", undefined, ["a", "c"]));
-    await act(async () => sessions.get("a")!.sheetGone());
+    await act(async () => sessions.get("a")!.switchTo(picked));
 
     expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
-    expect(mounts).toEqual(["a"]);
   });
 
-  it("drops the switch when this Workspace goes while the sheet goes down", async () => {
+  it("drops a switch asked after this Workspace has gone", async () => {
     const machine = fakeClient();
     await openSheet(machine);
-    await switchTo("a", "b");
     const late = sessions.get("a")!;
+    const picked = rowOf("a", "b");
     await act(async () => machine.publish("connected", undefined, ["b", "c"]));
     expect(screen).toHavePathname("/");
 
-    // The sheet's own report comes after this Workspace has gone, and leaves Home in place.
-    await act(async () => late.sheetGone());
+    await act(async () => late.switchTo(picked));
     expect(screen).toHavePathname("/");
-    expect(mounts).toEqual(["a"]);
   });
 });
 
@@ -477,8 +477,7 @@ describe("switching between a Tab of one Pane and a Tab zoomed into a Pane", () 
       const session = sessions.get("a")!;
       session.selectTab(session.commands.grid.tabs.find((each) => each.id === id)!);
     });
-    // A Pane screen told to leave at once goes on the next frame.
-    await act(async () => jest.advanceTimersByTime(100));
+    await nextFrame();
   };
   /** What showed on top, each change once. */
   const shown = () => mockDrawn.filter((each, i) => each !== mockDrawn[i - 1]);

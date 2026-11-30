@@ -1,7 +1,6 @@
 import {
   useFocusEffect,
   useIsFocused,
-  useLocalSearchParams,
   useNavigation,
   useRoute,
   useRouter,
@@ -26,15 +25,7 @@ import { newWorkspaceHref } from "@/features/new-workspace/entry";
 import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace, Worktree } from "@/shared/machines/model";
 
-import {
-  enteredInstantly,
-  entersInstantly,
-  restoredPane,
-  takeAction,
-  WORKSPACE_ROUTE,
-  workspaceHref,
-  type WorkspaceAction,
-} from "./entry";
+import { askAction, takeAction, type WorkspaceAction } from "./entry";
 import { useContentSlide } from "./content-slide";
 import { gridView, type WorktreeChoice } from "./grid";
 import { readGridState, useGridState } from "./grid-store";
@@ -42,7 +33,7 @@ import { killState, staleKill } from "./kill-state";
 import { workspaceView, type WorkspaceView } from "./model";
 import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
-import { usePanePreviews, type Screens } from "./use-pane-previews";
+import { readAhead, usePanePreviews, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
 import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
 import { workspaceSlide } from "./slide";
@@ -90,7 +81,7 @@ export type WorkspaceSession = {
   /** Opens the Workspaces sheet, which ends a pending split. */
   openWorkspaces: () => void;
   closeWorkspaces: () => void;
-  /** The Workspaces sheet has gone down, which a switch to another Workspace waits for. */
+  /** The Workspaces sheet has gone down, which ends the one switch it takes. */
   sheetGone: () => void;
   /** Split Right or Split Down waiting for the Pane to split, on the canvas. */
   picking: SplitSide | null;
@@ -137,10 +128,14 @@ type Params = { machineId: string; workspaceId: string };
 /**
  * A Workspace as a layout: its Tabs, the selected Tab's canvas, and the Pane screens over it, or
  * its Machine's state while it is not connected. The Workspace opens as this device left it, and
- * every change of Tab or zoom is saved. Kill Workspace, or the Machine leaving, ends it.
+ * every change of Tab or zoom is saved. Kill Workspace, or the Machine leaving, ends it. Another
+ * Workspace from the Workspaces sheet takes its place in the same layout, as its route's params.
  */
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
-  const { machineId, workspaceId } = useLocalSearchParams<Params>();
+  // The Workspace route's own params, which a switch from the Workspaces sheet changes. Its
+  // routes keep the ones they came in with, which the layout's search params would put first.
+  const route = useRoute();
+  const { machineId, workspaceId } = route.params as Params;
   const key = `${machineId}/${workspaceId}`;
   const snapshot = useMachines();
   const client = useMachineClient();
@@ -148,83 +143,63 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const views = useSavedViews();
   const saved = useSavedView(machineId, workspaceId);
-  const [kept, setKept] = useState<Workspace | null>(null);
+  // The Workspace as shown last, for a Machine that drops and keeps no list.
+  const [last, setLast] = useState<{ key: string; workspace: Workspace } | null>(null);
+  const kept = last?.key === key ? last.workspace : null;
   const view = workspaceView(snapshot, machineId, workspaceId, kept);
   const shownWorkspace = view.kind === "gone" ? kept : view.workspace;
-  // The Workspace as shown last, for a Machine that drops and keeps no list.
-  if (view.kind !== "gone" && view.workspace !== kept) setKept(view.workspace);
+  if (view.kind !== "gone" && view.workspace !== kept) setLast({ key, workspace: view.workspace });
   const workspace = shownWorkspace ?? EMPTY;
   const connected = view.kind === "tabs";
 
-  // A Workspace that came in at once animates its way out again, once it is in: set any sooner,
-  // the transition would reach the native stack before the switch and slide it in.
-  useEffect(() => {
-    if (!entersInstantly()) return;
-    return navigation.addListener("transitionEnd", () => {
-      if (!entersInstantly()) return;
-      enteredInstantly();
-      navigation.setOptions({ animation: "default" });
-    });
-  }, [navigation]);
-
   const rows = workspaceRows(snapshot);
-  // Another Workspace takes this one's place on the app's stack, with its own layout, so it runs
-  // its action as it comes in and Back leaves it for Home. A link would open it inside this
-  // Workspace's stack, over its canvas and any Pane screen. It comes in as it was left, on its
-  // zoomed Pane's screen if it had one. This Workspace presents the Workspaces sheet, so the
-  // switch waits for the sheet to go down first; replaced under it, the sheet would go with it.
-  // A sheet takes one switch, the first asked of it, and drops it if this Workspace leaves.
-  const route = useRoute();
+  // Another Workspace from the Workspaces sheet takes this one's place in this layout: the route's
+  // params change, and the header, the bar and the sheet stay. A change to the app's stack would
+  // wait for the sheet's own transition to end, well after the sheet looks gone. The Workspace
+  // comes in as it was left, on its zoomed Pane if it had one, which the Pane screens then follow
+  // as they follow a Tab switch, and runs its action. Back still leaves for Home. The content
+  // slides in from where the sheet lists the next Workspace, below this one or above, at once as
+  // the sheet goes down. A sheet takes one switch, the first asked of it.
   const sheetUp = useRef(false);
-  const pending = useRef<{ next: WorkspaceRow; action?: WorkspaceAction } | null>(null);
-  useEffect(
-    () => () => {
-      pending.current = null;
-    },
-    [],
-  );
-  // The next Workspace's content slides in from where the sheet lists it, below this one or above.
+  const switched = useRef(false);
   const slide = useContentSlide();
-  const replaceWith = (next: WorkspaceRow, action?: WorkspaceAction) =>
-    slide.leave(
-      workspaceSlide(
-        rows.map((each) => each.key),
-        key,
-        next.key,
-      ),
-      () => replaceNow(next, action),
-    );
-  const replaceNow = (
+  const switchNow = (
     { machineId: nextMachine, workspace: { id: nextId } }: WorkspaceRow,
     action?: WorkspaceAction,
   ): boolean => {
-    // What is listed as the sheet goes, not as it was picked: a Workspace gone meanwhile would
-    // replace this one only to leave for Home.
-    const now = client.getSnapshot();
-    if (workspaceView(now, nextMachine, nextId, null).kind === "gone") return false;
-    // This Workspace's own place on the app's stack, which another screen may be on top of by now.
+    // What is listed as the content changes, not as it was picked: a Workspace gone meanwhile
+    // would take this one's place only to leave for Home.
+    if (workspaceView(client.getSnapshot(), nextMachine, nextId, null).kind === "gone") {
+      return false;
+    }
+    // This Workspace's own place on the app's stack, which it may have left by now.
     const stack = navigation.getState();
     if (stack === undefined || !stack.routes.some((each) => each.key === route.key)) return false;
-    const pane = restoredPane(now, nextMachine, nextId, views.get(nextMachine, nextId));
-    const href = workspaceHref(nextMachine, nextId, { action, instant: true, pane });
-    navigation.dispatch({
-      type: "REPLACE",
-      payload: { name: WORKSPACE_ROUTE, params: { machineId: nextMachine, workspaceId: nextId } },
-      source: route.key,
-      target: stack.key,
-    });
-    // Before its stack mounts, the link puts the Pane screen over its canvas; once mounted, it
-    // would push the Pane over the canvas showing. A link to the Workspace while this one is on
-    // top would open inside this one, so the replace goes first.
-    if (pane !== null && action === undefined) router.navigate(href, { withAnchor: true });
+    askAction(`${nextMachine}/${nextId}`, action);
+    setPicking(null);
+    const params = { machineId: nextMachine, workspaceId: nextId };
+    navigation.setParams(params);
+    // Its own routes carry the Workspace's params too, which its path is made from.
+    const inner = stack.routes.find((each) => each.key === route.key)?.state;
+    for (const each of inner?.routes ?? []) {
+      navigation.dispatch({
+        type: "SET_PARAMS",
+        payload: { params },
+        source: each.key,
+        target: inner?.key,
+      });
+    }
     return true;
   };
   const switchTo = (next: WorkspaceRow, action?: WorkspaceAction) => {
-    if (!sheetUp.current) return replaceWith(next, action);
-    if (pending.current !== null) return;
-    pending.current = { next, action };
-    sheetNow.current = false;
-    setSheet(false);
+    if (sheetUp.current) {
+      if (switched.current) return;
+      switched.current = true;
+      sheetNow.current = false;
+      setSheet(false);
+    }
+    const order = rows.map((each) => each.key);
+    slide.move(workspaceSlide(order, key, next.key), () => switchNow(next, action));
   };
   const alerts = useRowAlerts(
     {
@@ -359,10 +334,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   };
 
   // New Tab, New Worktree, or Remove Worktree from another Workspace's menu, once the Tabs show.
-  const [newWorktreeHref] = useState<Href>(() => ({
+  const newWorktreeHref: Href = {
     pathname: "/new-worktree/[machineId]/[workspaceId]",
     params: { machineId, workspaceId },
-  }));
+  };
   const removal = useRemoveWorktree({
     client,
     machineId,
@@ -383,7 +358,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   });
   useEffect(() => {
     if (connected) runAction();
-  }, [connected]);
+  }, [connected, key]);
 
   const screens = usePanePreviews(
     client,
@@ -416,6 +391,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   if (view.kind === "gone" || row === null) return null;
 
+  // As the Workspaces sheet opens, it reads the screens of each other Workspace's shown Tab, so
+  // the one picked slides in with them.
+  const readSheetAhead = () => {
+    const ahead = new Map<string, string[]>();
+    for (const other of rows) {
+      if (other.key === key || other.connection !== "connected") continue;
+      const saved = views.get(other.machineId, other.workspace.id);
+      const { tabs } = gridView(other.workspace, readGridState(other.key), saved.tab);
+      const panes = shownView(saved, tabs).tab?.panes.map((each) => each.id) ?? [];
+      ahead.set(other.machineId, [...(ahead.get(other.machineId) ?? []), ...panes]);
+    }
+    ahead.forEach((panes, machine) => {
+      const listed = snapshot.machines
+        .find((each) => each.id === machine)
+        ?.workspaces?.flatMap((each) => each.tabs.flatMap((tab) => tab.panes.map(({ id }) => id)));
+      void readAhead(client, machine, panes, listed ?? []);
+    });
+  };
+
   const worktreesOf = (other: WorkspaceRow): readonly WorktreeChoice[] =>
     other.key === key
       ? commands.grid.worktrees
@@ -442,6 +436,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     picking: zoomed ? null : (picking?.side ?? null),
     sheet,
     openWorkspaces: () => {
+      readSheetAhead();
       setPicking(null);
       sheetNow.current = true;
       sheetUp.current = true;
@@ -449,9 +444,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     sheetGone: () => {
       sheetUp.current = false;
-      const switching = pending.current;
-      pending.current = null;
-      if (switching !== null) replaceWith(switching.next, switching.action);
+      switched.current = false;
     },
     closeWorkspaces: () => {
       sheetNow.current = false;

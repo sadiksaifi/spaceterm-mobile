@@ -149,7 +149,9 @@ function Snapshot({
             : []),
         ]}
       >
+        {/* Another Pane's screen in its place draws anew: SwiftUI keeps the text it drew. */}
         <PaneSnapshot
+          key={paneId}
           screen={session.screens[paneId]}
           terminal={terminal}
           scale={scale}

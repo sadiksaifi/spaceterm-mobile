@@ -1,7 +1,6 @@
 import { Stack, ThemeProvider } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 
-import { workspaceScreenOptions } from "@/features/workspace/entry";
 import { SavedViewsProvider } from "@/features/workspace/saved-views";
 import { MachinesProvider } from "@/shared/machines/client";
 import { PreferencesProvider } from "@/shared/preferences/provider";
@@ -19,11 +18,6 @@ export default function RootLayout() {
           <ThemeProvider value={useNavigationTheme()}>
             {/* iOS shows Back as the chevron alone, as the design draws it. */}
             <Stack screenOptions={{ headerBackButtonDisplayMode: "minimal" }}>
-              <Stack.Screen
-                name="workspace/[machineId]/[workspaceId]"
-                // Changing Workspace from the Workspaces sheet shows the next one at once.
-                options={workspaceScreenOptions}
-              />
               <Stack.Screen
                 name="new-workspace"
                 options={{

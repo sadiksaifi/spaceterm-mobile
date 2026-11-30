@@ -29,25 +29,23 @@ export function takeAction(key: string): WorkspaceAction | null {
   return action;
 }
 
+/** Asks the Workspace `key` to run `action` once its Tabs show, or nothing. */
+export function askAction(key: string, action: WorkspaceAction | undefined) {
+  if (action === undefined) asked.delete(key);
+  else asked.set(key, action);
+}
+
 /**
- * The Workspace's link. `action` runs once its Tabs show. `instant` skips the transition, as
- * changing Workspace from the Workspaces sheet does. `pane`, from `restoredPane`, opens the
+ * The Workspace's link. `action` runs once its Tabs show. `pane`, from `restoredPane`, opens the
  * Workspace on that Pane's screen, over its canvas, so the canvas never shows on the way in. An
  * action opens the canvas, as it changes what the Workspace shows.
  */
 export function workspaceHref(
   machineId: string,
   workspaceId: string,
-  {
-    action,
-    instant = false,
-    pane = null,
-  }: { action?: WorkspaceAction; instant?: boolean; pane?: string | null } = {},
+  { action, pane = null }: { action?: WorkspaceAction; pane?: string | null } = {},
 ): Href {
-  const key = `${machineId}/${workspaceId}`;
-  if (action === undefined) asked.delete(key);
-  else asked.set(key, action);
-  enteringInstantly = instant;
+  askAction(`${machineId}/${workspaceId}`, action);
   if (pane !== null && action === undefined)
     return {
       pathname: "/workspace/[machineId]/[workspaceId]/pane/[paneId]",
@@ -72,27 +70,4 @@ export function restoredPane(
   if (workspace === undefined) return null;
   const { tabs } = gridView(workspace, readGridState(`${machineId}/${workspaceId}`), saved.tab);
   return shownView(saved, tabs).pane?.id ?? null;
-}
-
-/** The Workspace route's name on the app's stack. */
-export const WORKSPACE_ROUTE = "workspace/[machineId]/[workspaceId]";
-
-let enteringInstantly = false;
-
-/**
- * Whether the Workspace on its way in skips its transition. The Workspace reads it as it comes in
- * and sets its own transition back, so leaving it still animates.
- */
-export function entersInstantly(): boolean {
-  return enteringInstantly;
-}
-
-/** The Workspace route's options on the app's stack: at once from the Workspaces sheet. */
-export const workspaceScreenOptions = () => ({
-  animation: entersInstantly() ? ("none" as const) : ("default" as const),
-});
-
-/** Called once the Workspace is in. */
-export function enteredInstantly() {
-  enteringInstantly = false;
 }

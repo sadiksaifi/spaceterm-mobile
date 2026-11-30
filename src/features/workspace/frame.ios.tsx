@@ -170,7 +170,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         >
           {alertsView(!sheet)(
             <VStack modifiers={[frame({ maxWidth: FILL, maxHeight: FILL, alignment: "bottom" })]}>
+              {/* Another Workspace's pills come in placed, not moving from this one's. */}
               <PillBar
+                key={row.key}
                 pills={commands.grid.tabs.map((tab) => ({
                   key: tab.id,
                   name: tab.name,

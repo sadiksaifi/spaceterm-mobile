@@ -34,7 +34,9 @@ export default function PaneScreen({ session, pane }: { session: WorkspaceSessio
         <ZStack
           modifiers={[frame({ maxWidth: FILL, maxHeight: FILL }), background(terminal.background)]}
         >
+          {/* Another Pane's screen in its place draws anew: SwiftUI keeps the text it drew. */}
           <PaneSnapshot
+            key={pane.id}
             screen={session.screens[pane.id]}
             terminal={terminal}
             scale={PANE_TEXT_SCALE}

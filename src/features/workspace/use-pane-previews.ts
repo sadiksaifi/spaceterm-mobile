@@ -11,11 +11,40 @@ export type Screens = Readonly<Record<string, PaneScreen>>;
 const NONE: Screens = {};
 
 /**
+ * The last screen read of each Pane, by Machine and Pane, above any one Workspace. Another
+ * Workspace from the Workspaces sheet shows these at once while its own first read is under way.
+ */
+const lastRead = new Map<string, PaneScreen>();
+const at = (machineId: string, pane: string) => `${machineId}/${pane}`;
+
+const remember = (machineId: string, answer: Screens) =>
+  Object.entries(answer).forEach(([id, screen]) => lastRead.set(at(machineId, id), screen));
+
+/**
+ * Reads the screens of `panes` before their Workspace shows. `listed` is every Pane the Machine
+ * lists; the last screens of its other Panes go.
+ */
+export async function readAhead(
+  client: Pick<MachineClient, "panePreviews">,
+  machineId: string,
+  panes: readonly string[],
+  listed: readonly string[],
+) {
+  const kept = new Set(listed.map((pane) => at(machineId, pane)));
+  for (const each of lastRead.keys()) {
+    if (each.startsWith(`${machineId}/`) && !kept.has(each)) lastRead.delete(each);
+  }
+  if (panes.length === 0) return;
+  remember(machineId, await client.panePreviews(machineId, panes).catch(() => NONE));
+}
+
+/**
  * The last screens of the Workspace's `listed` Panes, by Pane, so a Tab shows its Panes' screens
  * at once when it comes back. While `reading` and the app is in front, the shown Tab's `panes` are
  * read again every `PREVIEW_EVERY`; the first read also reads every listed Pane with no screen yet,
  * so a Tab shown for the first time has its screens too. A Pane keeps its screen while a read
- * leaves it out, as one that did not arrive in time, and until it is no longer listed.
+ * leaves it out, as one that did not arrive in time, and until it is no longer listed. Until its
+ * first read, a Pane shows the screen last read of it anywhere, as by `readAhead`.
  */
 export function usePanePreviews(
   client: Pick<MachineClient, "panePreviews">,
@@ -66,6 +95,7 @@ export function usePanePreviews(
         const more = first ? missing(ids) : [];
         const answer = await panePreviews(machineId, [...ids, ...more]).catch(() => NONE);
         if (stopped) return;
+        remember(machineId, answer);
         apply(answer);
         timer = setTimeout(() => read(false), PREVIEW_EVERY);
       });
@@ -79,9 +109,14 @@ export function usePanePreviews(
 
   // A Pane no longer listed lets go of its screen.
   return useMemo(() => {
-    const ids = new Set(kept.split(" "));
-    return Object.keys(screens).every((id) => ids.has(id))
-      ? screens
-      : Object.fromEntries(Object.entries(screens).filter(([id]) => ids.has(id)));
-  }, [screens, kept]);
+    const ids = kept === "" ? [] : kept.split(" ");
+    const found = ids.flatMap((id) => {
+      const screen = screens[id] ?? lastRead.get(at(machineId, id));
+      return screen === undefined ? [] : [[id, screen] as const];
+    });
+    const same =
+      found.length === Object.keys(screens).length &&
+      found.every(([id, screen]) => screens[id] === screen);
+    return same ? screens : Object.fromEntries(found);
+  }, [screens, kept, machineId]);
 }

@@ -60,13 +60,14 @@ export default function PaneRoute() {
     if (focused) show();
   }, [focused, listed]);
 
-  // Told to leave, as another Tab is selected, it shows that Tab already: the Pane that Tab is
-  // zoomed into, whose screen takes this one's place, or a Tab of one Pane, which the canvas under
-  // it shows the same way. Its way out then does not show.
-  const { zoomed, tab, view } = session;
+  // Told to leave, as another Tab or Workspace is selected, it shows what it leaves for already:
+  // the Pane that one is zoomed into, whose screen takes this one's place, or the canvas under it.
+  // Its way out then does not show, nor does the time iOS holds it while the Workspaces sheet goes
+  // down.
+  const { zoomed, view } = session;
   const leaving = focused && view.kind === "tabs" && zoomed?.id !== paneId;
   if (leaving && zoomed !== null) return <PaneScreen session={session} pane={zoomed} />;
-  if (leaving && tab?.panes.length === 1) return <CanvasScreen session={session} />;
+  if (leaving) return <CanvasScreen session={session} />;
   if (last === undefined) return null;
   return <PaneScreen session={session} pane={last} />;
 }

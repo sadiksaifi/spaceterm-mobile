@@ -1,0 +1,87 @@
+diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
+index 5da11964f5932cb44e1131c44a2480803c0a62b5..24c78d64b27eb36f5ae224b87c68b5ef98664709 100644
+--- a/ios/RNSScreenStack.mm
++++ b/ios/RNSScreenStack.mm
+@@ -261,6 +261,8 @@ @implementation RNSScreenStackView {
+   RNSPercentDrivenInteractiveTransition *_interactionController;
+   __weak RNSScreenStackManager *_manager;
+   BOOL _updateScheduled;
++  // When the transition under way started, for a zoom that has settled before UIKit ends it.
++  CFTimeInterval _transitionStart;
+ }
+ 
+ - (instancetype)initWithFrame:(CGRect)frame
+@@ -330,6 +332,7 @@ - (void)navigationController:(UINavigationController *)navigationController
+       willShowViewController:(UIViewController *)viewController
+                     animated:(BOOL)animated
+ {
++  _transitionStart = animated ? CACurrentMediaTime() : 0;
+   if (![viewController.view isKindOfClass:[RNSScreenView class]] ||
+       static_cast<RNSScreenView *>(viewController.view).isInvalidated) {
+     // if the screen was already deleted by React, its config was already removed
+@@ -680,17 +683,34 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+   // When the transition is ongoing the property won't be updated immediatly. We therefore avoid
+   // making any updated when transition is ongoing and schedule updates for when the transition
+   // is complete.
+-  if (_controller.transitionCoordinator != nil) {
++  //
++  // A zoom transition is the exception once it has settled: UIKit reports its end about 0.8 s after
++  // it starts, while it draws no visible change after about 0.5 s. A push or pop asked in that time
++  // starts at once, and UIKit ends the settled zoom as the controllers change, as it does for any
++  // transition the stack is set during.
++  id<UIViewControllerTransitionCoordinator> coordinator = _controller.transitionCoordinator;
++  NSTimeInterval settlesIn = [self zoomSettlesIn:coordinator];
++  if (coordinator != nil && !(settlesIn <= 0)) {
+     if (!_updateScheduled) {
+       _updateScheduled = YES;
+       __weak RNSScreenStackView *weakSelf = self;
+-      [_controller.transitionCoordinator
++      void (^update)(void) = ^{
++        RNSScreenStackView *strongSelf = weakSelf;
++        if (strongSelf == nil || !strongSelf->_updateScheduled) {
++          return;
++        }
++        strongSelf->_updateScheduled = NO;
++        [strongSelf updateContainer];
++      };
++      if (settlesIn > 0) {
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(settlesIn * NSEC_PER_SEC)), dispatch_get_main_queue(), update);
++      }
++      [coordinator
+           animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
+             // do nothing here, we only want to be notified when transition is complete
+           }
+           completion:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
+-            self->_updateScheduled = NO;
+-            [weakSelf updateContainer];
++            update();
+           }];
+     }
+     return;
+@@ -760,6 +780,26 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+   }
+ }
+ 
++/// How long until the zoom transition under way has settled on screen, 0 or less once it has, or NAN
++/// when the transition is not a zoom, is driven by a gesture, or did not report its start.
++- (NSTimeInterval)zoomSettlesIn:(id<UIViewControllerTransitionCoordinator>)coordinator
++{
++  if (coordinator == nil || coordinator.isInteractive || _transitionStart == 0) {
++    return NAN;
++  }
++  if (@available(iOS 18.0, *)) {
++    UIViewController *from = [coordinator viewControllerForKey:UITransitionContextFromViewControllerKey];
++    UIViewController *to = [coordinator viewControllerForKey:UITransitionContextToViewControllerKey];
++    if (from.preferredTransition == nil && to.preferredTransition == nil) {
++      return NAN;
++    }
++    // Measured on iOS 27: the zoom's last change of 10 or more gray levels, 0.47 s after it starts.
++    static const NSTimeInterval kZoomSettled = 0.5;
++    return _transitionStart + kZoomSettled - CACurrentMediaTime();
++  }
++  return NAN;
++}
++
+ - (void)updateContainer
+ {
+   NSMutableArray<UIViewController *> *pushControllers = [NSMutableArray new];

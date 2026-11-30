@@ -63,8 +63,9 @@ export type TabCommands = {
   /**
    * Splits `source` to its `side`. A split from a Pane screen of `tab`, or from `tab` while it has
    * one Pane, follows its new Pane: `onSplit` gets it once it is listed, if that view still shows.
+   * Gives the request of a split that follows, which `onSplit` and `onSplitLate` name, or `null`.
    */
-  newPane: (tab: Tab, source: Pane, side: SplitSide) => void;
+  newPane: (tab: Tab, source: Pane, side: SplitSide) => number | null;
   closeTab: (tab: Tab) => void;
   closePane: (tab: Tab, pane: Pane) => void;
   pickWorktree: (worktree: Worktree) => void;
@@ -72,6 +73,11 @@ export type TabCommands = {
   confirm: () => void;
   /** Cancel in the alert, or the alert closing by itself. */
   cancel: () => void;
+  /**
+   * The person leaves the view shown, as by a Tab switch or Zoom Out, or the app goes to the
+   * background: no split sent before brings its new Pane's screen.
+   */
+  leaveView: () => void;
   retry: (failure: TabFailure) => void;
   dismissFailure: (failure: TabFailure) => void;
 };
@@ -91,6 +97,21 @@ const PENDING = "";
  */
 export type SplitView = { tab: string; pane: string | null };
 
+/**
+ * A split that follows its new Pane: `request` names it, sent for `source` of `tab` from the view
+ * `from`.
+ */
+export type FollowedSplit = {
+  request: number;
+  tab: string;
+  source: string;
+  side: SplitSide;
+  from: SplitView;
+};
+
+/** A split the Machine answered, whose new Pane is `pane`, sent in the view's `generation`. */
+type Following = FollowedSplit & { pane: string; generation: number };
+
 /** Whether `live`, what the Workspace shows now, is still `from`, the view a split came from. */
 export function stillShows(from: SplitView, live: SplitView | null): boolean {
   return live !== null && live.tab === from.tab && live.pane === from.pane;
@@ -103,7 +124,7 @@ type Local = {
    * The split Pane whose screen opens once the Machine lists it, if `from`, the view the split
    * came from, still shows then.
    */
-  following: { tab: string; pane: string; side: SplitSide; from: SplitView } | null;
+  following: Following | null;
 };
 
 const NO_LOCAL: Local = { alert: null, following: null };
@@ -139,14 +160,14 @@ export function useTabCommands({
   onOpened?: (tab: Tab) => void;
   /**
    * The end of a split that follows its new Pane, once for each: `pane` once the Machine lists it
-   * while `view` still shows `from`, which `onSplit` checks again against what shows at that
-   * moment, as a Tab arriving in the same listing may have changed it since this render; or `null`
-   * once `view` no longer shows `from`. A split refused, or answered after the person left the
-   * Workspace, gets neither.
+   * while `view` still shows `split.from` and lists `split.source`, which `onSplit` checks again
+   * against what shows at that moment, as a Tab arriving in the same listing may have changed it
+   * since this render. `null` once the split will not bring its screen: refused, its source gone,
+   * or the view left, by `view` or by `leaveView`, before the Pane is listed.
    */
-  onSplit?: (pane: Pane | null, side: SplitSide, from: SplitView) => void;
+  onSplit?: (pane: Pane | null, split: FollowedSplit) => void;
   /** A split that follows its new Pane still waits for it `UNLISTED_FOR` after the answer. */
-  onSplitLate?: (from: SplitView) => void;
+  onSplitLate?: (split: FollowedSplit) => void;
   /** What the Workspace shows, `null` while another screen covers it. */
   view?: SplitView | null;
 }): TabCommands {
@@ -155,12 +176,27 @@ export function useTabCommands({
   // The alert and the split to follow, by Workspace.
   const [stored, setStored] = useState<Readonly<Record<string, Local>>>({});
   const local = stored[key] ?? NO_LOCAL;
-  // Leaving a Workspace closes its alert and forgets a split to follow. A split's answer that
-  // arrives after its visit ended is not followed: `visit` counts the visits that ended.
-  const visit = useRef(0);
+  // A split brings its new Pane's screen only while the person stays on the view it was sent from.
+  // `generation` counts the times they left it: a Tab or Workspace switch, Zoom Out, a close or
+  // Kill Workspace sent, the Machine leaving or coming back, or the app going to the background.
+  // A split sent in an earlier generation, or answered then, lets go of its hold and stays put.
+  const generation = useRef(0);
+  const requests = useRef(0);
+  // The split to follow as of the last render, and the one whose end `onSplit` has had.
+  const followingNow = useRef<Following | null>(null);
+  const consumed = useRef<Following | null>(null);
+  const leaveView = () => {
+    generation.current += 1;
+    const left = followingNow.current;
+    if (left === null || consumed.current === left) return;
+    consumed.current = left;
+    onSplit?.(null, left);
+  };
+  const leave = useEffectEvent(leaveView);
+  // Leaving a Workspace closes its alert and forgets a split to follow.
   useEffect(
     () => () => {
-      visit.current += 1;
+      leave();
       setStored((all) => {
         if (!(key in all)) return all;
         const { [key]: _left, ...rest } = all;
@@ -181,6 +217,8 @@ export function useTabCommands({
   useEffect(() => {
     listedNow.current = workspace;
   });
+  // The Machine leaving, or coming back with the Workspace as it was, leaves the view.
+  useEffect(() => () => leave(), [connected]);
   const markClosing = (id: string, sent: boolean) =>
     changeHere((all) => ({ ...all, closing: toggled(all.closing, id, sent) }));
   // The Machine answers a Kill before it stops listing the Workspace. A Kill it did not refuse
@@ -192,6 +230,10 @@ export function useTabCommands({
     setLastKill({ key, kill, killed });
   }
   const killing = kill === "asking" || kill === "underway" || killed;
+  const killSent = kill === "underway";
+  useEffect(() => {
+    if (killSent) leave();
+  }, [killSent]);
   const grid = gridView(workspace, state, saved);
   const listedTab = (id: string) => workspace.tabs.find((each) => each.id === id);
 
@@ -211,22 +253,28 @@ export function useTabCommands({
   // The split Pane to follow shows once the Machine lists it, once, and only over the view the
   // split came from: a person who moved on stays where they went.
   const following = local.following;
-  const followedTab = following && listedTab(following.tab);
-  const followed = followedTab?.panes.find((pane) => pane.id === following?.pane) ?? null;
-  const consumed = useRef<Local["following"]>(null);
+  useEffect(() => {
+    followingNow.current = following;
+  });
+  const followed = (following && listedPane(workspace, following.tab, following.pane)) ?? null;
   const showSplit = useEffectEvent((pane: Pane | null) => {
     if (following === null || consumed.current === following) return;
     consumed.current = following;
-    const shows = pane !== null && stillShows(following.from, view);
-    onSplit?.(shows ? pane : null, following.side, following.from);
+    const shows =
+      pane !== null &&
+      following.generation === generation.current &&
+      listedPane(workspace, following.tab, following.source) !== null &&
+      stillShows(following.from, view);
+    onSplit?.(shows ? pane : null, following);
   });
   const late = useEffectEvent(() => {
-    if (following !== null && consumed.current !== following) onSplitLate?.(following.from);
+    if (following !== null && consumed.current !== following) onSplitLate?.(following);
   });
   const shows = following !== null && stillShows(following.from, view);
   useEffect(() => {
     if (following === null) return;
-    if (followed !== null || !shows) return showSplit(followed);
+    const left = following.generation !== generation.current;
+    if (followed !== null || !shows || left) return showSplit(followed);
     const timer = setTimeout(late, UNLISTED_FOR);
     return () => clearTimeout(timer);
   }, [following, followed, shows]);
@@ -235,8 +283,8 @@ export function useTabCommands({
     failure: TabFailure,
     send: () => Promise<T>,
     after?: (result: T) => void,
-  ) => {
-    if (underway(failure)) return;
+  ): boolean => {
+    if (underway(failure)) return false;
     const id = flightId(failure);
     const workspaceId = workspace.id;
     changeHere((current) =>
@@ -260,6 +308,7 @@ export function useTabCommands({
         failed ? expiry(failure, Date.now()) : null,
       );
     });
+    return true;
   };
 
   const opened = (result: NewTabResult) =>
@@ -270,6 +319,7 @@ export function useTabCommands({
     );
 
   const sendCloseTab = (tab: Tab, asked: boolean) => {
+    leaveView();
     markClosing(tab.id, true);
     run(
       { command: "close-tab", tab, asked },
@@ -278,6 +328,7 @@ export function useTabCommands({
     );
   };
   const sendClosePane = (tab: Tab, pane: Pane, asked: boolean) => {
+    leaveView();
     markClosing(pane.id, true);
     run(
       { command: "close-pane", tab, pane, asked },
@@ -312,24 +363,36 @@ export function useTabCommands({
     );
   const newTab = () => newTabIn(grid.active, false);
 
-  const newPane = (tab: Tab, source: Pane, side: SplitSide, again = false) => {
-    const asked = visit.current;
+  const newPane = (tab: Tab, source: Pane, side: SplitSide, again = false): number | null => {
     // The view the split comes from, which it follows from while that view still shows.
     const from =
       view !== null && view.tab === tab.id && (view.pane !== null || tab.panes.length === 1)
         ? view
         : null;
-    run(
+    const split =
+      from === null
+        ? null
+        : { request: requests.current + 1, tab: tab.id, source: source.id, side, from };
+    const asked = generation.current;
+    const sent = run(
       { command: "new-pane", tab, source, side },
       () => client.newPane(machineId, workspace, tab, source, side, again),
       (result) => {
-        if (result.kind === "done" && from !== null && visit.current === asked)
-          change((current) => ({
-            ...current,
-            following: { tab: tab.id, pane: result.pane, side, from },
-          }));
+        if (split === null) return;
+        const fresh =
+          result.kind === "done" &&
+          generation.current === asked &&
+          listedPane(listedNow.current, tab.id, source.id) !== null;
+        if (!fresh) return onSplit?.(null, split);
+        change((current) => ({
+          ...current,
+          following: { ...split, pane: result.pane, generation: asked },
+        }));
       },
     );
+    if (!sent || split === null) return null;
+    requests.current = split.request;
+    return split.request;
   };
 
   const pickWorktree = (worktree: Worktree, again = false) => {
@@ -391,6 +454,7 @@ export function useTabCommands({
       else sendClosePane(alert.tab, alert.pane, true);
     },
     cancel: () => change((current) => ({ ...current, alert: null })),
+    leaveView,
     retry(shown) {
       // An earlier render's Try Again does nothing once the store no longer holds its refusal, as
       // after Cancel.
@@ -441,6 +505,12 @@ export function useTabCommands({
       );
     },
   };
+}
+
+/** The Pane `pane` of the Tab `tab` as `workspace` lists it, or `null`. */
+function listedPane(workspace: Workspace, tab: string, pane: string): Pane | null {
+  const listed = workspace.tabs.find((each) => each.id === tab);
+  return listed?.panes.find((each) => each.id === pane) ?? null;
 }
 
 /** `state` with `tab` as the Tab used last. */

@@ -11,7 +11,13 @@ import type {
 } from "@/shared/machines/model";
 
 import { pruneCommands, readCommands } from "./command-store";
-import { useTabCommands, type KillState, type SplitView, type TabClient } from "./use-tab-commands";
+import {
+  useTabCommands,
+  type FollowedSplit,
+  type KillState,
+  type SplitView,
+  type TabClient,
+} from "./use-tab-commands";
 
 // The store and its expiry timer are module-wide, so a refusal left by one test keeps Jest open.
 afterEach(() => pruneCommands({ starting: false, machines: [] }));
@@ -68,7 +74,7 @@ async function render(
 ) {
   const onKill = jest.fn();
   const onOpened = jest.fn<(tab: Tab) => void>();
-  const onSplit = jest.fn<(pane: Pane | null, side: string, from: SplitView) => void>();
+  const onSplit = jest.fn<(pane: Pane | null, split: FollowedSplit) => void>();
   const machineId = `mac-${(machines += 1)}`;
   const full: TabClient = {
     newTab: async () => ({ kind: "done", tab: "new" }),
@@ -444,6 +450,8 @@ describe("New Pane", () => {
   const zoomedIn: SplitView = { tab: busy.id, pane: first.id };
   const added = pane("z", { source: first.id });
   const grown = { ...busy, panes: [...busy.panes, added] };
+  /** The split `onSplit` names, sent to `side` from the view `from`. */
+  const split = (side: string, from: SplitView) => expect.objectContaining({ side, from });
 
   it("follows the new Pane from a Pane screen once the Machine lists it, once", async () => {
     const { result, rerender, onSplit } = await render({ newPane: splits }, undefined, {
@@ -455,7 +463,7 @@ describe("New Pane", () => {
 
     await rerender({ listed: workspace([idle, grown]) });
     expect(onSplit).toHaveBeenCalledTimes(1);
-    expect(onSplit).toHaveBeenCalledWith(added, "right", zoomedIn);
+    expect(onSplit).toHaveBeenCalledWith(added, split("right", zoomedIn));
     await rerender({ listed: workspace([idle, { ...grown }]) });
     expect(onSplit).toHaveBeenCalledTimes(1);
   });
@@ -467,9 +475,9 @@ describe("New Pane", () => {
     });
 
     await act(async () => result.current.newPane(single, first, "down"));
-    const split = { ...single, panes: [first, added] };
-    await rerender({ listed: workspace([idle, split]) });
-    expect(onSplit).toHaveBeenCalledWith(added, "down", { tab: single.id, pane: null });
+    const twoPanes = { ...single, panes: [first, added] };
+    await rerender({ listed: workspace([idle, twoPanes]) });
+    expect(onSplit).toHaveBeenCalledWith(added, split("down", { tab: single.id, pane: null }));
   });
 
   it("stays put after a split on a canvas of several Panes", async () => {
@@ -491,7 +499,7 @@ describe("New Pane", () => {
     await rerender({ listed: workspace([idle, busy]), shows: { tab: idle.id, pane: null } });
     await rerender({ listed: workspace([idle, grown]), shows: { tab: idle.id, pane: null } });
     expect(onSplit).toHaveBeenCalledTimes(1);
-    expect(onSplit).toHaveBeenCalledWith(null, "right", zoomedIn);
+    expect(onSplit).toHaveBeenCalledWith(null, split("right", zoomedIn));
 
     // The split was let go of: coming back to the Pane does not follow it later.
     await rerender({ listed: workspace([idle, { ...grown }]), shows: zoomedIn });
@@ -506,7 +514,7 @@ describe("New Pane", () => {
     await act(async () => result.current.newPane(busy, first, "right"));
     await rerender({ listed: workspace([idle, grown]), shows: { tab: busy.id, pane: null } });
     expect(onSplit).toHaveBeenCalledTimes(1);
-    expect(onSplit).toHaveBeenCalledWith(null, "right", zoomedIn);
+    expect(onSplit).toHaveBeenCalledWith(null, split("right", zoomedIn));
   });
 
   it("does not follow on Try Again once the person has left the Pane screen", async () => {
@@ -532,7 +540,64 @@ describe("New Pane", () => {
       true,
     ]);
     await rerender({ listed: workspace([idle, grown]), shows: { tab: busy.id, pane: null } });
-    expect(onSplit).not.toHaveBeenCalled();
+    // The refusal ended the first split; Try Again from the canvas follows nothing.
+    expect(onSplit).toHaveBeenCalledTimes(1);
+    expect(onSplit).toHaveBeenCalledWith(null, split("right", zoomedIn));
+  });
+
+  describe("sent from a view the person leaves", () => {
+    /** The split answered, its Pane still to be listed, then `leave` as the person leaves. */
+    async function leaveAfterAnswer(leave: (hook: Awaited<ReturnType<typeof render>>) => unknown) {
+      const hook = await render({ newPane: splits }, undefined, { view: zoomedIn });
+      await act(async () => void hook.result.current.newPane(busy, first, "right"));
+      await act(async () => void leave(hook));
+      await hook.rerender({ listed: workspace([idle, grown]) });
+      return hook;
+    }
+
+    it("lets go once Close Pane is sent from it", async () => {
+      const { onSplit } = await leaveAfterAnswer(({ result }) =>
+        result.current.closePane(busy, first),
+      );
+      expect(onSplit).toHaveBeenCalledTimes(1);
+      expect(onSplit).toHaveBeenCalledWith(null, split("right", zoomedIn));
+    });
+
+    it("lets go once Close Tab is sent from it", async () => {
+      const { onSplit } = await leaveAfterAnswer(({ result }) => result.current.closeTab(idle));
+      expect(onSplit).toHaveBeenCalledTimes(1);
+      expect(onSplit).toHaveBeenCalledWith(null, split("right", zoomedIn));
+    });
+
+    it("lets go once Kill Workspace is sent", async () => {
+      const { onSplit } = await leaveAfterAnswer(({ rerender }) =>
+        rerender({ listed: workspace([idle, busy]), kill: "underway" }),
+      );
+      expect(onSplit).toHaveBeenCalledTimes(1);
+      expect(onSplit).toHaveBeenCalledWith(null, split("right", zoomedIn));
+    });
+
+    it("lets go of a split answered after the person left, as the answer comes", async () => {
+      let answer: (result: NewPaneResult) => void = () => {};
+      const newPane = () => new Promise<NewPaneResult>((done) => (answer = done));
+      const { result, rerender, onSplit } = await render({ newPane }, undefined, {
+        view: zoomedIn,
+      });
+
+      let request: number | null = null;
+      await act(async () => void (request = result.current.newPane(busy, first, "right")));
+      // The person switches to another Tab and back before the Machine answers.
+      await act(async () => result.current.leaveView());
+      await act(async () => answer({ kind: "done", pane: "z" }));
+      expect(onSplit).toHaveBeenCalledTimes(1);
+      expect(onSplit).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({ request, from: zoomedIn }),
+      );
+
+      await rerender({ listed: workspace([idle, grown]) });
+      expect(onSplit).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("lets go of a failed split once its Pane closed elsewhere", async () => {

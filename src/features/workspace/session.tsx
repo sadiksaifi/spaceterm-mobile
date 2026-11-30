@@ -17,7 +17,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { BackHandler } from "react-native";
+import { AppState, BackHandler } from "react-native";
 
 import { workspaceRows, type WorkspaceRow } from "@/features/home/model";
 import { useRowAlerts, type RowAlerts } from "@/features/home/row-alerts";
@@ -35,13 +35,7 @@ import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
 import { readAhead, usePanePreviews, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
-import {
-  stillShows,
-  useTabCommands,
-  type SplitView,
-  type TabCommands,
-  type TabFailure,
-} from "./use-tab-commands";
+import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
 import { tabSlide, workspaceSlide } from "./slide";
 import { worktreeMenu, type WorktreeMenu } from "./worktree-menu";
 import { zoomStep } from "./zoom-step";
@@ -257,18 +251,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // has come in over it, from the side it split to. The canvas of the two never shows on the way:
   // the Machine mostly lists the new Pane before it answers the split. A split that will not bring
   // the new Pane's screen, whose Pane is listed late, or whose screen does not come all the way
-  // in, ends it all the same.
+  // in, ends it all the same. Only the split that took the hold, by its `request`, ends it so.
   const [held, setHeld] = useState<{
+    request: number;
     tab: string;
     pane: string;
-    /** The refusal shown as the split was asked for, which is not this split's. */
-    before: TabFailure | null;
     /** Whether the new Pane's screen was asked for. */
     sent?: true;
   } | null>(null);
+  const release = (request: number) => setHeld((now) => (now?.request === request ? null : now));
   useEffect(() => {
     if (held?.sent !== true) return;
-    const timer = setTimeout(() => setHeld((now) => (now === held ? null : now)), ARRIVE_FOR);
+    const timer = setTimeout(() => release(held.request), ARRIVE_FOR);
     return () => clearTimeout(timer);
   }, [held]);
   // The Pane screen on top as of the last event, not the last render, for a split that answers
@@ -298,6 +292,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const selected = shownView(saved, gridView(workspace, readGridState(key), saved.tab).tabs).tab;
     return selected && { tab: selected.id, pane: showingNow.current?.id ?? null };
   };
+  /** Whether the Machine's latest list has the Pane `pane` in the Tab `tab`. */
+  const listsNow = (tab: string, pane: string) => {
+    const latest = workspaceView(client.getSnapshot(), machineId, workspaceId, null);
+    return (
+      latest.kind === "tabs" &&
+      latest.workspace.tabs.some(
+        (each) => each.id === tab && each.panes.some((listed) => listed.id === pane),
+      )
+    );
+  };
 
   const paneHref = (pane: Pane, enter: PaneEnter = "zoom"): Href => ({
     pathname: "/workspace/[machineId]/[workspaceId]/pane/[paneId]",
@@ -314,28 +318,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     connected,
     onOpened: (tab) => selectTab(tab),
     // The new Pane's screen comes in from the side it split to, in place of the Pane screen.
-    onSplit: (pane, side, from) => {
-      const shows = pane !== null && stillShows(from, viewNow());
-      setHeld((now) => (now?.tab !== from.tab ? now : shows ? { ...now, sent: true } : null));
-      if (!shows) return;
-      const href = paneHref(pane, side);
+    onSplit: (pane, split) => {
+      const shows =
+        pane !== null && stillShows(split.from, viewNow()) && listsNow(split.tab, split.source);
+      if (!shows) return release(split.request);
+      setHeld((now) => (now?.request === split.request ? { ...now, sent: true } : now));
+      const href = paneHref(pane, split.side);
       if (zoomed) router.replace(href);
       else router.push(href);
     },
     // A new Pane listed late comes in over the canvas, which shows meanwhile.
-    onSplitLate: (from) => setHeld((now) => (now?.tab === from.tab ? null : now)),
+    onSplitLate: (split) => release(split.request),
     view: splitView,
   });
-  // The split ends there: refused, or the person moved on, or nothing shows it.
-  const { failure } = commands;
-  const refused =
-    failure !== held?.before && failure?.command === "new-pane" && failure.tab.id === held?.tab;
+  // The split ends there too: the person moved on, or nothing shows it.
   if (
     held !== null &&
-    (splitView === null ||
-      refused ||
-      tab?.id !== held.tab ||
-      !tab.panes.some((pane) => pane.id === held.pane))
+    (splitView === null || tab?.id !== held.tab || !tab.panes.some((pane) => pane.id === held.pane))
   ) {
     setHeld(null);
   }
@@ -387,6 +386,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const selectTab = (next: Tab) => {
     setPicking(null);
+    commands.leaveView();
     if (next.id === tab?.id) {
       zoomed?.leave(true);
       return;
@@ -427,6 +427,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (connected) runAction();
   }, [connected, key]);
+
+  // The app going to the background leaves the view, for a split answered meanwhile.
+  const toBackground = useEffectEvent(() => commands.leaveView());
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "background") toBackground();
+    });
+    return () => subscription.remove();
+  }, []);
 
   const screens = usePanePreviews(
     client,
@@ -514,15 +523,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     split: (source, side) => {
       setPicking(null);
       if (tab === null) return;
-      if (!zoomed && only?.id === source.id) {
-        setHeld({ tab: tab.id, pane: source.id, before: commands.failure });
+      const request = commands.newPane(tab, source, side);
+      if (request !== null && !zoomed && only?.id === source.id) {
+        setHeld({ request, tab: tab.id, pane: source.id });
       }
-      commands.newPane(tab, source, side);
     },
     switchTab,
     zoomOut: () => {
       setPicking(null);
       setHeld(null);
+      commands.leaveView();
       zoomed?.leave(true);
     },
     paneHref,

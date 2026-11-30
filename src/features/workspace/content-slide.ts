@@ -32,13 +32,15 @@ export type ContentSlide = {
   /**
    * Runs `apply`, which changes what the content shows, and slides the new content in `direction`
    * over a picture of what showed. With no direction, nothing to take a picture of, or `apply`
-   * returning `false` as it changed nothing, the content stays where it is.
+   * returning `false` as it changed nothing, the content stays where it is. A move asked after
+   * this one that changed the content first leaves `apply` unrun, as it would undo that change.
    */
   move: (direction: SlideDirection | null, apply: () => boolean | void) => void;
   /**
    * Runs `apply`, which takes the Pane screen of `pane` away at once, and shrinks a picture of it
    * into the Pane's tile, as the system zooms a Pane screen back into the tile it came from.
-   * `apply` learns whether the picture covers the screen's leaving.
+   * `apply` learns whether the picture covers the screen's leaving. As with `move`, a later move
+   * that changed the content first leaves `apply` unrun.
    */
   zoomOut: (pane: string, fit: TileFit, apply: (covered: boolean) => void) => void;
 };

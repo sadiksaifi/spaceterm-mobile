@@ -162,19 +162,45 @@ describe("a slide", () => {
     expect(shown.sliding).toBe(false);
   });
 
-  it("slides a move whose picture comes after a later move that slid nothing", async () => {
+  it("leaves a move unapplied whose picture comes after a later move changed the content", async () => {
     await renderStage();
     await act(async () => move("left", () => void mockNative.push("apply")));
-    // A reselect, with no slide, settles before the first move's picture is taken.
-    await act(async () => move(null, () => {}));
+    // A reselect, with no slide, zooms out before the first move's picture is taken.
+    await act(async () => move(null, () => void mockNative.push("reselect")));
     await runNative();
-    expect(mockNative).toEqual(["take", "apply"]);
+    await runNative();
+    expect(mockNative).toEqual(["reselect", "take", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("slides a move whose picture comes first once a later move changes nothing", async () => {
+    await renderStage();
+    await act(async () => move("left", () => void mockNative.push("apply")));
+    // The Workspace picked next has gone by the time its picture is taken.
+    await act(async () => move("down", () => false));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "apply"]);
     expect(shown.sliding).toBe(true);
 
     await frames();
     await act(async () => mockEnd(true));
     await runNative();
-    expect(mockNative).toEqual(["take", "apply", "clear"]);
+    expect(mockNative).toEqual(["take", "take", "apply", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("leaves a move unapplied whose picture comes first once a later move slides", async () => {
+    await renderStage();
+    await act(async () => move("left", () => void mockNative.push("first")));
+    await act(async () => move("right", () => void mockNative.push("second")));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "second"]);
+    expect(shown.sliding).toBe(true);
+
+    await frames();
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "second", "clear"]);
     expect(shown.sliding).toBe(false);
   });
 

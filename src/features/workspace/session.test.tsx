@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { act, render } from "@testing-library/react-native";
 import { useEffect, type ReactNode } from "react";
+import { AppState, type AppStateStatus } from "react-native";
 
 import { MachinesProvider } from "@/shared/machines/client";
 import type {
@@ -107,7 +108,10 @@ function fakeClient(machineId: string, tabs: Tab[]) {
   };
   publish(tabs);
   const newTab = deferred<NewTabResult>();
-  const newPane = deferred<NewPaneResult>();
+  // The answer to each split, in order.
+  const newPanes = [deferred<NewPaneResult>(), deferred<NewPaneResult>()];
+  const [newPane] = newPanes;
+  let splits = 0;
   const client = {
     getSnapshot: () => snapshot,
     subscribe: (listener: () => void) => {
@@ -115,13 +119,13 @@ function fakeClient(machineId: string, tabs: Tab[]) {
       return () => listeners.delete(listener);
     },
     newTab: jest.fn(() => newTab.promise),
-    newPane: jest.fn(() => newPane.promise),
+    newPane: jest.fn(() => newPanes[splits++].promise),
     closeTab: jest.fn(async () => ({ kind: "done" })),
     closePane: jest.fn(async () => ({ kind: "done" })),
     connect: jest.fn(async () => {}),
     panePreviews: jest.fn(async () => ({})),
   } as unknown as MachineClient;
-  return { client, publish, newTab, newPane };
+  return { client, publish, newTab, newPane, newPanes };
 }
 
 let machines = 0;
@@ -264,6 +268,58 @@ describe("a split from a Pane screen", () => {
     expect(mockRouter.replace).not.toHaveBeenCalled();
     expect(mockRouter.push).not.toHaveBeenCalled();
   });
+
+  it("stays once the Machine left and came back with the Workspace as it was", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish(tabs, "reconnecting"));
+    // The first list once connected has the new Pane.
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("stays once the app has been in the background", async () => {
+    // React Native's Jest setup mocks AppState, so its listeners are the mock's calls.
+    const toApp = (state: AppStateStatus) =>
+      jest.mocked(AppState.addEventListener).mock.calls.forEach(([, change]) => change(state));
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => toApp("background"));
+    await act(async () => toApp("active"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("stays on the canvas after Zoom Out, though the Pane screen has not gone yet", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.zoomOut());
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalledWith(toPane("a3"));
+    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it("stays when the list that has the new Pane no longer has the Pane it split", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalledWith(toPane("a3"));
+    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+  });
 });
 
 describe("a split from a Tab of one Pane", () => {
@@ -327,6 +383,21 @@ describe("a split from a Tab of one Pane", () => {
       expect(mockRouter.replace).toHaveBeenCalledWith(toPane("a3"));
     });
 
+    it("keeps the Pane it came from for a second split while the first's Pane goes unlisted", async () => {
+      const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+      await act(async () => session.split(pane("a1"), "right"));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await act(async () => session.split(pane("a1"), "down"));
+      await wait(2000);
+      // The first split's Pane closed elsewhere; the second's is listed before its answer.
+      await act(async () => machine.publish([tab("t1", "a1", "a4")]));
+      expect(session.only?.id).toBe("a1");
+
+      await act(async () => machine.newPanes[1].resolve({ kind: "done", pane: "a4" }));
+      expect(mockRouter.push).toHaveBeenCalledTimes(1);
+      expect(mockRouter.push).toHaveBeenCalledWith(toPane("a4"));
+    });
+
     it("shows the canvas once the new Pane's screen has not come in for a while", async () => {
       const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
       await act(async () => session.split(pane("a1"), "right"));
@@ -339,6 +410,19 @@ describe("a split from a Tab of one Pane", () => {
       await wait(100);
       expect(session.only).toBeNull();
     });
+  });
+
+  it("lets go of the Pane it came from for a Tab switch away and back before the answer", async () => {
+    const machine = await open([tab("t1", "a1"), tab("t2", "b1")], { tab: "t1", zoom: {} });
+    await act(async () => session.split(pane("a1"), "down"));
+    await act(async () => session.switchTab("t2"));
+    await act(async () => session.switchTab("t1"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3"), tab("t2", "b1")]));
+    await settle();
+
+    expect(mockRouter.push).not.toHaveBeenCalled();
+    expect(session.only).toBeNull();
   });
 
   it("shows the canvas for a second Pane listed after the split was refused", async () => {

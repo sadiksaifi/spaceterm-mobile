@@ -63,16 +63,45 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   };
   const clear = () => source.current?.clear().catch(() => {}) ?? Promise.resolve();
   /**
-   * The moves asked, by number: the last one asked, the ones still waiting for their picture or
-   * their tile, and the one whose motion is under way, which owns it until its own end. A move
-   * that waited while a later one was asked starts nothing. The picture goes, and the content
-   * takes touch again, once no move waits and none is under way.
+   * The moves asked, by number: the last one asked, the last one that changed the content, the
+   * ones still to decide whether they change it, the ones still waiting for their picture or their
+   * tile, and the one whose motion is under way, which owns it until its own end. A move changes
+   * the content only once every later move has decided, and only if none of them changed it: the
+   * picture up then shows what was there before it. A move that waited while a later one was asked
+   * starts nothing. The picture goes, and the content takes touch again, once no move waits and
+   * none is under way.
    */
   const asked = useRef(0);
+  const applied = useRef(0);
+  const [deciding] = useState(() => new Map<number, Promise<void>>());
   const [waiting] = useState(() => new Set<number>());
   const running = useRef<number | null>(null);
-  /** Whether a move asked after `move` waits or is under way. */
+  /** A new move: its number, and what it calls once it has changed the content, or will not. */
+  const ask = () => {
+    const move = (asked.current += 1);
+    let decide = () => {};
+    deciding.set(move, new Promise<void>((done) => (decide = done)));
+    waiting.add(move);
+    return {
+      move,
+      decided: (changed: boolean) => {
+        if (changed) applied.current = move;
+        deciding.delete(move);
+        decide();
+      },
+    };
+  };
+  /** Whether `move` may change the content, once every move asked after it has decided. */
+  const mayApply = async (move: number) => {
+    for (;;) {
+      const later = [...deciding].flatMap(([each, decided]) => (each > move ? [decided] : []));
+      if (later.length === 0) return applied.current < move;
+      await Promise.all(later);
+    }
+  };
+  /** Whether a move asked after `move` changed the content, waits, or is under way. */
   const overtaken = (move: number) =>
+    applied.current > move ||
     (running.current !== null && running.current > move) ||
     [...waiting].some((each) => each > move);
   // The picture, out of sight where the move left it, goes before it comes back to its place.
@@ -101,12 +130,12 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const value = {
     slide: {
       move: (direction, apply) => {
-        const move = (asked.current += 1);
-        waiting.add(move);
+        const { move, decided } = ask();
         // The picture shows before `apply` changes the content, natively, so no frame shows the
         // change before the picture covers it.
-        void (direction === null ? Promise.resolve(null) : take()).then((taken) => {
-          const changed = apply() !== false;
+        void (direction === null ? Promise.resolve(null) : take()).then(async (taken) => {
+          const changed = (await mayApply(move)) && apply() !== false;
+          decided(changed);
           if (changed && direction !== null && taken !== null && !overtaken(move)) {
             start(move, { kind: "slide", direction, size: taken });
             return;
@@ -117,8 +146,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         });
       },
       zoomOut: (pane, fit, apply) => {
-        const move = (asked.current += 1);
-        waiting.add(move);
+        const { move, decided } = ask();
         // The tile's place, measured as the canvas lays it out under the Pane screen; a canvas
         // that never showed lays it out only once it is on top, a frame or two after.
         const place = () => {
@@ -126,8 +154,11 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           return tile === undefined ? Promise.resolve(null) : measureFrom(content.current, tile);
         };
         void Promise.all([take(), place()]).then(async ([taken, early]) => {
-          apply(taken !== null);
-          if (taken === null) return settle(move);
+          // A later move that changed the content has taken the Pane screen's place already.
+          const applies = await mayApply(move);
+          if (applies) apply(taken !== null);
+          decided(applies);
+          if (!applies || taken === null) return settle(move);
           // A move asked meanwhile has taken its own picture over this one, and owns the stage.
           let tile = early;
           for (let tries = 0; tile === null && tries < PLACE_TRIES; tries += 1) {

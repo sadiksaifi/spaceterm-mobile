@@ -14,6 +14,7 @@ import {
   HorizontalDivider,
   Icon,
   ModalBottomSheet,
+  type ModalBottomSheetRef,
   Row,
   Surface,
   Text,
@@ -34,7 +35,7 @@ import {
   verticalScroll,
   weight,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
 import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
@@ -75,6 +76,10 @@ export function WorkspacesSheet({
   const { rows, alerts, onNewWorkspace } = session;
   const selected = session.row.key;
   const material = useMaterialColors();
+  const sheet = useRef<ModalBottomSheetRef>(null);
+  // The sheet is gone once it leaves the screen, which a switch to another Workspace waits for.
+  const gone = useEffectEvent(() => session.sheetGone());
+  useEffect(() => () => gone(), []);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const needle = query.trim().toLocaleLowerCase();
@@ -102,10 +107,13 @@ export function WorkspacesSheet({
           worktrees={session.worktreeMenu(row)}
           closedAlerts={alerts.closed}
           onMenu={onClose}
-          onPick={() => {
-            onClose();
-            session.switchTo(row);
-          }}
+          // The sheet slides down before the next Workspace takes this one's place.
+          onPick={() =>
+            void sheet.current?.hide().then(() => {
+              onClose();
+              session.switchTo(row);
+            })
+          }
         />
       ))}
     </Column>
@@ -113,6 +121,7 @@ export function WorkspacesSheet({
 
   return (
     <ModalBottomSheet
+      ref={sheet}
       onDismissRequest={onClose}
       containerColor={material.surfaceContainerLow}
       skipPartiallyExpanded

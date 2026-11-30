@@ -5,6 +5,7 @@ import {
   useNavigation,
   useRouter,
   type Href,
+  type NativeStackNavigationProp,
 } from "expo-router";
 import {
   createContext,
@@ -27,6 +28,7 @@ import type { Pane, SplitSide, Tab, Workspace, Worktree } from "@/shared/machine
 import {
   enteredInstantly,
   entersInstantly,
+  restoredPane,
   takeAction,
   WORKSPACE_ROUTE,
   workspaceHref,
@@ -75,6 +77,8 @@ export type WorkspaceSession = {
   /** Opens the Workspaces sheet, which ends a pending split. */
   openWorkspaces: () => void;
   closeWorkspaces: () => void;
+  /** The Workspaces sheet has gone down, which a switch to another Workspace waits for. */
+  sheetGone: () => void;
   /** Split Right or Split Down waiting for the Pane to split, on the canvas. */
   picking: SplitSide | null;
   pickSplit: (side: SplitSide | null) => void;
@@ -128,7 +132,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const snapshot = useMachines();
   const client = useMachineClient();
   const router = useRouter();
-  const navigation = useNavigation();
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const views = useSavedViews();
   const saved = useSavedView(machineId, workspaceId);
   const [kept, setKept] = useState<Workspace | null>(null);
@@ -139,26 +143,51 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const workspace = shownWorkspace ?? EMPTY;
   const connected = view.kind === "tabs";
 
-  // A Workspace that came in at once animates its way out again.
+  // A Workspace that came in at once animates its way out again, once it is in: set any sooner,
+  // the transition would reach the native stack before the switch and slide it in.
   useEffect(() => {
     if (!entersInstantly()) return;
-    enteredInstantly();
-    navigation.setOptions({ animation: "default" });
+    return navigation.addListener("transitionEnd", () => {
+      if (!entersInstantly()) return;
+      enteredInstantly();
+      navigation.setOptions({ animation: "default" });
+    });
   }, [navigation]);
 
   const rows = workspaceRows(snapshot);
   // Another Workspace takes this one's place on the app's stack, with its own layout, so it runs
   // its action as it comes in and Back leaves it for Home. A link would open it inside this
-  // Workspace's stack, over its canvas and any Pane screen.
+  // Workspace's stack, over its canvas and any Pane screen. It comes in as it was left, on its
+  // zoomed Pane's screen if it had one. This Workspace presents the Workspaces sheet, so the
+  // switch waits for the sheet to go down first; replaced under it, the sheet would go with it.
+  const sheetUp = useRef(false);
+  const afterSheet = useRef<(() => void) | null>(null);
   const switchTo = (next: WorkspaceRow, action?: WorkspaceAction) => {
-    workspaceHref(next.machineId, next.workspace.id, { action, instant: true });
-    navigation.dispatch({
-      type: "REPLACE",
-      payload: {
-        name: WORKSPACE_ROUTE,
-        params: { machineId: next.machineId, workspaceId: next.workspace.id },
-      },
-    });
+    const { machineId: nextMachine, workspace: nextWorkspace } = next;
+    const go = () => {
+      const pane = restoredPane(
+        snapshot,
+        nextMachine,
+        nextWorkspace.id,
+        views.get(nextMachine, nextWorkspace.id),
+      );
+      const href = workspaceHref(nextMachine, nextWorkspace.id, { action, instant: true, pane });
+      navigation.dispatch({
+        type: "REPLACE",
+        payload: {
+          name: WORKSPACE_ROUTE,
+          params: { machineId: nextMachine, workspaceId: nextWorkspace.id },
+        },
+      });
+      // Before its stack mounts, the link puts the Pane screen over its canvas; once mounted, it
+      // would push the Pane over the canvas showing. A link to the Workspace while this one is on
+      // top would open inside this one, so the replace goes first.
+      if (pane !== null && action === undefined) router.navigate(href, { withAnchor: true });
+    };
+    if (!sheetUp.current) return go();
+    afterSheet.current = go;
+    sheetNow.current = false;
+    setSheet(false);
   };
   const alerts = useRowAlerts(
     {
@@ -374,7 +403,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     openWorkspaces: () => {
       setPicking(null);
       sheetNow.current = true;
+      sheetUp.current = true;
       setSheet(true);
+    },
+    sheetGone: () => {
+      sheetUp.current = false;
+      const go = afterSheet.current;
+      afterSheet.current = null;
+      go?.();
     },
     closeWorkspaces: () => {
       sheetNow.current = false;

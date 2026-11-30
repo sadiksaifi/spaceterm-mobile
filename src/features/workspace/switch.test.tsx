@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
-import { Stack } from "expo-router";
+import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { router, Stack, useIsFocused } from "expo-router";
 import { act, renderRouter, screen } from "expo-router/testing-library";
 import { useEffect, useState } from "react";
 
@@ -16,6 +16,7 @@ import type {
 } from "@/shared/machines/model";
 
 import { pruneCommands } from "./command-store";
+import { restoredPane, workspaceHref } from "./entry";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
 import type { SavedViews } from "./saved-view-store";
@@ -103,6 +104,27 @@ function fakeClient() {
 const sessions = new Map<string, WorkspaceSession>();
 let mounts: string[] = [];
 let views: SavedViews;
+/** The Workspaces whose canvas came on top, in order. */
+let canvases: string[] = [];
+
+/** The canvas route, noting each time it comes on top. */
+function RecordedCanvas() {
+  const focused = useIsFocused();
+  const { workspaceId } = useWorkspace();
+  useEffect(() => {
+    if (focused) canvases.push(workspaceId);
+  }, [focused, workspaceId]);
+  return <CanvasRoute />;
+}
+
+/** Home, which reads the saved views as the app's Home does. */
+function Home() {
+  const saved = useSavedViews();
+  useEffect(() => {
+    views = saved;
+  });
+  return null;
+}
 
 function WorkspaceLayout() {
   return (
@@ -142,12 +164,12 @@ async function open(client: MachineClient, url: string) {
         ),
         unstable_settings: { anchor: "index" },
       },
-      index: () => null,
+      index: Home,
       "workspace/[machineId]/[workspaceId]/_layout": {
         default: WorkspaceLayout,
         unstable_settings: { anchor: "index" },
       },
-      "workspace/[machineId]/[workspaceId]/index": CanvasRoute,
+      "workspace/[machineId]/[workspaceId]/index": RecordedCanvas,
       "workspace/[machineId]/[workspaceId]/pane/[paneId]": PaneRoute,
     },
     { initialUrl: url },
@@ -171,6 +193,7 @@ async function switchTo(from: string, to: string) {
 beforeEach(() => {
   sessions.clear();
   mounts = [];
+  canvases = [];
 });
 
 it.each([
@@ -241,4 +264,67 @@ it("forgets a zoom whose Tab had one Pane while another Workspace showed", async
 
   await switchTo("b", "a");
   expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+});
+
+describe("a Workspace left zoomed into a Pane", () => {
+  /** Leaves Workspace `id` of Machine `machine` zoomed into its Tab's second Pane. */
+  const leaveZoomed = (machine: string, id: string) =>
+    act(async () => {
+      views.select(machine, id, `t${id}`);
+      views.zoom(machine, id, `t${id}`, `${id}2`);
+    });
+
+  it("opens from Home on that Pane's screen, never showing its canvas", async () => {
+    const machine = fakeClient();
+    await open(machine.client, "/");
+    await leaveZoomed(machine.id, "a");
+
+    const pane = restoredPane(
+      machine.client.getSnapshot(),
+      machine.id,
+      "a",
+      views.get(machine.id, "a"),
+    );
+    await act(async () =>
+      router.navigate(workspaceHref(machine.id, "a", { pane }), { withAnchor: true }),
+    );
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/a2`);
+    expect(canvases).toEqual([]);
+    expect(views.get(machine.id, "a").zoom).toEqual({ ta: "a2" });
+
+    // Zoom Out goes to the canvas under it.
+    await act(async () => sessions.get("a")!.zoomOut());
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+  });
+
+  it("comes in on that Pane's screen from the Workspaces sheet, never showing its canvas", async () => {
+    const machine = fakeClient();
+    await open(machine.client, `/workspace/${machine.id}/a`);
+    await leaveZoomed(machine.id, "b");
+    await switchTo("a", "b");
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b/pane/b2`);
+    expect(mounts).toEqual(["a", "b"]);
+    expect(canvases).toEqual(["a"]);
+
+    // Zoom Out goes to the canvas under it, and Back from there still leaves for Home.
+    await act(async () => sessions.get("b")!.zoomOut());
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    await act(async () => sessions.get("b")!.onBack());
+    expect(screen).toHavePathname("/");
+  });
+});
+
+it("switches Workspace once the Workspaces sheet has gone down", async () => {
+  const machine = fakeClient();
+  await open(machine.client, `/workspace/${machine.id}/a`);
+  await act(async () => sessions.get("a")!.openWorkspaces());
+  await switchTo("a", "b");
+
+  expect(sessions.get("a")!.sheet).toBe(false);
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+
+  await act(async () => sessions.get("a")!.sheetGone());
+  expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
 });

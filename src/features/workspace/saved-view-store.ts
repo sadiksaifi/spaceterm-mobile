@@ -17,6 +17,8 @@ export type SavedViews = {
   /** Zooms `tab` into `pane`, or out with `null`. */
   zoom: (machineId: string, workspaceId: string, tab: string, pane: string | null) => void;
   set: (machineId: string, workspaceId: string, view: SavedView) => void;
+  /** Sets the view `next` makes of the one saved now, which may be newer than a render's. */
+  update: (machineId: string, workspaceId: string, next: (view: SavedView) => SavedView) => void;
   /** Forgets every Workspace `keep` does not keep. */
   prune: (keep: (machineId: string, workspaceId: string) => boolean) => void;
   /** Writes what has not been written yet, now. */
@@ -85,6 +87,8 @@ export function createSavedViews(
     zoom: (machineId, workspaceId, tab, pane) =>
       set(machineId, workspaceId, zoomed(get(machineId, workspaceId), tab, pane)),
     set,
+    update: (machineId, workspaceId, next) =>
+      set(machineId, workspaceId, next(get(machineId, workspaceId))),
     prune: (keep) => {
       let pruned = false;
       const next: Record<string, Record<string, SavedView>> = {};

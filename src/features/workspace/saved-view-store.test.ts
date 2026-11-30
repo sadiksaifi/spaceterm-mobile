@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { Pane, Tab } from "@/shared/machines/model";
+
+import { settledView, shownView } from "./saved-view";
 import { createSavedViews, type ViewStorage } from "./saved-view-store";
 
 function memory(initial: string | null = null) {
@@ -67,6 +70,33 @@ describe("createSavedViews", () => {
 
     expect(views.get("m", "w")).toBe(before);
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("settles the view saved now, so a Tab selected since the render stays selected", () => {
+    const pane = (id: string): Pane => ({
+      id,
+      name: id,
+      source: null,
+      side: "right",
+      running: false,
+      controlledElsewhere: false,
+    });
+    const tab = (id: string, ...panes: string[]): Tab => ({
+      id,
+      name: id,
+      worktree: null,
+      panes: panes.map(pane),
+    });
+    const { storage } = memory(JSON.stringify({ m: { w: { tab: "t1", zoom: { t2: "p3" } } } }));
+    const views = createSavedViews(storage);
+    // One snapshot lists the Tab just opened and drops the Pane t2 was zoomed into.
+    const tabs = [tab("t1", "p1"), tab("t2", "p2", "p4"), tab("t9", "p9")];
+
+    // The new Tab shows first, then the Workspace settles what the snapshot removed.
+    views.select("m", "w", "t9");
+    views.update("m", "w", (current) => settledView(current, shownView(current, tabs), tabs));
+
+    expect(views.get("m", "w")).toEqual({ tab: "t9", zoom: {} });
   });
 
   it("forgets the Workspaces it is not told to keep", async () => {

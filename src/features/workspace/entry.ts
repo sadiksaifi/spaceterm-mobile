@@ -1,7 +1,14 @@
 import type { Href } from "expo-router";
 
-/** What a Workspace does once its Tabs show, as a menu elsewhere asked. */
-export type WorkspaceAction = "new-tab" | "new-worktree" | "remove-worktree";
+/**
+ * What a Workspace does once its Tabs show, as a menu elsewhere asked. `pick-worktree` picks the
+ * Worktree at `path` as the Workspace's own Worktree menu does, opening a Tab in one with none.
+ */
+export type WorkspaceAction =
+  | "new-tab"
+  | "new-worktree"
+  | "remove-worktree"
+  | { kind: "pick-worktree"; path: string };
 
 /**
  * The actions this app asked for and the Workspace has not run yet, by `machineId/workspaceId`.

@@ -24,6 +24,7 @@ import {
   canvasLayout,
   entrance,
   reveal,
+  visibleArea,
   type Point,
   type Rect,
   type Tile,
@@ -33,14 +34,19 @@ import { splitOf } from "../layout";
 
 /** The space above the tiles, under the header. */
 const GAP_TOP = 8;
-/** The space under the tiles, above the bar. */
-const BOTTOM = 8;
+/**
+ * The space under the tiles, above the bar: the fade over the bar's edge, so a tile scrolled to
+ * the end shows whole, its name and Close included.
+ */
+const BOTTOM = 24;
 const MOTION = { duration: 320 };
 
 export type TileProps = {
   tile: Tile;
   /** The snapshot's height: the tile's, less its name under it. */
   snapshotHeight: number;
+  /** While a new tile comes out from under its source, its name waits, so the names don't overlap. */
+  nameHidden: boolean;
 };
 
 /**
@@ -61,7 +67,8 @@ export function CanvasView({
 }) {
   const inset = use(BarInset);
   // On iOS the canvas runs under the header, so the tiles scroll under its glass.
-  const top = use(HeaderInset) + GAP_TOP;
+  const header = use(HeaderInset);
+  const top = header + GAP_TOP;
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const offset = useRef<Point>({ x: 0, y: 0 });
   const vertical = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -79,12 +86,12 @@ export function CanvasView({
 
   // Where each tile was at the last render, to bring a new one in from beside its source.
   const before = useRef<Record<string, Rect> | null>(null);
-  const visible: Rect = {
-    x: offset.current.x - CANVAS.side,
-    y: offset.current.y - top,
-    width: viewport.width,
-    height: viewport.height - inset - top,
-  };
+  const visible = visibleArea(
+    offset.current,
+    viewport,
+    { top: header, bottom: inset },
+    { x: CANVAS.side, y: top },
+  );
   const arrivals = new Map<string, { from: Rect; under: boolean }>();
   if (layout !== null && before.current !== null) {
     for (const tile of layout.tiles) {
@@ -95,6 +102,26 @@ export function CanvasView({
     }
   }
   const arrived = [...arrivals.keys()].join(" ");
+
+  // A tile that comes out from under its source shows its name once it has moved clear.
+  const [emerging, setEmerging] = useState<ReadonlySet<string>>(new Set());
+  const under = [...arrivals].flatMap(([id, { under }]) => (under ? [id] : [])).join(" ");
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    if (under === "") return;
+    const ids = under.split(" ");
+    setEmerging((all) => new Set([...all, ...ids]));
+    const timer = setTimeout(() => {
+      timers.current.delete(timer);
+      setEmerging((all) => new Set([...all].filter((id) => !ids.includes(id))));
+    }, MOTION.duration);
+    timers.current.add(timer);
+  }, [under]);
+  useEffect(() => {
+    const pending = timers.current;
+    return () => pending.forEach(clearTimeout);
+  }, []);
+
   useEffect(() => {
     if (layout === null) return;
     before.current = Object.fromEntries(layout.tiles.map(({ pane, ...rect }) => [pane.id, rect]));
@@ -150,7 +177,11 @@ export function CanvasView({
                   },
                 ]}
               >
-                {renderTile({ tile, snapshotHeight: tile.height - CANVAS.label })}
+                {renderTile({
+                  tile,
+                  snapshotHeight: tile.height - CANVAS.label,
+                  nameHidden: arrival?.under === true || emerging.has(tile.pane.id),
+                })}
               </Animated.View>
             );
           })}

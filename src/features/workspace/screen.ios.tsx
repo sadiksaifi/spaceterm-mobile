@@ -8,6 +8,7 @@ import {
   contentShape,
   disabled,
   font,
+  foregroundStyle,
   frame,
   glassEffect,
   lineLimit,
@@ -19,7 +20,6 @@ import { Link } from "expo-router";
 import { use } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
-import { Unreachable } from "@/features/home/components/ios/states/unreachable";
 import type { SplitSide } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
 
@@ -29,6 +29,7 @@ import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { BarInset, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
+import { PANE_TEXT_SCALE, TILE_TEXT, type SnapshotText } from "./snapshot";
 import { useTerminalColors } from "./terminal";
 import { text } from "./text";
 
@@ -36,31 +37,30 @@ import { text } from "./text";
 const CORNER = 16;
 const CLOSE_SIZE = 30;
 const CLOSE_INSET = 8;
-/** The snapshot text in a tile, a little larger than a Home card's. */
-const TILE_SCALE = 1.2;
 
 /**
- * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars; a Tab
- * of several as the canvas of their tiles; or the Machine's state while it is not connected.
+ * Where a tile of `width` by `height` lands on the Pane screen when the zoom has grown it: at the
+ * top-left corner of the Pane screen's snapshot, below the `header`, `PANE_TEXT_SCALE` times
+ * larger, so the tile's text meets the Pane screen's and one snapshot shows on the way.
+ */
+function zoomAlignment(width: number, height: number, header: number) {
+  return {
+    x: CANVAS.side,
+    y: header + 8,
+    width: width * PANE_TEXT_SCALE,
+    height: height * PANE_TEXT_SCALE,
+  };
+}
+
+/**
+ * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars, or a
+ * Tab of several as the canvas of their tiles. The frame covers both with the Machine's state
+ * while it is not connected.
  */
 export default function CanvasScreen({ session }: { session: WorkspaceSession }) {
-  const { view, tab } = session;
+  const { tab } = session;
   const inset = use(BarInset);
   const header = use(HeaderInset);
-  if (view.kind === "unreachable") {
-    return (
-      <Host style={[styles.fill, { marginBottom: inset }]}>
-        <Unreachable
-          view={{ kind: "unreachable", state: view.state, machine: view.machine }}
-          actions={{
-            onTryAgain: session.onTryAgain,
-            onMachineSettings: session.onMachineSettings,
-            onGetDesktop: () => {},
-          }}
-        />
-      </Host>
-    );
-  }
   if (tab === null) return <View style={styles.fill} />;
   if (tab.panes.length === 1) {
     return (
@@ -83,11 +83,13 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
 function Snapshot({
   session,
   paneId,
-  scale,
+  scale = 1,
+  text: type,
 }: {
   session: WorkspaceSession;
   paneId: string;
-  scale: number;
+  scale?: number;
+  text?: SnapshotText;
 }) {
   const colors = useColors();
   const terminal = useTerminalColors();
@@ -106,7 +108,12 @@ function Snapshot({
           }),
         ]}
       >
-        <PaneSnapshot screen={session.screens[paneId]} terminal={terminal} scale={scale} />
+        <PaneSnapshot
+          screen={session.screens[paneId]}
+          terminal={terminal}
+          scale={scale}
+          text={type}
+        />
       </ZStack>
     </Host>
   );
@@ -117,13 +124,19 @@ function Snapshot({
  * into the Pane's screen; touch and hold for Split Right and Split Down. While a split waits for
  * its Pane, the half the new Pane takes shows over each tile, and a tap splits that Pane.
  */
-function Tile({ tile, snapshotHeight, session }: TileProps & { session: WorkspaceSession }) {
+function Tile({
+  tile,
+  snapshotHeight,
+  nameHidden,
+  session,
+}: TileProps & { session: WorkspaceSession }) {
   const { pane } = tile;
   const { tab, commands, picking } = session;
+  const header = use(HeaderInset);
   const closing = commands.closing(pane.id);
   const snapshot = (
     <View style={{ width: tile.width, height: snapshotHeight }}>
-      <Snapshot session={session} paneId={pane.id} scale={TILE_SCALE} />
+      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} />
     </View>
   );
   const body =
@@ -138,10 +151,12 @@ function Tile({ tile, snapshotHeight, session }: TileProps & { session: Workspac
       </Pressable>
     ) : (
       <Link href={session.paneHref(pane)} asChild>
-        <Link.Trigger withAppleZoom>
-          <Pressable accessibilityRole="button" accessibilityLabel={pane.name}>
-            {snapshot}
-          </Pressable>
+        <Link.Trigger>
+          <Link.AppleZoom alignmentRect={zoomAlignment(tile.width, snapshotHeight, header)}>
+            <Pressable accessibilityRole="button" accessibilityLabel={pane.name}>
+              {snapshot}
+            </Pressable>
+          </Link.AppleZoom>
         </Link.Trigger>
         <Link.Menu>
           <Link.MenuAction
@@ -189,7 +204,7 @@ function Tile({ tile, snapshotHeight, session }: TileProps & { session: Workspac
       )}
       {/* The tile already says the name to VoiceOver. */}
       <Host
-        style={styles.name}
+        style={[styles.name, nameHidden && styles.hidden]}
         ignoreSafeArea="all"
         pointerEvents="none"
         accessibilityElementsHidden
@@ -209,7 +224,7 @@ function Tile({ tile, snapshotHeight, session }: TileProps & { session: Workspac
   );
 }
 
-/** The half of a tile that Split Right or Split Down gives the new Pane. */
+/** The half of a tile that Split Right or Split Down gives the new Pane, with a plus in it. */
 function SplitOverlay({ side, width, height }: { side: SplitSide; width: number; height: number }) {
   const colors = useColors();
   const half = splitHalf(side, width, height);
@@ -218,6 +233,17 @@ function SplitOverlay({ side, width, height }: { side: SplitSide; width: number;
     <View pointerEvents="none" style={StyleSheet.absoluteFill}>
       <View style={[styles.half, box, { backgroundColor: colors.tint }]} />
       <View style={[styles.halfEdge, box, { borderColor: colors.tint }]} />
+      <Host style={[styles.plus, box]} ignoreSafeArea="all">
+        <Image
+          systemName="plus"
+          modifiers={[
+            font({ size: 24, weight: "semibold" }),
+            foregroundStyle({ type: "color", color: colors.tint }),
+            // Fills the half, which centers the plus in it.
+            frame({ maxWidth: FILL, maxHeight: FILL }),
+          ]}
+        />
+      </Host>
     </View>
   );
 }
@@ -235,6 +261,8 @@ const styles = StyleSheet.create({
     height: CLOSE_SIZE,
   },
   name: { position: "absolute", left: 0, right: 0, bottom: 0, height: CANVAS.label - 4 },
+  hidden: { opacity: 0 },
+  plus: { position: "absolute" },
   half: { position: "absolute", borderRadius: CORNER, opacity: 0.22 },
   halfEdge: { position: "absolute", borderRadius: CORNER, borderWidth: 2 },
 });

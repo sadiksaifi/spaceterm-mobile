@@ -5,7 +5,7 @@ import { absolutePadding, hiddenFromAccessibility } from "@/modules/compose-modi
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 
-import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
+import { runColors, SNAPSHOT_TEXT, type SnapshotText } from "../../snapshot";
 
 /** U+200E, which starts a paragraph left to right and draws nothing. */
 const LEFT_TO_RIGHT = "‎";
@@ -18,10 +18,13 @@ export function PaneSnapshot({
   screen,
   terminal,
   scale = 1,
+  text = SNAPSHOT_TEXT,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
   scale?: number;
+  /** The text's metrics before `scale`: a Home card's unless given. */
+  text?: SnapshotText;
 }) {
   // A terminal runs left to right in every language. A right-to-left layout gives each line a
   // right-to-left direction, so a left-to-right mark at either end of a line keeps a path or a
@@ -70,13 +73,13 @@ export function PaneSnapshot({
           style={{
             textAlign: "left",
             fontFamily: "monospace",
-            fontSize: SNAPSHOT_TEXT.size * scale,
-            lineHeight: SNAPSHOT_TEXT.lineHeight * scale,
+            fontSize: text.size * scale,
+            lineHeight: text.lineHeight * scale,
           }}
           // Only the top-left is inset, so the text is cut at the frame's own edges.
           modifiers={[
             fillMaxSize(),
-            absolutePadding(SNAPSHOT_TEXT.horizontal * scale, SNAPSHOT_TEXT.vertical * scale, 0, 0),
+            absolutePadding(text.horizontal * scale, text.vertical * scale, 0, 0),
           ]}
         >
           {lines}

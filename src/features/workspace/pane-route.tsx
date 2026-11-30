@@ -1,6 +1,6 @@
 import type { NativeStackNavigationOptions } from "expo-router";
-import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useIsFocused, useLocalSearchParams, useNavigation, useRoute } from "expo-router";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import PaneScreen from "./pane-screen";
 import { useWorkspace, type PaneEnter } from "./session";
@@ -8,38 +8,38 @@ import { useWorkspace, type PaneEnter } from "./session";
 type Params = { paneId: string; enter?: PaneEnter };
 
 /**
- * A Pane's screen, zoomed in from its tile. It goes back to the canvas once its Pane closes, or
- * its Tab is left with one Pane, which the canvas then shows on its own.
+ * A Pane's screen, zoomed in from its tile. It reports itself to the Workspace as it comes on
+ * top, with the way to take this screen, by its key, back to the canvas. The Workspace decides
+ * when: once its Pane closes, or its Tab is left with one Pane.
  */
 export default function PaneRoute() {
   const { paneId } = useLocalSearchParams<Params>();
   const session = useWorkspace();
-  const router = useRouter();
+  const navigation = useNavigation();
+  const route = useRoute();
   const focused = useIsFocused();
   const { tabs } = session.view.workspace;
-  const owner = tabs.find((tab) => tab.panes.some((pane) => pane.id === paneId));
-  const listed = owner?.panes.find((pane) => pane.id === paneId);
+  const listed = tabs.flatMap((tab) => tab.panes).find((pane) => pane.id === paneId);
   // The Pane as shown last, which stays on screen on its way out.
   const [last, setLast] = useState(listed);
   if (listed !== undefined && listed !== last) setLast(listed);
-  const [tabId] = useState(owner?.id);
-  const tab = tabs.find((each) => each.id === tabId);
-  const gone =
-    session.view.kind === "tabs" &&
-    tab !== undefined &&
-    (listed === undefined || tab.panes.length < 2);
 
-  const show = useEffectEvent(() => listed && session.onShow(listed));
+  const leave = (animated: boolean) => {
+    const pop = () =>
+      navigation.dispatch({
+        type: "POP",
+        payload: { count: 1 },
+        source: route.key,
+        target: navigation.getState()?.key,
+      });
+    if (animated) return pop();
+    navigation.setParams({ enter: "none" } as never);
+    requestAnimationFrame(pop);
+  };
+  const show = useEffectEvent(() => listed && session.onShow({ pane: listed, leave }));
   useEffect(() => {
     if (focused) show();
   }, [focused, listed]);
-
-  const left = useRef(false);
-  useEffect(() => {
-    if (!gone || !focused || left.current) return;
-    left.current = true;
-    router.back();
-  }, [gone, focused, router]);
 
   if (last === undefined) return null;
   return <PaneScreen session={session} pane={last} />;

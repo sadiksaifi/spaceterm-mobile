@@ -16,18 +16,11 @@ export type ShownView = { tab: Tab | null; pane: Pane | null };
 
 /**
  * What a Workspace shows from what was `saved`, among the `visible` Tabs, those of the active
- * Worktree. The saved Tab, else the visible Tab used last of `used`, else the first. A Tab shows
- * zoomed into its saved Pane while it is listed and the Tab has another Pane beside it; a Tab of
- * one Pane shows that Pane on its own.
+ * Worktree: the saved Tab, else the first. A Tab shows zoomed into its saved Pane while it is
+ * listed and the Tab has another Pane beside it; a Tab of one Pane shows that Pane on its own.
  */
-export function shownView(
-  saved: SavedView,
-  visible: readonly Tab[],
-  used: readonly string[] = [],
-): ShownView {
-  const byId = (id: string | null | undefined) => visible.find((tab) => tab.id === id);
-  const tab =
-    byId(saved.tab) ?? used.map(byId).find((each) => each !== undefined) ?? visible[0] ?? null;
+export function shownView(saved: SavedView, visible: readonly Tab[]): ShownView {
+  const tab = visible.find((each) => each.id === saved.tab) ?? visible[0] ?? null;
   if (tab === null || tab.panes.length < 2) return { tab, pane: null };
   const zoomed = saved.zoom[tab.id];
   return { tab, pane: tab.panes.find((pane) => pane.id === zoomed) ?? null };
@@ -35,16 +28,21 @@ export function shownView(
 
 /**
  * `saved` with what the Workspace showed, `shown`, and without what no longer exists among all of
- * its `tabs`: a Tab that has gone, or a zoom into a Tab or Pane that has gone. A Tab of another
- * Worktree keeps its zoom, for when that Worktree is picked again. Returns `saved` itself when
- * nothing changes.
+ * its `tabs`: a Tab that has gone, or a zoom into a Tab or Pane that has gone. A Tab left with one
+ * Pane loses its zoom too, so a later split shows its canvas. A Tab of another Worktree keeps its
+ * zoom, for when that Worktree is picked again. Returns `saved` itself when nothing changes.
  */
 export function settledView(saved: SavedView, shown: ShownView, tabs: readonly Tab[]): SavedView {
   const tab = shown.tab?.id ?? (tabs.some((each) => each.id === saved.tab) ? saved.tab : null);
   const zoom: Record<string, string> = {};
   for (const [tabId, paneId] of Object.entries(saved.zoom)) {
     const owner = tabs.find((each) => each.id === tabId);
-    if (owner?.panes.some((pane) => pane.id === paneId)) zoom[tabId] = paneId;
+    if (
+      owner !== undefined &&
+      owner.panes.length > 1 &&
+      owner.panes.some(({ id }) => id === paneId)
+    )
+      zoom[tabId] = paneId;
   }
   const same = tab === saved.tab && Object.keys(zoom).length === Object.keys(saved.zoom).length;
   return same ? saved : { tab, zoom };

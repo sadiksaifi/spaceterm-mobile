@@ -34,9 +34,9 @@ export type TabFailure =
   | { command: "new-tab"; worktree: Worktree | null }
   /**
    * `source`: the Pane it split, which Try Again splits again on the same `side` while it is
-   * listed. `follow`: the new Pane's screen opens once it is listed.
+   * listed, following the new Pane by the rule for a split from the view shown then.
    */
-  | { command: "new-pane"; tab: Tab; source: Pane; side: SplitSide; follow: boolean }
+  | { command: "new-pane"; tab: Tab; source: Pane; side: SplitSide }
   /** Picking a Worktree with no Tab opens one there; this is that Tab not opening. */
   | { command: "switch"; worktree: Worktree };
 
@@ -59,8 +59,11 @@ export type TabCommands = {
   /** Remembers `tab` as the Tab used last, whose Worktree shows. */
   select: (tab: Tab) => void;
   newTab: () => void;
-  /** Splits `source` to its `side`. With `follow`, `onSplit` gets the new Pane once it is listed. */
-  newPane: (tab: Tab, source: Pane, side: SplitSide, follow: boolean) => void;
+  /**
+   * Splits `source` to its `side`. A split from a Pane screen of `tab`, or from `tab` while it has
+   * one Pane, follows its new Pane: `onSplit` gets it once it is listed, if that view still shows.
+   */
+  newPane: (tab: Tab, source: Pane, side: SplitSide) => void;
   closeTab: (tab: Tab) => void;
   closePane: (tab: Tab, pane: Pane) => void;
   pickWorktree: (worktree: Worktree) => void;
@@ -75,11 +78,20 @@ export type TabCommands = {
 /** `expecting` while the Machine has not answered New Tab yet. */
 const PENDING = "";
 
+/**
+ * What a Workspace shows while it has focus: the selected Tab, and the Pane zoomed into, `null` on
+ * the canvas.
+ */
+export type SplitView = { tab: string; pane: string | null };
+
 type Local = {
   alert: TabAlert | null;
   failure: TabFailure | null;
-  /** The split Pane whose screen opens once the Machine lists it. */
-  following: { tab: string; pane: string; side: SplitSide } | null;
+  /**
+   * The split Pane whose screen opens once the Machine lists it, if `from`, the view the split
+   * came from, still shows then.
+   */
+  following: { tab: string; pane: string; side: SplitSide; from: SplitView } | null;
 };
 
 const NO_LOCAL: Local = { alert: null, failure: null, following: null };
@@ -100,6 +112,7 @@ export function useTabCommands({
   connected,
   onOpened,
   onSplit,
+  view = null,
 }: {
   client: TabClient;
   machineId: string;
@@ -113,6 +126,8 @@ export function useTabCommands({
   onOpened?: (tab: Tab) => void;
   /** A split that follows its new Pane, once the Machine lists it. */
   onSplit?: (tab: Tab, pane: Pane, side: SplitSide) => void;
+  /** What the Workspace shows, `null` while another screen covers it. */
+  view?: SplitView | null;
 }): TabCommands {
   const key = `${machineId}/${workspace.id}`;
   const [state, updateGrid] = useGridState(key);
@@ -165,23 +180,25 @@ export function useTabCommands({
     showOpened(arrived);
   }, [arrived, updateGrid]);
 
-  // The split Pane to follow shows once the Machine lists it, once.
-  const following = local.following;
-  const followedTab = following && listedTab(following.tab);
-  const followed = followedTab?.panes.find((pane) => pane.id === following?.pane) ?? null;
-  const shownSplit = useRef<string | null>(null);
-  const showSplit = useEffectEvent((tab: Tab, pane: Pane, side: SplitSide) => {
-    if (shownSplit.current === pane.id) return;
-    shownSplit.current = pane.id;
-    onSplit?.(tab, pane, side);
-  });
-  useEffect(() => {
-    if (followedTab && followed && following) showSplit(followedTab, followed, following.side);
-  }, [followedTab, followed, following]);
-
   const changeIn = (of: string, next: (local: Local) => Local) =>
     setStored((all) => ({ ...all, [of]: next(all[of] ?? NO_LOCAL) }));
   const change = (next: (local: Local) => Local) => changeIn(key, next);
+
+  // The split Pane to follow shows once the Machine lists it, once, and only over the view the
+  // split came from: a person who moved on stays where they went.
+  const following = local.following;
+  const followedTab = following && listedTab(following.tab);
+  const followed = followedTab?.panes.find((pane) => pane.id === following?.pane) ?? null;
+  const consumed = useRef<Local["following"]>(null);
+  const showSplit = useEffectEvent((tab: Tab, pane: Pane) => {
+    if (following === null || consumed.current === following) return;
+    consumed.current = following;
+    if (view !== null && view.tab === following.from.tab && view.pane === following.from.pane)
+      onSplit?.(tab, pane, following.side);
+  });
+  useEffect(() => {
+    if (followedTab && followed) showSplit(followedTab, followed);
+  }, [followedTab, followed]);
 
   const run = <T extends CommandResult | NewTabResult | NewPaneResult>(
     failure: TabFailure,
@@ -253,16 +270,21 @@ export function useTabCommands({
     );
   const newTab = () => newTabIn(grid.active, false);
 
-  const newPane = (tab: Tab, source: Pane, side: SplitSide, follow: boolean, again = false) => {
+  const newPane = (tab: Tab, source: Pane, side: SplitSide, again = false) => {
     const of = key;
+    // The view the split comes from, which it follows from while that view still shows.
+    const from =
+      view !== null && view.tab === tab.id && (view.pane !== null || tab.panes.length === 1)
+        ? view
+        : null;
     run(
-      { command: "new-pane", tab, source, side, follow },
+      { command: "new-pane", tab, source, side },
       () => client.newPane(machineId, workspace, tab, source, side, again),
       (result) => {
-        if (result.kind === "done" && follow)
+        if (result.kind === "done" && from !== null)
           changeIn(of, (current) => ({
             ...current,
-            following: { tab: tab.id, pane: result.pane, side },
+            following: { tab: tab.id, pane: result.pane, side, from },
           }));
       },
     );
@@ -316,7 +338,7 @@ export function useTabCommands({
     select: (tab) =>
       updateGrid((grid) => (grid.used[0] === tab.id ? grid : remember(grid, tab.id))),
     newTab,
-    newPane: (tab, source, side, follow) => newPane(tab, source, side, follow),
+    newPane: (tab, source, side) => newPane(tab, source, side),
     closeTab,
     closePane,
     pickWorktree,
@@ -353,7 +375,7 @@ export function useTabCommands({
         case "new-pane": {
           const tab = listedTab(shown.tab.id);
           // The same split, which the Machine may have run already, though Panes were added since.
-          return tab && newPane(tab, shown.source, shown.side, shown.follow, true);
+          return tab && newPane(tab, shown.source, shown.side, true);
         }
         case "switch":
           return pickWorktree(shown.worktree, true);

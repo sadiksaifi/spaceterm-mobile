@@ -82,6 +82,25 @@ function place(split: Split, rect: Rect, tiles: Tile[]) {
   }
 }
 
+/**
+ * The part of the canvas the person sees, in the canvas's own coordinates: the scroll view's
+ * `viewport` scrolled to `offset`, less what the header `covered` at its top and the bar at its
+ * bottom. The canvas starts `margin` into the scroll view's content.
+ */
+export function visibleArea(
+  offset: Point,
+  viewport: Size,
+  covered: { top: number; bottom: number },
+  margin: Point,
+): Rect {
+  return {
+    x: offset.x - margin.x,
+    y: offset.y + covered.top - margin.y,
+    width: viewport.width,
+    height: Math.max(viewport.height - covered.top - covered.bottom, 0),
+  };
+}
+
 /** How far past the visible edge a new tile starts when it slides in from there. */
 const BEYOND = 24;
 

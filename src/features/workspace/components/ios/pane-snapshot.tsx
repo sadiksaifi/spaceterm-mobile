@@ -15,7 +15,7 @@ import {
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 
-import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
+import { runColors, SNAPSHOT_TEXT, type SnapshotText } from "../../snapshot";
 
 /**
  * A Pane's last screen from the top-left, cropped where its frame ends, `scale` times the size
@@ -26,16 +26,19 @@ export function PaneSnapshot({
   screen,
   terminal,
   scale = 1,
+  text = SNAPSHOT_TEXT,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
   scale?: number;
+  /** The text's metrics before `scale`: a Home card's unless given. */
+  text?: SnapshotText;
 }) {
   const part = (
     <Rectangle modifiers={[foregroundStyle({ type: "color", color: terminal.background })]} />
   );
   if (screen === undefined || screen.rows.length === 0) return part;
-  const size = SNAPSHOT_TEXT.size * scale;
+  const size = text.size * scale;
   const lines = screen.rows.flatMap((row, at) => [
     ...(at === 0 ? [] : [<Text key={`${at}`}>{"\n"}</Text>]),
     ...row.map((run, index) => (
@@ -62,11 +65,11 @@ export function PaneSnapshot({
           modifiers={[
             font({ size, design: "monospaced" }),
             // The space between lines that makes up the mockups' line height.
-            lineSpacing((SNAPSHOT_TEXT.lineHeight - SNAPSHOT_TEXT.size * 1.2) * scale),
+            lineSpacing((text.lineHeight - text.size * 1.2) * scale),
             fixedSize({ horizontal: true, vertical: true }),
             padding({
-              vertical: SNAPSHOT_TEXT.vertical * scale,
-              horizontal: SNAPSHOT_TEXT.horizontal * scale,
+              vertical: text.vertical * scale,
+              horizontal: text.horizontal * scale,
             }),
           ]}
         >

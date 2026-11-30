@@ -1,4 +1,5 @@
 import { createModifier } from "@expo/ui/jetpack-compose/modifiers";
+import type { ColorValue } from "react-native";
 
 /**
  * Caps the view's width at `fraction` of the width offered. In a Row, a view without `weight`
@@ -31,3 +32,10 @@ export const absolutePadding = (left: number, top: number, right: number, bottom
  * long text truncates before it pushes a sibling out. Unlike `weight`, it does not fill that width.
  */
 export const shrinkToFit = () => createModifier("shrinkToFit", {});
+
+/**
+ * A border of `width` in `color`, drawn in a rounded rectangle of `corner` radius. Expo UI's
+ * `border` draws a rectangle, which a rounded `clip` cuts at the corners.
+ */
+export const roundedBorder = (width: number, color: ColorValue, corner: number) =>
+  createModifier("roundedBorder", { width, color, corner });

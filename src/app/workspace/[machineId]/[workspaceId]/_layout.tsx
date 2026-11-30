@@ -15,7 +15,11 @@ export default function WorkspaceLayout() {
         <Stack
           screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "transparent" } }}
         >
-          <Stack.Screen name="index" options={{ animation: "none" }} />
+          {/* The canvas scrolls under the header's glass with the system's soft edge. */}
+          <Stack.Screen
+            name="index"
+            options={{ animation: "none", scrollEdgeEffects: { top: "soft" } }}
+          />
           <Stack.Screen name="pane/[paneId]" options={paneOptions} />
         </Stack>
       </WorkspaceFrame>

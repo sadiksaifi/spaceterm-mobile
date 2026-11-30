@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Pane, PaneSide } from "@/shared/machines/model";
 
-import { canvasLayout, entrance, reveal, type Rect } from "./canvas";
+import { canvasLayout, entrance, reveal, visibleArea, type Rect } from "./canvas";
 import { splitOf } from "./layout";
 
 const pane = (id: string, source: string | null = null, side: PaneSide = "right"): Pane => ({
@@ -130,6 +130,32 @@ describe("entrance", () => {
     const tile = { x: 208, y: 0, width: 200, height: 288 };
 
     expect(entrance(tile, "right", "a", before, visible).under).toBe(false);
+  });
+});
+
+describe("visibleArea", () => {
+  // iOS: the canvas runs under a 116-point header and starts 8 points below it, above a 90-point
+  // bar, scrolled 40 points across and 100 down.
+  const area = visibleArea(
+    { x: 40, y: 100 },
+    { width: 402, height: 874 },
+    { top: 116, bottom: 90 },
+    { x: 16, y: 124 },
+  );
+
+  it("is the part between the header and the bar, in the canvas's coordinates", () => {
+    expect(area).toEqual({ x: 24, y: 92, width: 402, height: 668 });
+    // The bar's top edge, 784 points down the screen, is 100 + 784 - 124 down the canvas.
+    expect(area.y + area.height).toBe(760);
+  });
+
+  it("starts a Split Down with nothing below it past the bar's edge", () => {
+    const tile = { x: 0, y: 400, width: 200, height: 300 };
+    const before = { a: { x: 0, y: 0, width: 200, height: 708 } };
+
+    const { from } = entrance(tile, "down", "a", before, area);
+    expect(from.y).toBe(784);
+    expect(from.y).toBeGreaterThan(area.y + area.height);
   });
 });
 

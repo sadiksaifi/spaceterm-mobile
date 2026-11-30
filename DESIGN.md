@@ -11,7 +11,7 @@ The direction behind every screen. What a screen shows and how it behaves lives 
 - **Frequent first.** What a person does most takes the fewest taps and sits under the thumb. Tabs are used more than Panes. Adding a Machine is rare.
 - **Real data only.** A screen shows what the Machine or another real source reports. It has no status or count that a source does not supply.
 - **Ask before a loss.** An action that ends a running command or a Terminal Session asks first. Closing an idle Tab or Pane does not ask.
-- **Every gesture has a visible twin.** Each command on a swipe or a touch and hold is also on a visible control. Reordering is the exception: the drag is its control. A row swipes from its trailing side only.
+- **Every gesture has a visible twin.** Each command on a swipe or a touch and hold is also on a visible control. Two exceptions: reordering, where the drag is its control, and the Workspaces sheet row, whose touch and hold menu (New Tab, Rename, Worktree, Kill) has no button on the row, so the sheet stays a plain list. A row swipes from its trailing side only.
 
 ## Colors and icons
 

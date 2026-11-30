@@ -25,6 +25,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { Control } from "@/features/home/actions";
 import { RowAlertsView } from "@/features/home/components/android/row-alerts";
+import { Unreachable } from "@/features/home/components/android/states/unreachable";
 import type { RowFailure } from "@/features/home/row-alerts";
 import { text as homeText } from "@/features/home/text";
 import { heading } from "@/modules/compose-modifiers";
@@ -34,6 +35,7 @@ import { ScreenHost } from "@/shared/ui/android/screen-host";
 import { SnackbarSlot, useSnackbar } from "@/shared/ui/android/snackbar";
 
 import { RemovalDialogs } from "./components/android/removal-dialogs";
+import { EdgeFade } from "./components/edge-fade";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
 import type FrameContract from "./frame";
@@ -54,6 +56,10 @@ const SNACKBAR_ROOM = 96;
 const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 220;
+/** How far above the bar the canvas starts to fade, as the canvas's bottom margin. */
+const FADE_ABOVE = 24;
+/** The fade under the top app bar, as deep as the space above the tiles. */
+const FADE_TOP = 8;
 
 /**
  * The Workspace's top app bar and bottom bar around its routes, which stay as a Pane screen comes
@@ -69,6 +75,10 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const [sheet, setSheet] = useState(false);
   const bottom = insets.bottom + BAR_MARGIN;
   const connected = session.view.kind === "tabs";
+  const { view, tab, zoomed } = session;
+  const canvas = connected && zoomed === null && tab !== null && tab.panes.length > 1;
+  // The surface, as `#rrggbb`, which the fades take as a plain color.
+  const surface = String(colors.background);
 
   // Back cancels Split Right or Split Down rather than leave the Workspace.
   usePreventRemove(picking !== null, () => session.pickSplit(null));
@@ -110,6 +120,29 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       </View>
       <View style={styles.fill}>
         <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
+        {canvas && <EdgeFade edge="top" height={FADE_TOP} color={surface} solid={0} />}
+        {/* Solid over the gesture area, so a tile at rest stays clear of it. */}
+        {canvas && (
+          <EdgeFade edge="bottom" height={bottom + BAR_HEIGHT + FADE_ABOVE} color={surface} />
+        )}
+        {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
+        {view.kind === "unreachable" && (
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+            <ScreenHost>
+              <Box modifiers={[fillMaxSize()]}>
+                <Unreachable
+                  view={{ kind: "unreachable", state: view.state, machine: view.machine }}
+                  actions={{
+                    onTryAgain: session.onTryAgain,
+                    onMachineSettings: session.onMachineSettings,
+                    onGetDesktop: () => {},
+                  }}
+                  bottom={bottom + BAR_HEIGHT}
+                />
+              </Box>
+            </ScreenHost>
+          </View>
+        )}
         {failure !== null && !sheet && (
           <View style={[styles.snackbar, { bottom: bottom + BAR_HEIGHT }]} pointerEvents="box-none">
             <ScreenHost>
@@ -139,7 +172,10 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
               onAction={() => {}}
             >
               <PillBar.Leading>
-                {barButton(stacksIcon, text.workspaces, () => setSheet(true))}
+                {barButton(stacksIcon, text.workspaces, () => {
+                  session.pickSplit(null);
+                  setSheet(true);
+                })}
               </PillBar.Leading>
               <PillBar.Trailing>
                 {barButton(addIcon, text.newTab, connected ? commands.newTab : undefined)}

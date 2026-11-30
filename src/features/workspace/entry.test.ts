@@ -17,6 +17,12 @@ describe("workspaceHref", () => {
     expect(takeAction("mac/w1")).toBeNull();
   });
 
+  it("carries the Worktree a pick from another Workspace asked for", () => {
+    workspaceHref("mac", "w2", { action: { kind: "pick-worktree", path: "/srv/api-fix" } });
+
+    expect(takeAction("mac/w2")).toEqual({ kind: "pick-worktree", path: "/srv/api-fix" });
+  });
+
   it("drops an earlier action when the Workspace opens without one", () => {
     workspaceHref("mac", "w1", { action: "new-tab" });
     workspaceHref("mac", "w1");

@@ -3,6 +3,7 @@ import addIcon from "@expo/material-symbols/add.xml";
 import backIcon from "@expo/material-symbols/arrow_back.xml";
 import checkIcon from "@expo/material-symbols/check.xml";
 import chevronIcon from "@expo/material-symbols/chevron_right.xml";
+import offlineIcon from "@expo/material-symbols/cloud_off.xml";
 import deleteIcon from "@expo/material-symbols/delete.xml";
 import {
   Box,
@@ -50,8 +51,6 @@ import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
 /** Below the content; the sheet keeps clear of the navigation bar itself. */
 const SHEET_BOTTOM = 16;
 const FIELD_HEIGHT = 56;
-/** Material gives a not connected row the disabled look. */
-const DIMMED = 0.5;
 const UNAVAILABLE = 0.38;
 const ROW_CORNER = 16;
 const ROW_HEIGHT = 64;
@@ -254,7 +253,14 @@ function SheetRow({
     : held !== null
       ? material.surfaceContainerHighest
       : rest;
-  const content = checked ? material.onPrimaryContainer : colors.text;
+  // A row whose Machine is not connected is muted, not dimmed: its text stays readable, its
+  // second line says why, and its actions are unavailable.
+  const offline = connection !== "connected";
+  const content = checked
+    ? material.onPrimaryContainer
+    : offline
+      ? material.onSurfaceVariant
+      : colors.text;
   const secondary = checked ? material.onPrimaryContainer : colors.secondaryText;
 
   const actions = [
@@ -362,7 +368,6 @@ function SheetRow({
                 ...(commands.underway === null
                   ? [combinedClickable({ onClick: onPick, onLongClick: () => setHeld("actions") })]
                   : []),
-                ...(connection === "connected" ? [] : [alpha(DIMMED)]),
               ]}
             >
               <Row
@@ -394,6 +399,14 @@ function SheetRow({
                     </Text>
                   </Row>
                   <Row verticalAlignment="center" horizontalArrangement={{ spacedBy: 4 }}>
+                    {offline && (
+                      <Icon
+                        source={offlineIcon}
+                        tint={secondary}
+                        contentDescription={undefined}
+                        modifiers={[size(16, 16)]}
+                      />
+                    )}
                     {detail.kind === "worktree" && (
                       <Icon
                         source={branchIcon}

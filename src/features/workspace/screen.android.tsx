@@ -1,3 +1,4 @@
+import addIcon from "@expo/material-symbols/add.xml";
 import closeIcon from "@expo/material-symbols/close.xml";
 import {
   Box,
@@ -11,8 +12,8 @@ import {
 } from "@expo/ui/jetpack-compose";
 import {
   align,
+  alpha,
   background,
-  border,
   clip,
   combinedClickable,
   defaultMinSize,
@@ -29,7 +30,7 @@ import { useRouter } from "expo-router";
 import { use, useState } from "react";
 import { StyleSheet, View } from "react-native";
 
-import { Unreachable } from "@/features/home/components/android/states/unreachable";
+import { roundedBorder } from "@/modules/compose-modifiers";
 import { useColors } from "@/shared/theme/colors";
 import { ScreenHost } from "@/shared/ui/android/screen-host";
 
@@ -39,6 +40,7 @@ import { PaneSnapshot } from "./components/android/pane-snapshot";
 import { BarInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
+import { TILE_TEXT } from "./snapshot";
 import { useTerminalColors } from "./terminal";
 import { text } from "./text";
 
@@ -46,36 +48,19 @@ import { text } from "./text";
 const CORNER = 16;
 const CLOSE_SIZE = 32;
 const CLOSE_INSET = 6;
-const TILE_SCALE = 1.2;
 const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 196;
 
 /**
- * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars; a Tab
- * of several as the canvas of their tiles; or the Machine's state while it is not connected.
+ * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars, or a
+ * Tab of several as the canvas of their tiles. The frame covers both with the Machine's state
+ * while it is not connected.
  */
 export default function CanvasScreen({ session }: { session: WorkspaceSession }) {
-  const { view, tab } = session;
+  const { tab } = session;
   const inset = use(BarInset);
   const terminal = useTerminalColors();
-  if (view.kind === "unreachable") {
-    return (
-      <ScreenHost>
-        <Box modifiers={[fillMaxSize()]}>
-          <Unreachable
-            view={{ kind: "unreachable", state: view.state, machine: view.machine }}
-            actions={{
-              onTryAgain: session.onTryAgain,
-              onMachineSettings: session.onMachineSettings,
-              onGetDesktop: () => {},
-            }}
-            bottom={inset}
-          />
-        </Box>
-      </ScreenHost>
-    );
-  }
   if (tab === null) return <View style={styles.fill} />;
   if (tab.panes.length === 1) {
     const [pane] = tab.panes;
@@ -104,7 +89,12 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
  * Pane's screen; touch and hold for Split right and Split down. While a split waits for its Pane,
  * the half the new Pane takes shows over each tile, and a tap splits that Pane.
  */
-function Tile({ tile, snapshotHeight, session }: TileProps & { session: WorkspaceSession }) {
+function Tile({
+  tile,
+  snapshotHeight,
+  nameHidden,
+  session,
+}: TileProps & { session: WorkspaceSession }) {
   const { pane } = tile;
   const { tab, commands, picking } = session;
   const router = useRouter();
@@ -146,7 +136,7 @@ function Tile({ tile, snapshotHeight, session }: TileProps & { session: Workspac
                 fillMaxWidth(),
                 height(snapshotHeight),
                 clip(Shapes.RoundedCorner(CORNER)),
-                border(1, colors.separator),
+                roundedBorder(1, colors.separator, CORNER),
                 combinedClickable({
                   onClick:
                     picking !== null
@@ -159,7 +149,7 @@ function Tile({ tile, snapshotHeight, session }: TileProps & { session: Workspac
               <PaneSnapshot
                 screen={session.screens[pane.id]}
                 terminal={terminal}
-                scale={TILE_SCALE}
+                text={TILE_TEXT}
               />
               {half !== null && (
                 <Box
@@ -173,13 +163,20 @@ function Tile({ tile, snapshotHeight, session }: TileProps & { session: Workspac
               )}
               {half !== null && (
                 <Box
+                  contentAlignment="center"
                   modifiers={[
                     offset(half.x, half.y),
                     size(half.width, half.height),
-                    clip(Shapes.RoundedCorner(CORNER)),
-                    border(2, material.primary),
+                    roundedBorder(2, material.primary, CORNER),
                   ]}
-                />
+                >
+                  <Icon
+                    source={addIcon}
+                    tint={material.primary}
+                    contentDescription={undefined}
+                    modifiers={[size(28, 28)]}
+                  />
+                </Box>
               )}
               {picking === null && (
                 <FilledTonalIconButton
@@ -209,7 +206,7 @@ function Tile({ tile, snapshotHeight, session }: TileProps & { session: Workspac
           maxLines={1}
           overflow="ellipsis"
           style={{ typography: "titleSmall" }}
-          modifiers={[width(tile.width), padding(4, 6, 4, 0)]}
+          modifiers={[width(tile.width), padding(4, 6, 4, 0), alpha(nameHidden ? 0 : 1)]}
         >
           {pane.name}
         </Text>

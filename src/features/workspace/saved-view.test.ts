@@ -39,8 +39,9 @@ describe("shownView", () => {
     expect(shownView({ tab: "gone", zoom: {} }, tabs).tab).toBe(one);
   });
 
-  it("falls back to the Tab used last among those shown", () => {
-    expect(shownView({ tab: "gone", zoom: {} }, tabs, ["gone", "t3", "t2"]).tab).toBe(other);
+  it("falls back to the first Tab, not the Tab used before the saved one", () => {
+    // t3 was selected after t2, then closed on the computer.
+    expect(shownView({ tab: "t3", zoom: {} }, [one, split]).tab).toBe(one);
   });
 
   it("shows the Tab's canvas when its saved Pane has gone", () => {
@@ -72,6 +73,20 @@ describe("settledView", () => {
     expect(settledView(saved, shownView(saved, tabs), tabs)).toEqual({
       tab: "t1",
       zoom: { t3: "p5" },
+    });
+  });
+
+  it("forgets the zoom of a Tab left with one Pane, so a later split shows its canvas", () => {
+    const saved = { tab: "t1", zoom: { t2: "p3" } };
+    const shrunk = tab("t2", "p3");
+
+    const settled = settledView(saved, shownView(saved, [one, shrunk]), [one, shrunk]);
+    expect(settled).toEqual({ tab: "t1", zoom: {} });
+
+    const splitAgain = tab("t2", "p3", "p9");
+    expect(shownView({ ...settled, tab: "t2" }, [one, splitAgain])).toEqual({
+      tab: splitAgain,
+      pane: null,
     });
   });
 

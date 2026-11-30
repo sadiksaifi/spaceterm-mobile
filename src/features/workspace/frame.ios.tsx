@@ -3,13 +3,16 @@ import { VStack } from "@expo/ui/swift-ui";
 import { frame } from "@expo/ui/swift-ui/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
 import { useState, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet, useColorScheme, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
+import { Unreachable } from "@/features/home/components/ios/states/unreachable";
 import { NavigationSubtitle } from "@/modules/navigation-subtitle";
 import { PillBar } from "@/modules/pill-bar/swift-ui";
+import { useColors } from "@/shared/theme/colors";
 
+import { EdgeFade } from "./components/edge-fade";
 import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
 import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
@@ -26,6 +29,8 @@ const MIN_BOTTOM = 16;
 const SIDE = 28;
 /** Room above the bar for the held pill, which grows past the capsule. */
 const LIFT = 12;
+/** How far above the bar the canvas starts to fade, as the canvas's bottom margin. */
+const FADE_ABOVE = 24;
 
 /**
  * The Workspace's header and bar around its routes, which stay as a Pane screen zooms in and out.
@@ -36,11 +41,20 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const session = useWorkspace();
   const { commands, alerts, row, zoomed, picking } = session;
   const insets = useSafeAreaInsets();
+  const colors = useColors();
+  // The system background, which a gradient takes as a plain color.
+  const background = useColorScheme() === "dark" ? "#000000" : "#FFFFFF";
   const [sheet, setSheet] = useState(false);
   const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
   const connected = session.view.kind === "tabs";
   const header = headerText(session);
   const menu = moreMenu(session);
+  const { view, tab } = session;
+  const canvas = connected && zoomed === null && tab !== null && tab.panes.length > 1;
+  const openWorkspaces = () => {
+    session.pickSplit(null);
+    setSheet(true);
+  };
 
   // Back cancels Split Right or Split Down rather than leave the Workspace.
   usePreventRemove(picking !== null, () => session.pickSplit(null));
@@ -130,6 +144,24 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         <SafeAreaProvider style={styles.fill}>
           <Insets bar={bottom + BAR_HEIGHT}>{children}</Insets>
         </SafeAreaProvider>
+        {canvas && (
+          <EdgeFade edge="bottom" height={bottom + BAR_HEIGHT + FADE_ABOVE} color={background} />
+        )}
+        {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
+        {view.kind === "unreachable" && (
+          <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+            <Host style={[styles.fill, { marginBottom: bottom + BAR_HEIGHT }]}>
+              <Unreachable
+                view={{ kind: "unreachable", state: view.state, machine: view.machine }}
+                actions={{
+                  onTryAgain: session.onTryAgain,
+                  onMachineSettings: session.onMachineSettings,
+                  onGetDesktop: () => {},
+                }}
+              />
+            </Host>
+          </View>
+        )}
         <Host
           style={[styles.bar, { height: BAR_HEIGHT + bottom + LIFT }]}
           ignoreSafeArea="all"
@@ -147,7 +179,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                 leading={{
                   systemImage: "rectangle.stack",
                   label: text.workspaces,
-                  onPress: () => setSheet(true),
+                  onPress: openWorkspaces,
                 }}
                 trailing={{
                   systemImage: "plus",

@@ -30,19 +30,23 @@ import {
   workspaceHref,
   type WorkspaceAction,
 } from "./entry";
-import { gridView, pick, type WorktreeChoice } from "./grid";
-import { changeGridState, readGridState, useGridState } from "./grid-store";
+import { gridView, type WorktreeChoice } from "./grid";
+import { readGridState, useGridState } from "./grid-store";
 import { killState, staleKill } from "./kill-state";
 import { workspaceView, type WorkspaceView } from "./model";
 import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
 import { usePanePreviews, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
-import { useTabCommands, type TabCommands } from "./use-tab-commands";
+import { useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
 import { worktreeMenu, type WorktreeMenu } from "./worktree-menu";
+import { zoomStep } from "./zoom-step";
 
 /** How a Pane screen comes in: zoomed out of its tile, from a split's side, or at once. */
 export type PaneEnter = "zoom" | "right" | "down" | "none";
+
+/** A Pane screen on top, which leaves for the canvas when told to: animated, or at once. */
+export type ShownPane = { pane: Pane; leave: (animated: boolean) => void };
 
 export type WorkspaceSession = {
   machineId: string;
@@ -59,7 +63,7 @@ export type WorkspaceSession = {
   screens: Screens;
   /** The Tab the bar has selected, `null` while the active Worktree has none. */
   tab: Tab | null;
-  /** The Pane whose screen is on top; `null` on the canvas. */
+  /** The Pane whose screen is on top; `null` on the canvas, and while the Machine is not connected. */
   zoomed: Pane | null;
   /** Split Right or Split Down waiting for the Pane to split, on the canvas. */
   picking: SplitSide | null;
@@ -69,13 +73,17 @@ export type WorkspaceSession = {
    * that side; on the canvas the canvas stays.
    */
   split: (source: Pane, side: SplitSide) => void;
-  /** Selects `tab`; the selected Tab again zooms out of its Pane. */
+  /** Selects `tab`; the selected Tab again zooms out of its Pane. Either ends a pending split. */
   selectTab: (tab: Tab) => void;
+  /** Ends a pending split, and zooms out of the Pane on screen. */
   zoomOut: () => void;
   /** Where a tile zooms in to. */
   paneHref: (pane: Pane, enter?: PaneEnter) => Href;
-  /** The Pane screens report themselves as they come on top; the canvas with `null`. */
-  onShow: (pane: Pane | null) => void;
+  /**
+   * The Pane screens report themselves as they come on top; the canvas with `null`. The Workspace
+   * alone decides when a Pane screen leaves.
+   */
+  onShow: (shown: ShownPane | null) => void;
   switchTo: (row: WorkspaceRow) => void;
   /** The Worktree submenu of a Workspaces sheet row. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
@@ -163,8 +171,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [stale]);
 
   const [state] = useGridState(key);
-  const [zoomed, setZoomed] = useState<Pane | null | undefined>(undefined);
+  const [zoomed, setZoomed] = useState<ShownPane | null | undefined>(undefined);
   const [picking, setPicking] = useState<SplitSide | null>(null);
+  const focused = useIsFocused();
+  // What the Workspace shows. The commands below read the same view of the Tabs.
+  const shown = shownView(saved, gridView(workspace, state, saved.tab).tabs);
+  const tab = shown.tab;
+  const splitView: SplitView | null =
+    focused && tab !== null ? { tab: tab.id, pane: zoomed?.pane.id ?? null } : null;
 
   const paneHref = (pane: Pane, enter: PaneEnter = "zoom"): Href => ({
     pathname: "/workspace/[machineId]/[workspaceId]/pane/[paneId]",
@@ -186,51 +200,45 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (zoomed) router.replace(href);
       else router.push(href);
     },
+    view: splitView,
   });
-  const shown = shownView(saved, commands.grid.tabs, state.used);
-  const tab = shown.tab;
 
-  // What was saved, less what no longer exists, with the Tab shown in place of a gone one.
+  // What was saved, less what no longer exists, with the Tab shown in place of a gone one. It
+  // settles the view saved now, which a Tab just opened may have changed since this render.
   useEffect(() => {
     if (!connected) return;
-    const next = settledView(saved, shown, workspace.tabs);
-    if (next !== saved) views.set(machineId, workspaceId, next);
+    const visible = commands.grid.tabs;
+    views.update(machineId, workspaceId, (current) =>
+      settledView(current, shownView(current, visible), workspace.tabs),
+    );
   });
 
-  // The Pane screen on top follows the shown Tab's saved zoom: a change of Tab, or of Worktree,
-  // goes to that Tab's zoomed Pane or its canvas at once. `heading` is where it is going.
+  // The Pane screens follow the shown Tab's saved zoom: a change of Tab or of Worktree, or the
+  // zoomed Pane closing, goes to that Tab's zoomed Pane or its canvas at once. This is the one
+  // place a Pane screen is told to leave. `heading` is where the last step went.
   const heading = useRef<string | null | undefined>(undefined);
-  const wanted = shown.pane?.id ?? null;
-  const showing = zoomed === undefined ? undefined : (zoomed?.id ?? null);
-  const showingTab =
-    zoomed && workspace.tabs.find((each) => each.panes.some((pane) => pane.id === zoomed.id));
+  const wanted = shown.pane;
+  const showing = zoomed === undefined ? undefined : (zoomed?.pane.id ?? null);
   const follow = useEffectEvent(() => {
     if (showing === undefined || !connected) return;
-    if (showing === wanted) {
+    if (showing === (wanted?.id ?? null)) {
       heading.current = undefined;
       return;
     }
-    // A Pane screen of the shown Tab leaves by itself once its Pane has gone.
-    if (showingTab && showingTab.id === tab?.id) return;
-    if (heading.current === wanted) return;
-    heading.current = wanted;
-    const target = shown.pane;
-    if (showing === null) {
-      if (target !== null) router.push(paneHref(target, "none"));
-    } else if (target !== null) {
-      router.replace(paneHref(target, "none"));
-    } else {
-      // The Pane screen goes at once: no transition says where the canvas came from.
-      router.setParams({ enter: "none" });
-      requestAnimationFrame(() => router.back());
-    }
+    const step = zoomStep(showing, wanted, heading.current);
+    if (step.kind === "stay") return;
+    heading.current = wanted?.id ?? null;
+    if (step.kind === "push") router.push(paneHref(step.pane, "none"));
+    else if (step.kind === "replace") router.replace(paneHref(step.pane, "none"));
+    // No transition says where the canvas came from, so the Pane screen goes at once.
+    else zoomed?.leave(false);
   });
-  useEffect(() => follow(), [showing, wanted, tab?.id, connected]);
+  useEffect(() => follow(), [showing, wanted?.id, connected]);
 
   const selectTab = (next: Tab) => {
     setPicking(null);
     if (next.id === tab?.id) {
-      if (zoomed) router.back();
+      zoomed?.leave(true);
       return;
     }
     views.select(machineId, workspaceId, next.id);
@@ -255,12 +263,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (action === "new-tab") commands.newTab();
     else if (action === "new-worktree") router.navigate(newWorktreeHref);
     else if (action === "remove-worktree") removal.start?.();
+    else if (action !== null) {
+      const worktree = workspace.repository?.worktrees.find(({ path }) => path === action.path);
+      if (worktree !== undefined) commands.pickWorktree(worktree);
+    }
   });
   useEffect(() => {
     if (connected) runAction();
   }, [connected]);
 
-  const focused = useIsFocused();
   const screens = usePanePreviews(
     client,
     machineId,
@@ -299,21 +310,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     removal,
     screens,
     tab,
-    zoomed: zoomed ?? null,
+    // The Machine's state covers a Pane screen too, so the header names the Workspace then.
+    zoomed: connected ? (zoomed?.pane ?? null) : null,
     picking: zoomed ? null : picking,
     pickSplit: setPicking,
     split: (source, side) => {
       setPicking(null);
-      if (tab === null) return;
-      commands.newPane(tab, source, side, zoomed !== null || tab.panes.length === 1);
+      if (tab !== null) commands.newPane(tab, source, side);
     },
     selectTab,
     zoomOut: () => {
-      if (zoomed) router.back();
+      setPicking(null);
+      zoomed?.leave(true);
     },
     paneHref,
-    onShow: (pane) => {
-      setZoomed(pane);
+    onShow: (next) => {
+      setZoomed(next);
+      const pane = next?.pane ?? null;
       // The canvas shows first as the Workspace comes in, under the Pane it then restores.
       if (pane === null && zoomed === undefined) return;
       const owner =
@@ -329,8 +342,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       worktreeMenu(other, worktreesOf(other), {
         onPick: (worktree: Worktree) => {
           if (other.key === key) return commands.pickWorktree(worktree);
-          changeGridState(other.key, (grid) => pick(grid, worktree.path));
-          switchTo(other);
+          switchTo(other, { kind: "pick-worktree", path: worktree.path });
         },
         onNewWorktree:
           other.key === key

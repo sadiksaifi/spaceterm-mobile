@@ -6,8 +6,8 @@ import type { StillSourceRef } from "@/modules/still";
 import type { SlideDirection } from "./slide";
 
 export type Size = { width: number; height: number };
-/** A slide under way: the picture of what showed, which leaves as the content comes in. */
-export type Slide = { picture: number; direction: SlideDirection; size: Size };
+/** A slide under way, over a picture of what showed, which leaves as the content comes in. */
+export type Slide = { direction: SlideDirection; size: Size };
 
 export type ContentSlide = {
   /**
@@ -25,8 +25,6 @@ export type StageState = {
   /** Where the next content starts, and its share of the way in, 0 to 1. */
   offset: SharedValue<{ x: number; y: number }>;
   progress: SharedValue<number>;
-  /** Whether the picture shows, 1 or 0. */
-  cover: SharedValue<number>;
   size: RefObject<Size | null>;
   onEnd: () => void;
 };

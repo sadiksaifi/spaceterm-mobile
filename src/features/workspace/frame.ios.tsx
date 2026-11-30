@@ -134,20 +134,23 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         )}
       </Stack.Toolbar>
       <View style={styles.fill}>
-        {/* A provider here measures this view's safe area, which takes in the header. */}
-        {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
-        <SlideStage>
-          <View
-            style={styles.fill}
-            pointerEvents={covered ? "none" : "auto"}
-            accessibilityElementsHidden={covered}
-            importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
-          >
-            <SafeAreaProvider style={styles.fill}>
-              <Insets bar={bottom + BAR_HEIGHT}>{children}</Insets>
-            </SafeAreaProvider>
-          </View>
-        </SlideStage>
+        {/* A provider here measures this view's safe area, which takes in the header. It stays
+            out of the slide: a view moving under the header has its safe area change as it goes. */}
+        <SafeAreaProvider style={styles.fill}>
+          <Insets bar={bottom + BAR_HEIGHT}>
+            {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
+            <SlideStage>
+              <View
+                style={styles.fill}
+                pointerEvents={covered ? "none" : "auto"}
+                accessibilityElementsHidden={covered}
+                importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
+              >
+                {children}
+              </View>
+            </SlideStage>
+          </Insets>
+        </SafeAreaProvider>
         {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
         {covered && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>

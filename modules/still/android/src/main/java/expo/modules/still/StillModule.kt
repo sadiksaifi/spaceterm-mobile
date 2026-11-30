@@ -17,38 +17,32 @@ class StillModule : Module() {
 
     View(StillSourceView::class) {
       AsyncFunction("take") { view: StillSourceView -> view.take() }.runOnQueue(Queues.MAIN)
+      AsyncFunction("clear") { view: StillSourceView -> view.clear() }.runOnQueue(Queues.MAIN)
     }
 
-    View(StillPictureView::class) {
-      Prop("picture") { view: StillPictureView, picture: Int -> view.show(picture) }
-    }
+    View(StillPictureView::class) {}
   }
 }
 
-/** The last picture taken. A new one replaces it; a view showing it keeps it. */
-private object Stills {
-  var count = 0
-  var last: Pair<Int, Picture>? = null
-}
-
 /**
- * Its children, as usual, and a picture of them as they show now on request, which the first
- * `StillPictureView` among them shows at once.
+ * Its children, as usual, and on request a picture of them as they show now, which the first
+ * `StillPictureView` among them shows at once and until cleared.
  */
 class StillSourceView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   /**
    * A recording of how its children draw now, not a copy of their pixels. It shows from the next
    * frame, before the content can change under it.
    */
-  fun take(): Int {
+  fun take() {
     val picture = Picture()
     val canvas = picture.beginRecording(width.coerceAtLeast(1), height.coerceAtLeast(1))
     draw(canvas)
     picture.endRecording()
-    Stills.count += 1
-    Stills.last = Stills.count to picture
-    firstPicture(this)?.show(Stills.count)
-    return Stills.count
+    firstPicture(this)?.show(picture)
+  }
+
+  fun clear() {
+    firstPicture(this)?.show(null)
   }
 
   private fun firstPicture(view: ViewGroup): StillPictureView? {
@@ -62,22 +56,21 @@ class StillSourceView(context: Context, appContext: AppContext) : ExpoView(conte
   }
 }
 
-/** The picture `picture` names, from its top-left, at the size it was taken. 0 shows none. */
+/** The picture its source took, from its top-left, at the size it was taken. */
 class StillPictureView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
-  private var shown: Pair<Int, Picture>? = null
+  private var shown: Picture? = null
 
   init {
     setWillNotDraw(false)
   }
 
-  fun show(picture: Int) {
-    if (shown?.first == picture) return
-    shown = Stills.last?.takeIf { it.first == picture }
+  fun show(picture: Picture?) {
+    shown = picture
     invalidate()
   }
 
   override fun onDraw(canvas: Canvas) {
     super.onDraw(canvas)
-    shown?.let { canvas.drawPicture(it.second) }
+    shown?.let { canvas.drawPicture(it) }
   }
 }

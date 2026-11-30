@@ -32,28 +32,53 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const [slide, setSlide] = useState<Slide | null>(null);
   const offset = useSharedValue(ZERO);
   const progress = useSharedValue(0);
-  const cover = useSharedValue(0);
 
   const take = async (direction: SlideDirection | null) => {
     const shown = size.current;
     if (direction === null || source.current === null || shown === null) return null;
     try {
-      return { picture: await source.current.take(), direction, size: shown };
+      await source.current.take();
+      return { direction, size: shown };
     } catch {
       return null;
     }
   };
+  const clear = () => source.current?.clear().catch(() => {}) ?? Promise.resolve();
+  /** Moves asked, the one sliding now, and whether its slide is under way. */
+  const asked = useRef(0);
+  const shown = useRef(0);
+  const sliding = useRef(false);
+  // The picture, out of sight where the slide left it, goes before it comes back to its place.
+  const end = () =>
+    void clear().then(() => {
+      if (sliding.current || asked.current !== shown.current) return;
+      offset.value = ZERO;
+      progress.value = 0;
+      setSlide(null);
+    });
 
   const value = {
     slide: {
       move: (direction, apply) => {
+        const move = (asked.current += 1);
+        // The picture shows before `apply` changes the content, natively, so no frame shows the
+        // change before the picture covers it.
         void take(direction).then((next) => {
-          if (apply() === false || next === null) return;
-          cancelAnimation(progress);
-          progress.value = 0;
-          offset.value = slideStart(next.direction, next.size);
-          cover.value = 1;
-          setSlide(next);
+          if (apply() !== false && next !== null) {
+            cancelAnimation(progress);
+            progress.value = 0;
+            offset.value = slideStart(next.direction, next.size);
+            shown.current = move;
+            sliding.current = true;
+            setSlide(next);
+            return;
+          }
+          // Nothing moves. A slide under way goes on, without this picture of it; one that ended
+          // while this move waited ends now. A move asked since takes over from this one.
+          if (asked.current !== move) return;
+          shown.current = move;
+          if (!sliding.current) end();
+          else if (next !== null) void clear();
         });
       },
     } satisfies ContentSlide,
@@ -62,9 +87,12 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       slide,
       offset,
       progress,
-      cover,
       size,
-      onEnd: () => setSlide(null),
+      onEnd: () => {
+        sliding.current = false;
+        // A move asked since has its picture up, or soon, and ends what is left.
+        if (asked.current === shown.current) end();
+      },
     },
   };
   return <SlideContext value={value}>{children}</SlideContext>;
@@ -83,7 +111,7 @@ export function SlideStage({ children }: { children: ReactNode }) {
 }
 
 function Stage({ stage, children }: { stage: StageState; children: ReactNode }) {
-  const { slide, offset, progress, cover, onEnd } = stage;
+  const { slide, progress, offset, onEnd } = stage;
   useEffect(() => {
     if (slide === null) return;
     // The next content mounts in the frame after this one, and draws a frame or two late; the
@@ -91,12 +119,7 @@ function Stage({ stage, children }: { stage: StageState; children: ReactNode }) 
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
         progress.value = withTiming(1, SLIDE, (finished) => {
-          if (!finished) return;
-          // The picture hides before it comes back to its place, empty, for the next slide.
-          cover.value = 0;
-          offset.value = ZERO;
-          progress.value = 0;
-          scheduleOnRN(onEnd);
+          if (finished) scheduleOnRN(onEnd);
         });
       });
     });
@@ -111,7 +134,6 @@ function Stage({ stage, children }: { stage: StageState; children: ReactNode }) 
     };
   });
   const picture = useAnimatedStyle(() => ({
-    opacity: cover.value,
     transform: [
       { translateX: -offset.value.x * progress.value },
       { translateY: -offset.value.y * progress.value },
@@ -121,14 +143,15 @@ function Stage({ stage, children }: { stage: StageState; children: ReactNode }) 
     stage.size.current = { width: nativeEvent.layout.width, height: nativeEvent.layout.height };
   };
   // The source takes the picture and shows it at once in the picture view inside it, over the
-  // content, before the content changes.
+  // content, before the content changes. The picture stays where the slide leaves it, out of
+  // sight, until it is cleared.
   return (
     <StillSource ref={stage.source} style={styles.stage} onLayout={onLayout} collapsable={false}>
       <Animated.View style={[styles.fill, content]} pointerEvents={slide ? "none" : "auto"}>
         {children}
       </Animated.View>
       <Animated.View style={[StyleSheet.absoluteFill, picture]} pointerEvents="none">
-        <StillPicture picture={slide?.picture ?? 0} style={styles.fill} />
+        <StillPicture style={styles.fill} />
       </Animated.View>
     </StillSource>
   );

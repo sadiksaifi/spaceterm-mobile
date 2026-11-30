@@ -1,0 +1,153 @@
+import { beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { act, render } from "@testing-library/react-native";
+import { useEffect, type ReactNode, type Ref } from "react";
+import { View } from "react-native";
+
+import type { StillSourceRef } from "@/modules/still";
+
+import { useContentSlide, useSliding, type ContentSlide } from "./content-slide";
+import { ContentSlideProvider, SlideStage } from "./slide-stage";
+
+// The native side's part, in order: a picture shows, the content changes, the picture goes. Each
+// native call settles when the test says, as the main thread runs it.
+const mockNative: string[] = [];
+const mockPending: (() => void)[] = [];
+let mockEnd: (finished: boolean) => void = () => {};
+
+jest.mock("@/modules/still", () => {
+  const { useImperativeHandle } = jest.requireActual<typeof import("react")>("react");
+  const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
+  const call = (name: string) => () =>
+    new Promise<void>((done) =>
+      mockPending.push(() => {
+        mockNative.push(name);
+        done();
+      }),
+    );
+  return {
+    StillSource: function MockSource({
+      ref,
+      children,
+      onLayout,
+    }: {
+      ref: Ref<StillSourceRef>;
+      children: ReactNode;
+      onLayout: (event: object) => void;
+    }) {
+      useImperativeHandle(ref, () => ({ take: call("take"), clear: call("clear") }));
+      return (
+        <MockView onLayout={onLayout} testID="stage">
+          {children}
+        </MockView>
+      );
+    },
+    StillPicture: () => null,
+  };
+});
+// What the stage uses of Reanimated, with values held in place. The slide ends when the test says.
+jest.mock("react-native-reanimated", () => {
+  const { useRef } = jest.requireActual<typeof import("react")>("react");
+  const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
+  return {
+    __esModule: true,
+    default: { View: MockView },
+    Easing: { inOut: (curve: unknown) => curve, cubic: () => 0 },
+    cancelAnimation: () => {},
+    useSharedValue: (value: unknown) => useRef({ value }).current,
+    useAnimatedStyle: () => ({}),
+    withTiming: (to: number, _config: unknown, done: (finished: boolean) => void) => {
+      mockEnd = done;
+      return to;
+    },
+  };
+});
+jest.mock("react-native-worklets", () => ({
+  scheduleOnRN: (run: (...args: unknown[]) => void, ...args: unknown[]) => run(...args),
+}));
+
+/** Runs the native calls asked so far, in order. */
+const runNative = () =>
+  act(async () => {
+    while (mockPending.length > 0) mockPending.shift()!();
+    // What the app does once the calls settle.
+    for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+  });
+/** The two frames the slide waits for. */
+const frames = () => act(async () => jest.advanceTimersByTime(100));
+
+/** The slide as the app last rendered it, and whether the content was sliding. */
+const shown: { slide: ContentSlide | null; sliding: boolean } = { slide: null, sliding: false };
+
+function Probe() {
+  const slide = useContentSlide();
+  const sliding = useSliding();
+  useEffect(() => {
+    shown.slide = slide;
+    shown.sliding = sliding;
+  });
+  return null;
+}
+const move = (...args: Parameters<ContentSlide["move"]>) => shown.slide!.move(...args);
+
+async function renderStage() {
+  const view = await render(
+    <ContentSlideProvider>
+      <Probe />
+      <SlideStage>
+        <View />
+      </SlideStage>
+    </ContentSlideProvider>,
+  );
+  await act(async () => {
+    view.getByTestId("stage").props.onLayout({
+      nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+    });
+  });
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  mockNative.length = 0;
+  mockPending.length = 0;
+});
+
+describe("a slide", () => {
+  it("shows the picture before the content changes, and takes it away once the slide ends", async () => {
+    await renderStage();
+    await act(async () => move("left", () => void mockNative.push("apply")));
+    await runNative();
+    expect(mockNative).toEqual(["take", "apply"]);
+    expect(shown.sliding).toBe(true);
+
+    await frames();
+    await act(async () => mockEnd(true));
+    // The slide ends only once the picture has gone.
+    expect(shown.sliding).toBe(true);
+    await runNative();
+    expect(mockNative).toEqual(["take", "apply", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("keeps the picture of a move asked as the last slide ends", async () => {
+    await renderStage();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+
+    // The next move's picture is asked for before the slide reports its end.
+    await act(async () => move("right", () => void mockNative.push("apply")));
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "apply"]);
+    expect(shown.sliding).toBe(true);
+  });
+
+  it("takes away a picture when nothing changes", async () => {
+    await renderStage();
+    await act(async () => move("left", () => false));
+    await runNative();
+    await runNative();
+    expect(mockNative).toEqual(["take", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+});

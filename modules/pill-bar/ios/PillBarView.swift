@@ -331,8 +331,10 @@ struct PillBarView: ExpoSwiftUI.View {
       }
     return Group {
       if pill.key == resting {
-        // Touch and hold lifts the lens, so the highlighted pill has no menu.
-        Button { pick(pill.key) } label: { name }
+        // Touch and hold lifts the lens, so the highlighted pill has no menu. A touch goes to the
+        // slide, which tells a tap from a drag; the action is VoiceOver's and Full Keyboard
+        // Access's activation, which is a tap.
+        Button { props.onReselect() } label: { name }
           .buttonStyle(.plain)
           .highPriorityGesture(slide)
       } else if pill.actions.isEmpty {

@@ -1,4 +1,4 @@
-import { createContext } from "react";
+import { createContext, useEffect, useState } from "react";
 
 import type { Control } from "@/features/home/actions";
 import { connectionStateText } from "@/shared/machines/text";
@@ -27,6 +27,33 @@ const FADE_ABOVE = 24;
 export function barFade(bar: number): { height: number; solid: number } {
   const height = bar + FADE_ABOVE;
   return { height, solid: bar / height };
+}
+
+/** How long a Pane screen takes to cover the canvas as it comes on top: iOS's zoom, Android's push. */
+const COVER = 500;
+
+/**
+ * Whether the canvas's fades show: over a Tab's canvas, and still while a Pane screen comes in
+ * over it, until that screen covers it, so no tile shows under the bar on the way.
+ */
+export function useCanvasFade({
+  view,
+  tab,
+  zoomed,
+}: Pick<WorkspaceSession, "view" | "tab" | "zoomed">): boolean {
+  const zooming = zoomed !== null;
+  const [covering, setCovering] = useState(false);
+  const [was, setWas] = useState(zooming);
+  if (was !== zooming) {
+    setWas(zooming);
+    setCovering(zooming);
+  }
+  useEffect(() => {
+    if (!covering) return;
+    const timer = setTimeout(() => setCovering(false), COVER);
+    return () => clearTimeout(timer);
+  }, [covering]);
+  return view.kind === "tabs" && tab !== null && tab.panes.length > 1 && (!zooming || covering);
 }
 
 /** The header's two lines. */

@@ -39,7 +39,14 @@ import { EdgeFade } from "./components/edge-fade";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, barFade, headerText, moreMenu, type HeaderText } from "./frame-model";
+import {
+  BarInset,
+  barFade,
+  headerText,
+  moreMenu,
+  useCanvasFade,
+  type HeaderText,
+} from "./frame-model";
 import { useWorkspace, type WorkspaceSession } from "./session";
 import { failureText, text } from "./text";
 import type { TabFailure } from "./use-tab-commands";
@@ -72,9 +79,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const insets = useSafeAreaInsets();
   const bottom = insets.bottom + BAR_MARGIN;
   const connected = session.view.kind === "tabs";
-  const { view, tab, zoomed, sheet } = session;
+  const { view, sheet } = session;
   const covered = view.kind === "unreachable";
-  const canvas = connected && zoomed === null && tab !== null && tab.panes.length > 1;
+  const fading = useCanvasFade(session);
   // The surface, as `#rrggbb`, which the fades take as a plain color.
   const surface = String(colors.background);
 
@@ -125,9 +132,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         >
           <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
         </View>
-        {canvas && <EdgeFade edge="top" height={FADE_TOP} color={surface} solid={0} />}
+        {fading && <EdgeFade edge="top" height={FADE_TOP} color={surface} solid={0} />}
         {/* Solid over the gesture area, so a tile at rest stays clear of it. */}
-        {canvas && <EdgeFade edge="bottom" color={surface} {...barFade(bottom + BAR_HEIGHT)} />}
+        {fading && <EdgeFade edge="bottom" color={surface} {...barFade(bottom + BAR_HEIGHT)} />}
         {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
         {covered && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>

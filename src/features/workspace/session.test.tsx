@@ -122,12 +122,17 @@ function Probe() {
 }
 
 /**
- * The Workspace with `tabs`, opened on the saved `view`, its Pane screen of `zoomed` on top.
+ * The Workspace with `tabs`, opened on the saved `view`, with the Pane screen of `onTop` on top:
+ * by default the saved view's zoomed Pane.
  * Each test gets its own Machine, so the grid state the app keeps does not carry over.
  */
-async function open(tabs: Tab[], view: { tab: string; zoom: Record<string, string> }) {
+async function open(
+  tabs: Tab[],
+  view: { tab: string; zoom: Record<string, string> },
+  onTop = view.zoom[view.tab] ?? "",
+) {
   const machineId = `mac-${(machines += 1)}`;
-  Object.assign(mockParams, { machineId, paneId: view.zoom[view.tab] ?? "" });
+  Object.assign(mockParams, { machineId, paneId: onTop });
   mockStored = JSON.stringify({ [machineId]: { w: view } });
   const fake = fakeClient(machineId, tabs);
   const tree = (): ReactNode => (
@@ -222,6 +227,53 @@ describe("the zoomed Pane closing", () => {
     });
     expect(mockRouter.back).not.toHaveBeenCalled();
     expect(session.tab?.id).toBe("t");
+  });
+
+  it("takes away a Pane screen whose Pane closed before it came on top", async () => {
+    await open([tab("t", "p1", "p2")], { tab: "t", zoom: {} }, "p3");
+    await settle();
+
+    expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.dispatch).toHaveBeenCalledWith({
+      type: "POP",
+      payload: { count: 1 },
+      source: "pane-route",
+      target: "workspace-stack",
+    });
+    expect(mockRouter.back).not.toHaveBeenCalled();
+  });
+});
+
+describe("a pending split", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+  const view = { tab: "t1", zoom: {} };
+
+  it("ends when its Tab closes, rather than split the Tab shown next", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.pickSplit("down"));
+    expect(session.picking).toBe("down");
+
+    await act(async () => machine.publish([tab("t2", "b1", "b2")]));
+    expect(session.tab?.id).toBe("t2");
+    expect(session.picking).toBeNull();
+  });
+
+  it("ends when its Tab is left with one Pane, and does not come back with a second", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.pickSplit("right"));
+
+    await act(async () => machine.publish([tab("t1", "a1"), tab("t2", "b1", "b2")]));
+    expect(session.picking).toBeNull();
+    await act(async () => machine.publish(tabs));
+    expect(session.picking).toBeNull();
+  });
+
+  it("ends when another Tab is selected", async () => {
+    await open(tabs, view);
+    await act(async () => session.pickSplit("right"));
+    await act(async () => session.selectTab(session.commands.grid.tabs[1]));
+
+    expect(session.picking).toBeNull();
   });
 });
 

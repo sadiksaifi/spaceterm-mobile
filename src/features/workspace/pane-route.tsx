@@ -10,7 +10,7 @@ type Params = { paneId: string; enter?: PaneEnter };
 /**
  * A Pane's screen, zoomed in from its tile. It reports itself to the Workspace as it comes on
  * top, with the way to take this screen, by its key, back to the canvas. The Workspace decides
- * when: once its Pane closes, or its Tab is left with one Pane.
+ * when: once its Pane closes, or its Tab is left with one Pane, or at once for a Pane already gone.
  */
 export default function PaneRoute() {
   const { paneId } = useLocalSearchParams<Params>();
@@ -36,7 +36,11 @@ export default function PaneRoute() {
     navigation.setParams({ enter: "none" } as never);
     requestAnimationFrame(pop);
   };
-  const show = useEffectEvent(() => listed && session.onShow({ pane: listed, leave }));
+  // Every Pane screen that comes on top reports itself, one whose Pane closed before it came in
+  // too, so the Workspace takes it away.
+  const show = useEffectEvent(() =>
+    session.onShow({ id: paneId, pane: listed ?? last ?? null, leave }),
+  );
   useEffect(() => {
     if (focused) show();
   }, [focused, listed]);

@@ -22,6 +22,7 @@ import {
   height,
   offset,
   padding,
+  semantics,
   Shapes,
   size,
   width,
@@ -144,6 +145,9 @@ function Tile({
                       : () => router.push(session.paneHref(pane)),
                   onLongClick: picking === null ? () => setHeld(true) : undefined,
                 }),
+                // TalkBack names the tile by its Pane; the snapshot is hidden from it, and the
+                // name under the tile is a sibling. Close keeps its own label.
+                semantics({ contentDescription: pane.name }),
               ]}
             >
               <PaneSnapshot

@@ -40,6 +40,9 @@ export function workspaceHref(
   return { pathname: "/workspace/[machineId]/[workspaceId]", params: { machineId, workspaceId } };
 }
 
+/** The Workspace route's name on the app's stack. */
+export const WORKSPACE_ROUTE = "workspace/[machineId]/[workspaceId]";
+
 let enteringInstantly = false;
 
 /**

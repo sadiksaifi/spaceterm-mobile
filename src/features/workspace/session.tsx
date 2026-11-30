@@ -27,6 +27,7 @@ import {
   enteredInstantly,
   entersInstantly,
   takeAction,
+  WORKSPACE_ROUTE,
   workspaceHref,
   type WorkspaceAction,
 } from "./entry";
@@ -45,8 +46,11 @@ import { zoomStep } from "./zoom-step";
 /** How a Pane screen comes in: zoomed out of its tile, from a split's side, or at once. */
 export type PaneEnter = "zoom" | "right" | "down" | "none";
 
-/** A Pane screen on top, which leaves for the canvas when told to: animated, or at once. */
-export type ShownPane = { pane: Pane; leave: (animated: boolean) => void };
+/**
+ * A Pane screen on top, which leaves for the canvas when told to: animated, or at once. `pane` is
+ * `null` for a Pane the Machine stopped listing before its screen came on top.
+ */
+export type ShownPane = { id: string; pane: Pane | null; leave: (animated: boolean) => void };
 
 export type WorkspaceSession = {
   machineId: string;
@@ -142,8 +146,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [navigation]);
 
   const rows = workspaceRows(snapshot);
-  const switchTo = (next: WorkspaceRow, action?: WorkspaceAction) =>
-    router.replace(workspaceHref(next.machineId, next.workspace.id, { action, instant: true }));
+  // Another Workspace takes this one's place on the app's stack, with its own layout, so it runs
+  // its action as it comes in and Back leaves it for Home. A link would open it inside this
+  // Workspace's stack, over its canvas and any Pane screen.
+  const switchTo = (next: WorkspaceRow, action?: WorkspaceAction) => {
+    workspaceHref(next.machineId, next.workspace.id, { action, instant: true });
+    navigation.dispatch({
+      type: "REPLACE",
+      payload: {
+        name: WORKSPACE_ROUTE,
+        params: { machineId: next.machineId, workspaceId: next.workspace.id },
+      },
+    });
+  };
   const alerts = useRowAlerts(
     {
       onGetDesktop: () => {},
@@ -177,7 +192,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const [state] = useGridState(key);
   const [zoomed, setZoomed] = useState<ShownPane | null | undefined>(undefined);
-  const [picking, setPicking] = useState<SplitSide | null>(null);
+  // Split Right or Split Down waiting for a Pane, on the canvas of the Tab it started on.
+  const [picking, setPicking] = useState<{ tab: string; side: SplitSide } | null>(null);
   const [sheet, setSheet] = useState(false);
   // The Pane screen on top and the sheet as of the last event, not the last render, for a split
   // that answers after the person moved on.
@@ -188,15 +204,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // What the Workspace shows. The commands below read the same view of the Tabs.
   const shown = shownView(saved, gridView(workspace, state, saved.tab).tabs);
   const tab = shown.tab;
+  // A pending split ends once its canvas is gone: its Tab closed, was left, or has one Pane.
+  if (picking !== null && (tab?.id !== picking.tab || tab.panes.length < 2)) setPicking(null);
   const splitView: SplitView | null =
-    focused && !sheet && tab !== null ? { tab: tab.id, pane: zoomed?.pane.id ?? null } : null;
+    focused && !sheet && tab !== null ? { tab: tab.id, pane: zoomed?.id ?? null } : null;
   // What the Workspace shows at this moment: the Tab saved as selected now, which a Tab opened
   // since this render may be, and the Pane screen on top now. `null` under a sheet or a screen.
   const viewNow = (): SplitView | null => {
     if (sheetNow.current || !navigation.isFocused()) return null;
     const saved = views.get(machineId, workspaceId);
     const selected = shownView(saved, gridView(workspace, readGridState(key), saved.tab).tabs).tab;
-    return selected && { tab: selected.id, pane: showingNow.current?.pane.id ?? null };
+    return selected && { tab: selected.id, pane: showingNow.current?.id ?? null };
   };
 
   const paneHref = (pane: Pane, enter: PaneEnter = "zoom"): Href => ({
@@ -241,7 +259,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // top again, so it never replaces that screen.
   const heading = useRef<string | null | undefined>(undefined);
   const wanted = shown.pane;
-  const showing = zoomed === undefined ? undefined : (zoomed?.pane.id ?? null);
+  const showing = zoomed === undefined ? undefined : (zoomed?.id ?? null);
   const follow = useEffectEvent(() => {
     if (showing === undefined || !connected || !navigation.isFocused()) return;
     if (showing === (wanted?.id ?? null)) {
@@ -335,7 +353,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     tab,
     // The Machine's state covers a Pane screen too, so the header names the Workspace then.
     zoomed: connected ? (zoomed?.pane ?? null) : null,
-    picking: zoomed ? null : picking,
+    picking: zoomed ? null : (picking?.side ?? null),
     sheet,
     openWorkspaces: () => {
       setPicking(null);
@@ -346,7 +364,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       sheetNow.current = false;
       setSheet(false);
     },
-    pickSplit: setPicking,
+    pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),
     split: (source, side) => {
       setPicking(null);
       if (tab !== null) commands.newPane(tab, source, side);
@@ -360,14 +378,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     onShow: (next) => {
       showingNow.current = next;
       setZoomed(next);
-      const pane = next?.pane ?? null;
       // The canvas shows first as the Workspace comes in, under the Pane it then restores.
-      if (pane === null && zoomed === undefined) return;
+      if (next === null && zoomed === undefined) return;
+      // A Pane no longer listed is not saved: the Workspace takes its screen away.
       const owner =
-        pane === null
+        next === null
           ? tab
-          : (workspace.tabs.find((each) => each.panes.some(({ id }) => id === pane.id)) ?? null);
-      if (owner !== null) views.zoom(machineId, workspaceId, owner.id, pane?.id ?? null);
+          : (workspace.tabs.find((each) => each.panes.some(({ id }) => id === next.id)) ?? null);
+      if (owner !== null) views.zoom(machineId, workspaceId, owner.id, next?.id ?? null);
     },
     switchTo: (next) => {
       if (next.key !== key) switchTo(next);

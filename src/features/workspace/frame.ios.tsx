@@ -17,7 +17,7 @@ import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
 import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, barFade, HeaderInset, headerText, moreMenu } from "./frame-model";
+import { BarInset, barFade, HeaderInset, headerText, moreMenu, useCanvasFade } from "./frame-model";
 import { useWorkspace } from "./session";
 import { text } from "./text";
 
@@ -46,9 +46,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const connected = session.view.kind === "tabs";
   const header = headerText(session);
   const menu = moreMenu(session);
-  const { view, tab, sheet } = session;
+  const { view, sheet } = session;
   const covered = view.kind === "unreachable";
-  const canvas = connected && zoomed === null && tab !== null && tab.panes.length > 1;
+  const fading = useCanvasFade(session);
 
   // Back cancels Split Right or Split Down rather than leave the Workspace.
   usePreventRemove(picking !== null, () => session.pickSplit(null));
@@ -146,7 +146,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
             <Insets bar={bottom + BAR_HEIGHT}>{children}</Insets>
           </SafeAreaProvider>
         </View>
-        {canvas && <EdgeFade edge="bottom" color={background} {...barFade(bottom + BAR_HEIGHT)} />}
+        {fading && <EdgeFade edge="bottom" color={background} {...barFade(bottom + BAR_HEIGHT)} />}
         {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
         {covered && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>

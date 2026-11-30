@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, jest } from "@jest/globals";
+import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
 import { Stack } from "expo-router";
 import { act, renderRouter, screen } from "expo-router/testing-library";
 import { useEffect, useState } from "react";
@@ -15,11 +15,15 @@ import type {
   Workspace,
 } from "@/shared/machines/model";
 
+import { pruneCommands } from "./command-store";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
 import type { SavedViews } from "./saved-view-store";
 import { SavedViewsProvider, useSavedViews } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
+
+// The store and its expiry timer are module-wide, so a refusal left by one test keeps Jest open.
+afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
 // Android's Back button and gesture, which reach the listeners last added first.
 const mockBack: (() => boolean | null | undefined)[] = [];

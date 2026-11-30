@@ -14,9 +14,13 @@ import type {
   Workspace,
 } from "@/shared/machines/model";
 
+import { pruneCommands } from "./command-store";
 import PaneRoute from "./pane-route";
 import { SavedViewsProvider } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
+
+// The store and its expiry timer are module-wide, so a refusal left by one test keeps Jest open.
+afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
 // The stack the Workspace layout declares, and the Pane route on it. `focused` is whether the
 // Workspace is on top of the app's stack; the Pane route is on top of the Workspace's.

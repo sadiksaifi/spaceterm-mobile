@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from "@jest/globals";
+import { afterEach, describe, expect, it, jest } from "@jest/globals";
 import { act, renderHook } from "@testing-library/react-native";
 
 import type {
@@ -10,8 +10,11 @@ import type {
   Workspace,
 } from "@/shared/machines/model";
 
-import { readCommands } from "./command-store";
+import { pruneCommands, readCommands } from "./command-store";
 import { useTabCommands, type KillState, type SplitView, type TabClient } from "./use-tab-commands";
+
+// The store and its expiry timer are module-wide, so a refusal left by one test keeps Jest open.
+afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
 const MAIN = "/srv/api";
 const FIX = "/srv/api-fix";

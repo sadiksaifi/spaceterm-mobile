@@ -40,7 +40,7 @@ import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
 import type { WorkspaceRow } from "@/features/home/model";
-import { SearchBar } from "@/modules/search-bar";
+import { SearchBar, type SearchBarRef } from "@/modules/search-bar";
 import { SwipeRow } from "@/modules/swipe-row";
 import { connectionStateText } from "@/shared/machines/text";
 import { useColors } from "@/shared/theme/colors";
@@ -80,11 +80,25 @@ export function WorkspacesSheet({
   const [shown, setShown] = useState(open);
   if (open && !shown) setShown(true);
   const sheet = useRef<ModalBottomSheetRef>(null);
+  const search = useRef<SearchBarRef>(null);
+  const searching = useRef(false);
   const gone = useEffectEvent(() => session.sheetGone());
   useEffect(() => {
     if (open || !shown) return;
     let mounted = true;
-    void Promise.resolve(sheet.current?.hide()).then(() => {
+    const close = async () => {
+      // The full-screen search is a window over the sheet, which would stay up, keyboard and
+      // all, as the sheet slides away under it. It closes at once first. The picture cover()
+      // leaves fills the sheet's window, which does not move as the sheet slides, so it goes too.
+      if (searching.current) {
+        await search.current?.cover();
+        await search.current?.uncover();
+      }
+      // hide() resolves also when Back, a drag or a tap outside cuts the slide short, so those
+      // are off while the sheet closes.
+      await sheet.current?.hide();
+    };
+    void close().then(() => {
       if (!mounted) return;
       setShown(false);
       gone();
@@ -94,15 +108,31 @@ export function WorkspacesSheet({
     };
   }, [open, shown]);
   if (!shown) return null;
-  return <SheetContent sheet={sheet} onClose={onClose} snackbar={snackbar} />;
+  return (
+    <SheetContent
+      sheet={sheet}
+      search={search}
+      onSearching={(on) => (searching.current = on)}
+      closing={!open}
+      onClose={onClose}
+      snackbar={snackbar}
+    />
+  );
 }
 
 function SheetContent({
   sheet,
+  search,
+  onSearching,
+  closing,
   onClose,
   snackbar,
 }: {
   sheet: RefObject<ModalBottomSheetRef | null>;
+  search: RefObject<SearchBarRef | null>;
+  onSearching: (searching: boolean) => void;
+  /** The sheet is sliding down, and takes no Back, drag or tap outside. */
+  closing: boolean;
   onClose: () => void;
   snackbar: ReactNode;
 }) {
@@ -150,6 +180,8 @@ function SheetContent({
     <ModalBottomSheet
       ref={sheet}
       onDismissRequest={onClose}
+      sheetGesturesEnabled={!closing}
+      properties={{ shouldDismissOnBackPress: !closing, shouldDismissOnClickOutside: !closing }}
       containerColor={material.surfaceContainerLow}
       skipPartiallyExpanded
       // The only keyboard is the full-screen search's. Material would grow the sheet under it and
@@ -165,8 +197,12 @@ function SheetContent({
           >
             {/* Material's search: the pill opens a full-screen search of the Workspaces. */}
             <SearchBar
+              ref={search}
               onQueryChange={setQuery}
-              onExpandedChange={setSearching}
+              onExpandedChange={(expanded) => {
+                setSearching(expanded);
+                onSearching(expanded);
+              }}
               backLabel={text.back}
               clearLabel={text.clearText}
               modifiers={[weight(1)]}

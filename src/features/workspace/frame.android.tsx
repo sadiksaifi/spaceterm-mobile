@@ -17,7 +17,7 @@ import {
   TopAppBar,
   useMaterialColors,
 } from "@expo/ui/jetpack-compose";
-import { defaultMinSize, fillMaxSize, size } from "@expo/ui/jetpack-compose/modifiers";
+import { alpha, defaultMinSize, fillMaxSize, size } from "@expo/ui/jetpack-compose/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
 import { useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
@@ -121,25 +121,27 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           >
             <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
           </View>
+          {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it.
+              It is part of what the stage moves, so a switch to another Workspace slides the
+              state away, not the screen it covered. */}
+          {covered && (
+            <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+              <ScreenHost>
+                <Box modifiers={[fillMaxSize()]}>
+                  <Unreachable
+                    view={{ kind: "unreachable", state: view.state, machine: view.machine }}
+                    actions={{
+                      onTryAgain: session.onTryAgain,
+                      onMachineSettings: session.onMachineSettings,
+                      onGetDesktop: () => {},
+                    }}
+                    bottom={bottom + BAR_HEIGHT}
+                  />
+                </Box>
+              </ScreenHost>
+            </View>
+          )}
         </SlideStage>
-        {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
-        {covered && (
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
-            <ScreenHost>
-              <Box modifiers={[fillMaxSize()]}>
-                <Unreachable
-                  view={{ kind: "unreachable", state: view.state, machine: view.machine }}
-                  actions={{
-                    onTryAgain: session.onTryAgain,
-                    onMachineSettings: session.onMachineSettings,
-                    onGetDesktop: () => {},
-                  }}
-                  bottom={bottom + BAR_HEIGHT}
-                />
-              </Box>
-            </ScreenHost>
-          </View>
-        )}
         {failure !== null && !sheet && (
           <View style={[styles.snackbar, { bottom: bottom + BAR_HEIGHT }]} pointerEvents="box-none">
             <ScreenHost>
@@ -189,15 +191,31 @@ function Header({ session, header }: { session: WorkspaceSession; header: Header
   return (
     <TopAppBar colors={{ containerColor: colors.background }}>
       <TopAppBar.NavigationIcon>
-        {zoomed !== null ? (
-          <IconButton onClick={session.zoomOut}>
-            <Icon source={zoomOutIcon} contentDescription={text.zoomOut} />
-          </IconButton>
-        ) : (
-          <IconButton onClick={picking !== null ? () => session.pickSplit(null) : session.onBack}>
-            <Icon source={backIcon} contentDescription={text.back} />
-          </IconButton>
-        )}
+        {/* One button for Zoom Out and Back, with both icons in it and one of them shown, so it
+            changes with the title. Compose draws a new button, or a new icon in it, a frame or
+            two after the title. The title itself changes a frame after the content under it. */}
+        <IconButton
+          onClick={
+            zoomed !== null
+              ? session.zoomOut
+              : picking !== null
+                ? () => session.pickSplit(null)
+                : session.onBack
+          }
+        >
+          <Box contentAlignment="center">
+            <Icon
+              source={zoomOutIcon}
+              contentDescription={zoomed !== null ? text.zoomOut : undefined}
+              modifiers={[alpha(zoomed !== null ? 1 : 0)]}
+            />
+            <Icon
+              source={backIcon}
+              contentDescription={zoomed !== null ? undefined : text.back}
+              modifiers={[alpha(zoomed !== null ? 0 : 1)]}
+            />
+          </Box>
+        </IconButton>
       </TopAppBar.NavigationIcon>
       {/* The top app bar has no subtitle slot, so the title stacks both lines in the type
           Material gives a subtitle. */}

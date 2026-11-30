@@ -19,6 +19,7 @@ import type FrameContract from "./frame";
 import { BarInset, HeaderInset, headerText, moreMenu } from "./frame-model";
 import { useWorkspace } from "./session";
 import { SlideStage } from "./slide-stage";
+import { useTerminalColors } from "./terminal";
 import { text } from "./text";
 
 /** The bar's height from the mockups. */
@@ -40,6 +41,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const { commands, alerts, row, zoomed, picking } = session;
   const insets = useSafeAreaInsets();
   const colors = useColors();
+  const terminal = useTerminalColors();
   const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
   const connected = session.view.kind === "tabs";
   const header = headerText(session);
@@ -136,7 +138,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         <SafeAreaProvider style={styles.fill}>
           <Insets bar={bottom + BAR_HEIGHT}>
             {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
-            <SlideStage>
+            <SlideStage page={terminal.background}>
               <View
                 style={styles.fill}
                 pointerEvents={covered ? "none" : "auto"}
@@ -145,24 +147,26 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
               >
                 {children}
               </View>
+              {/* The Machine's state covers the canvas and a Pane screen alike, which stay under
+                  it. It is part of what the stage moves, so a switch to another Workspace slides
+                  the state away, not the screen it covered. */}
+              {covered && (
+                <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+                  <Host style={[styles.fill, { marginBottom: bottom + BAR_HEIGHT }]}>
+                    <Unreachable
+                      view={{ kind: "unreachable", state: view.state, machine: view.machine }}
+                      actions={{
+                        onTryAgain: session.onTryAgain,
+                        onMachineSettings: session.onMachineSettings,
+                        onGetDesktop: () => {},
+                      }}
+                    />
+                  </Host>
+                </View>
+              )}
             </SlideStage>
           </Insets>
         </SafeAreaProvider>
-        {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it. */}
-        {covered && (
-          <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
-            <Host style={[styles.fill, { marginBottom: bottom + BAR_HEIGHT }]}>
-              <Unreachable
-                view={{ kind: "unreachable", state: view.state, machine: view.machine }}
-                actions={{
-                  onTryAgain: session.onTryAgain,
-                  onMachineSettings: session.onMachineSettings,
-                  onGetDesktop: () => {},
-                }}
-              />
-            </Host>
-          </View>
-        )}
         <Host
           style={[styles.bar, { height: BAR_HEIGHT + bottom + LIFT }]}
           ignoreSafeArea="all"

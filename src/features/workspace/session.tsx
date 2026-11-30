@@ -3,6 +3,7 @@ import {
   useIsFocused,
   useLocalSearchParams,
   useNavigation,
+  useRoute,
   useRouter,
   type Href,
   type NativeStackNavigationProp,
@@ -160,32 +161,44 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Workspace's stack, over its canvas and any Pane screen. It comes in as it was left, on its
   // zoomed Pane's screen if it had one. This Workspace presents the Workspaces sheet, so the
   // switch waits for the sheet to go down first; replaced under it, the sheet would go with it.
+  // A sheet takes one switch, the first asked of it, and drops it if this Workspace leaves.
+  const route = useRoute();
   const sheetUp = useRef(false);
-  const afterSheet = useRef<(() => void) | null>(null);
+  const pending = useRef<{ next: WorkspaceRow; action?: WorkspaceAction } | null>(null);
+  useEffect(
+    () => () => {
+      pending.current = null;
+    },
+    [],
+  );
+  const replaceWith = (
+    { machineId: nextMachine, workspace: { id: nextId } }: WorkspaceRow,
+    action?: WorkspaceAction,
+  ) => {
+    // What is listed as the sheet goes, not as it was picked: a Workspace gone meanwhile would
+    // replace this one only to leave for Home.
+    const now = client.getSnapshot();
+    if (workspaceView(now, nextMachine, nextId, null).kind === "gone") return;
+    // This Workspace's own place on the app's stack, which another screen may be on top of by now.
+    const stack = navigation.getState();
+    if (stack === undefined || !stack.routes.some((each) => each.key === route.key)) return;
+    const pane = restoredPane(now, nextMachine, nextId, views.get(nextMachine, nextId));
+    const href = workspaceHref(nextMachine, nextId, { action, instant: true, pane });
+    navigation.dispatch({
+      type: "REPLACE",
+      payload: { name: WORKSPACE_ROUTE, params: { machineId: nextMachine, workspaceId: nextId } },
+      source: route.key,
+      target: stack.key,
+    });
+    // Before its stack mounts, the link puts the Pane screen over its canvas; once mounted, it
+    // would push the Pane over the canvas showing. A link to the Workspace while this one is on
+    // top would open inside this one, so the replace goes first.
+    if (pane !== null && action === undefined) router.navigate(href, { withAnchor: true });
+  };
   const switchTo = (next: WorkspaceRow, action?: WorkspaceAction) => {
-    const { machineId: nextMachine, workspace: nextWorkspace } = next;
-    const go = () => {
-      const pane = restoredPane(
-        snapshot,
-        nextMachine,
-        nextWorkspace.id,
-        views.get(nextMachine, nextWorkspace.id),
-      );
-      const href = workspaceHref(nextMachine, nextWorkspace.id, { action, instant: true, pane });
-      navigation.dispatch({
-        type: "REPLACE",
-        payload: {
-          name: WORKSPACE_ROUTE,
-          params: { machineId: nextMachine, workspaceId: nextWorkspace.id },
-        },
-      });
-      // Before its stack mounts, the link puts the Pane screen over its canvas; once mounted, it
-      // would push the Pane over the canvas showing. A link to the Workspace while this one is on
-      // top would open inside this one, so the replace goes first.
-      if (pane !== null && action === undefined) router.navigate(href, { withAnchor: true });
-    };
-    if (!sheetUp.current) return go();
-    afterSheet.current = go;
+    if (!sheetUp.current) return replaceWith(next, action);
+    if (pending.current !== null) return;
+    pending.current = { next, action };
     sheetNow.current = false;
     setSheet(false);
   };
@@ -408,9 +421,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     sheetGone: () => {
       sheetUp.current = false;
-      const go = afterSheet.current;
-      afterSheet.current = null;
-      go?.();
+      const switching = pending.current;
+      pending.current = null;
+      if (switching !== null) replaceWith(switching.next, switching.action);
     },
     closeWorkspaces: () => {
       sheetNow.current = false;

@@ -35,7 +35,7 @@ import {
   verticalScroll,
   weight,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
@@ -65,21 +65,51 @@ const MENU_WIDTH = 196;
  * Worktree item opens the row's Worktrees in its place.
  */
 export function WorkspacesSheet({
+  open,
   onClose,
   snackbar,
 }: {
+  open: boolean;
   onClose: () => void;
   /** The screen's snackbar, which shows here while the sheet covers the screen. */
+  snackbar: ReactNode;
+}) {
+  // Closed, the sheet slides down before it leaves, however it was closed. A switch to another
+  // Workspace waits for it to be gone.
+  const session = useWorkspace();
+  const [shown, setShown] = useState(open);
+  if (open && !shown) setShown(true);
+  const sheet = useRef<ModalBottomSheetRef>(null);
+  const gone = useEffectEvent(() => session.sheetGone());
+  useEffect(() => {
+    if (open || !shown) return;
+    let mounted = true;
+    void Promise.resolve(sheet.current?.hide()).then(() => {
+      if (!mounted) return;
+      setShown(false);
+      gone();
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [open, shown]);
+  if (!shown) return null;
+  return <SheetContent sheet={sheet} onClose={onClose} snackbar={snackbar} />;
+}
+
+function SheetContent({
+  sheet,
+  onClose,
+  snackbar,
+}: {
+  sheet: RefObject<ModalBottomSheetRef | null>;
+  onClose: () => void;
   snackbar: ReactNode;
 }) {
   const session = useWorkspace();
   const { rows, alerts, onNewWorkspace } = session;
   const selected = session.row.key;
   const material = useMaterialColors();
-  const sheet = useRef<ModalBottomSheetRef>(null);
-  // The sheet is gone once it leaves the screen, which a switch to another Workspace waits for.
-  const gone = useEffectEvent(() => session.sheetGone());
-  useEffect(() => () => gone(), []);
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const needle = query.trim().toLocaleLowerCase();
@@ -107,13 +137,10 @@ export function WorkspacesSheet({
           worktrees={session.worktreeMenu(row)}
           closedAlerts={alerts.closed}
           onMenu={onClose}
-          // The sheet slides down before the next Workspace takes this one's place.
-          onPick={() =>
-            void sheet.current?.hide().then(() => {
-              onClose();
-              session.switchTo(row);
-            })
-          }
+          onPick={() => {
+            onClose();
+            session.switchTo(row);
+          }}
         />
       ))}
     </Column>

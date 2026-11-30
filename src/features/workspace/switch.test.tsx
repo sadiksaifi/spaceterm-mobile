@@ -16,7 +16,7 @@ import type {
 } from "@/shared/machines/model";
 
 import { pruneCommands } from "./command-store";
-import { restoredPane, workspaceHref } from "./entry";
+import { restoredPane, WORKSPACE_ROUTE, workspaceHref, workspaceScreenOptions } from "./entry";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
 import type { SavedViews } from "./saved-view-store";
@@ -64,7 +64,8 @@ const tab = (id: string, ...panes: string[]): Tab => ({
 });
 
 /**
- * A Machine with Workspaces `a` and `b`, each with a Tab of two Panes. Each test gets its own
+ * A Machine with Workspaces `a`, `b` and `c`, each with a Tab of two Panes, of which `listed` are
+ * listed. Each test gets its own
  * Machine, so the commands and grid state the app keeps do not carry over.
  */
 let machines = 0;
@@ -72,12 +73,21 @@ function fakeClient() {
   const id = `mac-${(machines += 1)}`;
   let snapshot: MachinesSnapshot = { starting: false, machines: [] };
   const listeners = new Set<() => void>();
-  const publish = (connection: ConnectionState, tabsOfA = [tab("ta", "a1", "a2")]) => {
+  const publish = (
+    connection: ConnectionState,
+    tabsOfA = [tab("ta", "a1", "a2")],
+    listed = ["a", "b", "c"],
+  ) => {
+    const all = [
+      workspace("a", tabsOfA),
+      workspace("b", [tab("tb", "b1", "b2")]),
+      workspace("c", [tab("tc", "c1", "c2")]),
+    ];
     const machine = {
       id,
       name: "MacBook Pro",
       connection,
-      workspaces: [workspace("a", tabsOfA), workspace("b", [tab("tb", "b1", "b2")])],
+      workspaces: all.filter(({ id: each }) => listed.includes(each)),
     };
     snapshot = { starting: false, machines: [machine as MachinesSnapshot["machines"][number]] };
     listeners.forEach((listener) => listener());
@@ -158,7 +168,9 @@ async function open(client: MachineClient, url: string) {
         default: () => (
           <MachinesProvider client={client}>
             <SavedViewsProvider>
-              <Stack />
+              <Stack>
+                <Stack.Screen name={WORKSPACE_ROUTE} options={workspaceScreenOptions} />
+              </Stack>
             </SavedViewsProvider>
           </MachinesProvider>
         ),
@@ -316,15 +328,83 @@ describe("a Workspace left zoomed into a Pane", () => {
   });
 });
 
-it("switches Workspace once the Workspaces sheet has gone down", async () => {
-  const machine = fakeClient();
-  await open(machine.client, `/workspace/${machine.id}/a`);
-  await act(async () => sessions.get("a")!.openWorkspaces());
-  await switchTo("a", "b");
+/** The native screen of each Workspace route on the app's stack, as the native stack draws it. */
+type NativeScreen = {
+  type: string;
+  props: { screenId?: string; stackAnimation?: string; onAppear?: () => void };
+  children: (NativeScreen | string)[] | null;
+};
+function workspaceScreens(): NativeScreen[] {
+  const found: NativeScreen[] = [];
+  const walk = (node: NativeScreen | NativeScreen[] | string | null) => {
+    if (node === null || typeof node === "string") return;
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (node.type === "RNSScreen" && node.props.screenId?.startsWith(WORKSPACE_ROUTE)) {
+      found.push(node);
+    }
+    (node.children ?? []).forEach(walk);
+  };
+  walk(screen.toJSON() as NativeScreen | NativeScreen[] | null);
+  return found;
+}
 
-  expect(sessions.get("a")!.sheet).toBe(false);
-  expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+describe("a switch from the Workspaces sheet", () => {
+  /** Workspace `a` on screen with its Workspaces sheet up. */
+  const openSheet = async (machine: ReturnType<typeof fakeClient>) => {
+    await open(machine.client, `/workspace/${machine.id}/a`);
+    await act(async () => sessions.get("a")!.openWorkspaces());
+  };
 
-  await act(async () => sessions.get("a")!.sheetGone());
-  expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+  it("waits for the sheet to go down, then shows the next Workspace at once", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+    await switchTo("a", "b");
+
+    expect(sessions.get("a")!.sheet).toBe(false);
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+
+    await act(async () => sessions.get("a")!.sheetGone());
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    expect(workspaceScreens().map((each) => each.props.stackAnimation)).toEqual(["none"]);
+
+    // Once in, it animates its way out again.
+    await act(async () => workspaceScreens()[0].props.onAppear?.());
+    expect(workspaceScreens().map((each) => each.props.stackAnimation)).toEqual(["default"]);
+  });
+
+  it("takes the first Workspace picked, not a second tap", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+    await switchTo("a", "b");
+    await switchTo("a", "c");
+    await act(async () => sessions.get("a")!.sheetGone());
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    expect(mounts).toEqual(["a", "b"]);
+  });
+
+  it("stays on this Workspace when the next one goes while the sheet goes down", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+    await switchTo("a", "b");
+    await act(async () => machine.publish("connected", undefined, ["a", "c"]));
+    await act(async () => sessions.get("a")!.sheetGone());
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+    expect(mounts).toEqual(["a"]);
+  });
+
+  it("drops the switch when this Workspace goes while the sheet goes down", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+    await switchTo("a", "b");
+    const late = sessions.get("a")!;
+    await act(async () => machine.publish("connected", undefined, ["b", "c"]));
+    expect(screen).toHavePathname("/");
+
+    // The sheet's own report comes after this Workspace has gone, and leaves Home in place.
+    await act(async () => late.sheetGone());
+    expect(screen).toHavePathname("/");
+    expect(mounts).toEqual(["a"]);
+  });
 });

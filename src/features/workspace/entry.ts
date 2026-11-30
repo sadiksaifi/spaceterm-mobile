@@ -87,6 +87,11 @@ export function entersInstantly(): boolean {
   return enteringInstantly;
 }
 
+/** The Workspace route's options on the app's stack: at once from the Workspaces sheet. */
+export const workspaceScreenOptions = () => ({
+  animation: entersInstantly() ? ("none" as const) : ("default" as const),
+});
+
 /** Called once the Workspace is in. */
 export function enteredInstantly() {
   enteringInstantly = false;

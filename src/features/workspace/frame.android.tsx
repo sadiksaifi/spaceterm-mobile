@@ -188,12 +188,11 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                 {barButton(addIcon, text.newTab, connected ? commands.newTab : undefined)}
               </PillBar.Trailing>
             </PillBar>
-            {sheet && (
-              <WorkspacesSheet
-                onClose={session.closeWorkspaces}
-                snackbar={<SnackbarSlot {...snackbar} bottom={insets.bottom + 16} />}
-              />
-            )}
+            <WorkspacesSheet
+              open={sheet}
+              onClose={session.closeWorkspaces}
+              snackbar={<SnackbarSlot {...snackbar} bottom={insets.bottom + 16} />}
+            />
             <TabDialogs commands={commands} />
             <RemovalDialogs removal={session.removal} machine={row.machineName} />
             <RowAlertsView alerts={alerts} />

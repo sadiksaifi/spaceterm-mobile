@@ -1,7 +1,7 @@
 import { Stack, ThemeProvider } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 
-import { entersInstantly } from "@/features/workspace/entry";
+import { workspaceScreenOptions } from "@/features/workspace/entry";
 import { SavedViewsProvider } from "@/features/workspace/saved-views";
 import { MachinesProvider } from "@/shared/machines/client";
 import { PreferencesProvider } from "@/shared/preferences/provider";
@@ -22,7 +22,7 @@ export default function RootLayout() {
               <Stack.Screen
                 name="workspace/[machineId]/[workspaceId]"
                 // Changing Workspace from the Workspaces sheet shows the next one at once.
-                options={() => ({ animation: entersInstantly() ? "none" : "default" })}
+                options={workspaceScreenOptions}
               />
               <Stack.Screen
                 name="new-workspace"

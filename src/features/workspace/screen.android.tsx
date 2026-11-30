@@ -35,7 +35,6 @@ import { roundedBorder } from "@/modules/compose-modifiers";
 import { useColors } from "@/shared/theme/colors";
 import { ScreenHost } from "@/shared/ui/android/screen-host";
 
-import { CANVAS } from "./canvas";
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
 import { PaneSnapshot } from "./components/android/pane-snapshot";
 import { BarInset } from "./frame-model";
@@ -66,9 +65,10 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
   if (tab.panes.length === 1) {
     const [pane] = tab.panes;
     return (
-      <View style={[styles.single, { paddingBottom: inset + 8 }]}>
+      // The whole page under the top app bar, in the terminal's background.
+      <View style={[styles.fill, { paddingBottom: inset, backgroundColor: terminal.background }]}>
         <ScreenHost>
-          <Box modifiers={[fillMaxSize(), clip(Shapes.RoundedCorner(CORNER))]}>
+          <Box modifiers={[fillMaxSize()]}>
             <PaneSnapshot screen={session.screens[pane.id]} terminal={terminal} scale={1.6} />
           </Box>
         </ScreenHost>
@@ -227,7 +227,6 @@ function translucent(color: string, alpha: number): string {
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  single: { flex: 1, paddingHorizontal: CANVAS.side, paddingTop: 8 },
 });
 
 CanvasScreen satisfies typeof ScreenContract;

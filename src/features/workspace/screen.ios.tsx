@@ -52,8 +52,8 @@ const LAND = { duration: 140 };
  */
 function zoomAlignment(width: number, height: number, header: number) {
   return {
-    x: CANVAS.side,
-    y: header + 8,
+    x: 0,
+    y: header,
     width: width * PANE_TEXT_SCALE,
     height: height * PANE_TEXT_SCALE,
   };
@@ -68,12 +68,19 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
   const { tab } = session;
   const inset = use(BarInset);
   const header = use(HeaderInset);
+  const terminal = useTerminalColors();
   const returning = useReturning(session);
   if (tab === null) return <View style={styles.fill} />;
   if (tab.panes.length === 1) {
+    // The whole page, in the terminal's background, with the text between the bars.
     return (
-      <View style={[styles.single, { paddingTop: header + 8, paddingBottom: inset + 8 }]}>
-        <Snapshot session={session} paneId={tab.panes[0].id} scale={1.6} />
+      <View
+        style={[
+          styles.fill,
+          { paddingTop: header, paddingBottom: inset, backgroundColor: terminal.background },
+        ]}
+      >
+        <Snapshot session={session} paneId={tab.panes[0].id} scale={1.6} framed={false} />
       </View>
     );
   }
@@ -114,13 +121,14 @@ function useReturning(session: WorkspaceSession): string | null {
   return returning;
 }
 
-/** A Pane's snapshot in a rounded frame, as large as the view it is in. */
+/** A Pane's snapshot as large as the view it is in, in a rounded frame unless not `framed`. */
 function Snapshot({
   session,
   paneId,
   scale = 1,
   text: type,
   hidden,
+  framed = true,
 }: {
   session: WorkspaceSession;
   paneId: string;
@@ -128,6 +136,7 @@ function Snapshot({
   text?: SnapshotText;
   /** In a tile, whose Pane name speaks for it. */
   hidden?: boolean;
+  framed?: boolean;
 }) {
   const colors = useColors();
   const terminal = useTerminalColors();
@@ -137,13 +146,17 @@ function Snapshot({
         modifiers={[
           frame({ maxWidth: FILL, maxHeight: FILL }),
           background(terminal.background),
-          clipShape("roundedRectangle", CORNER),
-          strokeBorder({
-            content: colors.separator,
-            style: { lineWidth: 1 },
-            shape: "roundedRectangle",
-            cornerRadius: CORNER,
-          }),
+          ...(framed
+            ? [
+                clipShape("roundedRectangle", CORNER),
+                strokeBorder({
+                  content: colors.separator,
+                  style: { lineWidth: 1 },
+                  shape: "roundedRectangle",
+                  cornerRadius: CORNER,
+                }),
+              ]
+            : []),
         ]}
       >
         <PaneSnapshot
@@ -297,7 +310,6 @@ const FILL = Number.POSITIVE_INFINITY;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  single: { flex: 1, paddingHorizontal: CANVAS.side },
   close: {
     position: "absolute",
     top: CLOSE_INSET,

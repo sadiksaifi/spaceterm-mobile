@@ -1,30 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type {
   CommandResult,
   MachineClient,
+  NewPaneResult,
   NewTabResult,
   Pane,
+  SplitSide,
   Tab,
   Workspace,
   Worktree,
 } from "@/shared/machines/model";
 
-import {
-  closePaneStep,
-  closeTabStep,
-  gridView,
-  movePast,
-  pick,
-  type GridState,
-  type GridView,
-} from "./grid";
+import { closePaneStep, closeTabStep, gridView, pick, type GridState, type GridView } from "./grid";
 import { useGridState } from "./grid-store";
 
-export type TabClient = Pick<
-  MachineClient,
-  "newTab" | "newPane" | "closeTab" | "closePane" | "moveTab"
->;
+export type TabClient = Pick<MachineClient, "newTab" | "newPane" | "closeTab" | "closePane">;
 
 /** The alert a close opened: the Tab or Pane runs a command, or another device controls it. */
 export type TabAlert =
@@ -41,20 +32,16 @@ export type TabFailure =
   | { command: "close-pane"; tab: Tab; pane: Pane; asked: boolean }
   /** `worktree`: the active Worktree then, where Try Again opens the Tab while it is listed. */
   | { command: "new-tab"; worktree: Worktree | null }
-  /** `source`: the Pane it split, which Try Again splits again while it is listed. */
-  | { command: "new-pane"; tab: Tab; source: Pane }
   /**
-   * Try Again sends the same move, which the Machine may have made with its answer lost, so the
-   * Tab never moves twice.
+   * `source`: the Pane it split, which Try Again splits again on the same `side` while it is
+   * listed. `follow`: the new Pane's screen opens once it is listed.
    */
-  | { command: "move-tab"; tab: Tab; beside: Tab; side: "before" | "after" }
+  | { command: "new-pane"; tab: Tab; source: Pane; side: SplitSide; follow: boolean }
   /** Picking a Worktree with no Tab opens one there; this is that Tab not opening. */
   | { command: "switch"; worktree: Worktree };
 
 export type TabCommands = {
   grid: GridView;
-  /** The Tab whose Panes the Panes sheet shows, while it is open and the Tab is listed. */
-  panes: Tab | null;
   alert: TabAlert | null;
   /** The last refusal, until Try Again or Cancel, and while what it names is still listed. */
   failure: TabFailure | null;
@@ -69,15 +56,13 @@ export type TabCommands = {
    * last Tab.
    */
   asks: (tab: Tab, pane?: Pane) => boolean;
-  /** A Tab with several Panes opens the Panes sheet. A Tab with one Pane is only remembered. */
-  openTab: (tab: Tab) => void;
-  /** Closes the Panes sheet, or with `tab`, only while it shows that Tab. */
-  closePanes: (tab?: string) => void;
+  /** Remembers `tab` as the Tab used last, whose Worktree shows. */
+  select: (tab: Tab) => void;
   newTab: () => void;
-  newPane: (tab: Tab) => void;
+  /** Splits `source` to its `side`. With `follow`, `onSplit` gets the new Pane once it is listed. */
+  newPane: (tab: Tab, source: Pane, side: SplitSide, follow: boolean) => void;
   closeTab: (tab: Tab) => void;
   closePane: (tab: Tab, pane: Pane) => void;
-  moveTab: (tab: Tab, direction: -1 | 1) => void;
   pickWorktree: (worktree: Worktree) => void;
   /** Close Tab or Close Pane in the alert. */
   confirm: () => void;
@@ -93,39 +78,49 @@ const PENDING = "";
 type Local = {
   alert: TabAlert | null;
   failure: TabFailure | null;
-  panes: string | null;
+  /** The split Pane whose screen opens once the Machine lists it. */
+  following: { tab: string; pane: string; side: SplitSide } | null;
 };
 
-const NO_LOCAL: Local = { alert: null, failure: null, panes: null };
+const NO_LOCAL: Local = { alert: null, failure: null, following: null };
 
 /**
- * The commands of a Workspace's grid of Tabs and its Panes sheet. Closing asks first when a Pane
- * runs a command or another device controls it, and asks to Kill Workspace, through `onKill`,
- * for the last Tab. New Tab opens in the active Worktree. A refused command becomes `failure`,
- * which offers Try Again on the Tab or Pane as listed then.
+ * The commands of a Workspace's Tabs and Panes. Closing asks first when a Pane runs a command or
+ * another device controls it, and asks to Kill Workspace, through `onKill`, for the last Tab. New
+ * Tab opens in the active Worktree, and `onOpened` gets it once the Machine lists it. A refused
+ * command becomes `failure`, which offers Try Again on the Tab or Pane as listed then.
  */
 export function useTabCommands({
   client,
   machineId,
   workspace,
+  saved,
   onKill,
   kill,
   connected,
+  onOpened,
+  onSplit,
 }: {
   client: TabClient;
   machineId: string;
   workspace: Workspace;
+  /** The Tab this device saved as selected, whose Worktree shows before any Tab is used. */
+  saved: string | null;
   onKill: () => void;
   kill: KillState;
   /** Whether the Machine is connected. Leaving it closes the alert. */
   connected: boolean;
+  onOpened?: (tab: Tab) => void;
+  /** A split that follows its new Pane, once the Machine lists it. */
+  onSplit?: (tab: Tab, pane: Pane, side: SplitSide) => void;
 }): TabCommands {
   const key = `${machineId}/${workspace.id}`;
   const [state, updateGrid] = useGridState(key);
   // Each Workspace's own, so one that answers after the person moved on keeps its failure.
   const [stored, setStored] = useState<Readonly<Record<string, Local>>>({});
   const local = stored[key] ?? NO_LOCAL;
-  // Leaving a Workspace closes its alert and Panes sheet; its failure stays for Try Again.
+  // Leaving a Workspace closes its alert and forgets a split to follow; its failure stays for Try
+  // Again.
   useEffect(
     () => () =>
       setStored((all) => {
@@ -157,21 +152,38 @@ export function useTabCommands({
     setLastKill({ key, kill, killed });
   }
   const killing = kill === "asking" || kill === "underway" || killed;
-  const grid = gridView(workspace, state);
+  const grid = gridView(workspace, state, saved);
   const listedTab = (id: string) => workspace.tabs.find((each) => each.id === id);
 
   // The Tab New Tab opened shows once the Machine lists it; the grid stops waiting for it then.
   const arrived =
-    state.expecting !== null && state.expecting !== PENDING && listedTab(state.expecting);
+    (state.expecting !== null && state.expecting !== PENDING && listedTab(state.expecting)) || null;
+  const showOpened = useEffectEvent((tab: Tab) => onOpened?.(tab));
   useEffect(() => {
-    if (arrived) updateGrid((grid) => ({ ...grid, expecting: null }));
+    if (arrived === null) return;
+    updateGrid((grid) => ({ ...grid, expecting: null }));
+    showOpened(arrived);
   }, [arrived, updateGrid]);
+
+  // The split Pane to follow shows once the Machine lists it, once.
+  const following = local.following;
+  const followedTab = following && listedTab(following.tab);
+  const followed = followedTab?.panes.find((pane) => pane.id === following?.pane) ?? null;
+  const shownSplit = useRef<string | null>(null);
+  const showSplit = useEffectEvent((tab: Tab, pane: Pane, side: SplitSide) => {
+    if (shownSplit.current === pane.id) return;
+    shownSplit.current = pane.id;
+    onSplit?.(tab, pane, side);
+  });
+  useEffect(() => {
+    if (followedTab && followed && following) showSplit(followedTab, followed, following.side);
+  }, [followedTab, followed, following]);
 
   const changeIn = (of: string, next: (local: Local) => Local) =>
     setStored((all) => ({ ...all, [of]: next(all[of] ?? NO_LOCAL) }));
   const change = (next: (local: Local) => Local) => changeIn(key, next);
 
-  const run = <T extends CommandResult | NewTabResult>(
+  const run = <T extends CommandResult | NewTabResult | NewPaneResult>(
     failure: TabFailure,
     send: () => Promise<T>,
     after?: (result: T) => void,
@@ -241,22 +253,19 @@ export function useTabCommands({
     );
   const newTab = () => newTabIn(grid.active, false);
 
-  const sendNewPane = (tab: Tab, source: Pane, again: boolean) =>
-    run({ command: "new-pane", tab, source }, () =>
-      client.newPane(machineId, workspace, tab, source, again),
+  const newPane = (tab: Tab, source: Pane, side: SplitSide, follow: boolean, again = false) => {
+    const of = key;
+    run(
+      { command: "new-pane", tab, source, side, follow },
+      () => client.newPane(machineId, workspace, tab, source, side, again),
+      (result) => {
+        if (result.kind === "done" && follow)
+          changeIn(of, (current) => ({
+            ...current,
+            following: { tab: tab.id, pane: result.pane, side },
+          }));
+      },
     );
-  const newPane = (tab: Tab) => {
-    const source = tab.panes.at(-1);
-    if (source !== undefined) sendNewPane(tab, source, false);
-  };
-
-  const sendMove = (tab: Tab, beside: Tab, side: "before" | "after") =>
-    run({ command: "move-tab", tab, beside, side }, () =>
-      client.moveTab(machineId, workspace, tab, beside, side),
-    );
-  const moveTab = (tab: Tab, direction: -1 | 1) => {
-    const beside = movePast(grid, tab, direction);
-    if (beside !== null) sendMove(tab, beside, direction === -1 ? "before" : "after");
   };
 
   const pickWorktree = (worktree: Worktree, again = false) => {
@@ -298,26 +307,18 @@ export function useTabCommands({
 
   return {
     grid,
-    panes: local.panes === null ? null : (listedTab(local.panes) ?? null),
     alert,
     failure,
     closing: (id) => asking(id) || killing || (sentCloses.has(`${key}/${id}`) && listed(id)),
     asks: (tab, pane) =>
       (pane === undefined ? closeTabStep(workspace, tab) : closePaneStep(workspace, tab, pane)) !==
       "close",
-    openTab(tab) {
-      updateGrid((grid) => remember(grid, tab.id));
-      if (tab.panes.length > 1) change((current) => ({ ...current, panes: tab.id }));
-    },
-    closePanes: (tab) =>
-      change((current) =>
-        tab === undefined || current.panes === tab ? { ...current, panes: null } : current,
-      ),
+    select: (tab) =>
+      updateGrid((grid) => (grid.used[0] === tab.id ? grid : remember(grid, tab.id))),
     newTab,
-    newPane,
+    newPane: (tab, source, side, follow) => newPane(tab, source, side, follow),
     closeTab,
     closePane,
-    moveTab,
     pickWorktree,
     confirm() {
       if (alert === null) return;
@@ -352,12 +353,7 @@ export function useTabCommands({
         case "new-pane": {
           const tab = listedTab(shown.tab.id);
           // The same split, which the Machine may have run already, though Panes were added since.
-          return tab && sendNewPane(tab, shown.source, true);
-        }
-        case "move-tab": {
-          const tab = listedTab(shown.tab.id);
-          const beside = listedTab(shown.beside.id);
-          return tab && beside && sendMove(tab, beside, shown.side);
+          return tab && newPane(tab, shown.source, shown.side, shown.follow, true);
         }
         case "switch":
           return pickWorktree(shown.worktree, true);
@@ -383,8 +379,6 @@ function flightId(failure: TabFailure): string {
       return `close-pane/${failure.pane.id}`;
     case "new-pane":
       return `new-pane/${failure.tab.id}`;
-    case "move-tab":
-      return `move-tab/${failure.tab.id}`;
     case "new-tab":
     case "switch":
       return "new-tab";

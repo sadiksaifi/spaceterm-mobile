@@ -118,6 +118,8 @@ data class PillSelectEvent(@Field val key: String = "") : Record
 
 data class PillActionEvent(@Field val key: String = "", @Field val action: String = "") : Record
 
+class PillReselectEvent : Record
+
 /** The bar's height, that of the buttons beside the capsule. */
 private val HEIGHT = 56.dp
 /** The space between a button and the capsule. */
@@ -163,6 +165,7 @@ private val MENU_WIDTH = 196.dp
 fun FunctionalComposableScope.PillBarContent(
   props: PillBarProps,
   onSelect: (String) -> Unit,
+  onReselect: () -> Unit,
   onAction: (String, String) -> Unit
 ) {
   val content = findChildSlotView(view, "content")
@@ -189,6 +192,7 @@ fun FunctionalComposableScope.PillBarContent(
         props.pills,
         props.selected,
         onSelect,
+        onReselect,
         onAction,
         Modifier
           .weight(1f)
@@ -250,6 +254,7 @@ private fun Pills(
   pills: List<Pill>,
   selected: String,
   onSelect: (String) -> Unit,
+  onReselect: () -> Unit,
   onAction: (String, String) -> Unit,
   modifier: Modifier
 ) {
@@ -261,6 +266,7 @@ private fun Pills(
   val scope = rememberCoroutineScope()
   val measurer = rememberTextMeasurer()
   val currentOnSelect by rememberUpdatedState(onSelect)
+  val currentOnReselect by rememberUpdatedState(onReselect)
 
   /** A pill a tap or a drag picked, on the indicator until `selected` follows. */
   var picked by remember { mutableStateOf<String?>(null) }
@@ -510,8 +516,10 @@ private fun Pills(
                 .clip(CircleShape)
                 .combinedClickable(
                   role = Role.Tab,
-                  onClick = { pick(pill.key) },
-                  onLongClick = { menu = pill.key }
+                  // A tap on the selected pill is its own event; a drag that ends on it is not.
+                  onClick = { if (pill.key == resting) currentOnReselect() else pick(pill.key) },
+                  // A pill without actions has no menu.
+                  onLongClick = if (pill.actions.isEmpty()) null else ({ menu = pill.key })
                 )
                 .semantics { this.selected = pill.key == selected },
               contentAlignment = Alignment.Center

@@ -1,0 +1,78 @@
+import { Overlay, Rectangle, Text } from "@expo/ui/swift-ui";
+import {
+  bold,
+  clipped,
+  fixedSize,
+  font,
+  foregroundStyle,
+  italic,
+  lineSpacing,
+  padding,
+  strikethrough,
+  underline,
+} from "@expo/ui/swift-ui/modifiers";
+
+import type { PaneScreen } from "@/shared/machines/model";
+import type { TerminalColors } from "@/shared/preferences/model";
+
+import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
+
+/**
+ * A Pane's last screen from the top-left, cropped where its frame ends, `scale` times the size
+ * the mockups draw a tile's. SwiftUI draws no background behind part of a text, so a filled run
+ * takes its fill as its text color.
+ */
+export function PaneSnapshot({
+  screen,
+  terminal,
+  scale = 1,
+}: {
+  screen: PaneScreen | undefined;
+  terminal: TerminalColors;
+  scale?: number;
+}) {
+  const part = (
+    <Rectangle modifiers={[foregroundStyle({ type: "color", color: terminal.background })]} />
+  );
+  if (screen === undefined || screen.rows.length === 0) return part;
+  const size = SNAPSHOT_TEXT.size * scale;
+  const lines = screen.rows.flatMap((row, at) => [
+    ...(at === 0 ? [] : [<Text key={`${at}`}>{"\n"}</Text>]),
+    ...row.map((run, index) => (
+      <Text
+        key={`${at}/${index}`}
+        modifiers={[
+          foregroundStyle({ type: "color", color: runColors(run, terminal, false).foreground }),
+          ...(run.bold ? [bold()] : []),
+          ...(run.italic ? [italic()] : []),
+          ...(run.underline ? [underline({ isActive: true, pattern: "solid" })] : []),
+          ...(run.strikethrough ? [strikethrough({ isActive: true, pattern: "solid" })] : []),
+        ]}
+      >
+        {run.text}
+      </Text>
+    )),
+  ]);
+  // The text overlays the part from its top-left and is cut where the part ends.
+  return (
+    <Overlay alignment="topLeading" modifiers={[clipped()]}>
+      {part}
+      <Overlay.Content>
+        <Text
+          modifiers={[
+            font({ size, design: "monospaced" }),
+            // The space between lines that makes up the mockups' line height.
+            lineSpacing((SNAPSHOT_TEXT.lineHeight - SNAPSHOT_TEXT.size * 1.2) * scale),
+            fixedSize({ horizontal: true, vertical: true }),
+            padding({
+              vertical: SNAPSHOT_TEXT.vertical * scale,
+              horizontal: SNAPSHOT_TEXT.horizontal * scale,
+            }),
+          ]}
+        >
+          {lines}
+        </Text>
+      </Overlay.Content>
+    </Overlay>
+  );
+}

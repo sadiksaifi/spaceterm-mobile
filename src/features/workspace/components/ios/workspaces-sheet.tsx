@@ -7,11 +7,13 @@ import {
   HStack,
   Image,
   List,
+  Menu,
   Section,
   Spacer,
   SwipeActions,
   Text,
   TextField,
+  Toggle,
   VStack,
   type TextFieldRef,
 } from "@expo/ui/swift-ui";
@@ -42,48 +44,42 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { Color } from "expo-router";
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
 import type { WorkspaceRow } from "@/features/home/model";
-import type { RowAlerts } from "@/features/home/row-alerts";
 import { connectionStateText } from "@/shared/machines/text";
 import { useColors } from "@/shared/theme/colors";
 import { secondary } from "@/shared/ui/ios/modifiers";
 
+import { useWorkspace } from "../../session";
 import { text } from "../../text";
-import { menuItem } from "./workspace-bar";
+import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
 
 /** The sheet's height while searching: the search field and about two Workspaces. */
 const SEARCHING: PresentationDetent = { fraction: 0.3 };
 
 /**
  * Search and New Workspace, then the Workspaces Home lists, with the one on screen checked.
- * Picking a Workspace closes the sheet on its Tabs. `alerts` shows Rename and Kill over the
- * sheet while it is open. While Search has the keyboard, New Workspace turns into Cancel, which
- * clears and leaves Search and brings the sheet back to half height, as the system's search does.
+ * Picking a Workspace closes the sheet on it. Touch and hold a row for its menu, with its
+ * Worktrees in a submenu. `alertsView` shows Rename and Kill over the sheet while it is open.
+ * While Search has the keyboard, New Workspace turns into Cancel, which clears and leaves Search
+ * and brings the sheet back to half height, as the system's search does.
  */
 export function WorkspacesSheet({
   open,
   onClose,
-  rows,
-  selected,
-  alerts,
   alertsView,
-  onSwitch,
-  onNewWorkspace,
 }: {
   open: boolean;
   onClose: () => void;
-  rows: readonly WorkspaceRow[];
-  selected: string;
-  alerts: RowAlerts;
   /** Wraps the sheet's content in the alerts, which show over the topmost view. */
   alertsView: (children: ReactNode) => ReactNode;
-  onSwitch: (row: WorkspaceRow) => void;
-  onNewWorkspace: (() => void) | undefined;
 }) {
+  const session = useWorkspace();
+  const { rows, alerts, onNewWorkspace } = session;
+  const selected = session.row.key;
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   // The height the person left the sheet at, which it comes back to after Search.
@@ -187,9 +183,12 @@ export function WorkspacesSheet({
                       alerts.handlers,
                       alerts.underway.get(row.key) ?? null,
                     )}
+                    detail={rowDetail(row, session.worktreesOf(row))}
+                    worktrees={session.worktreeMenu(row)}
+                    onMenu={close}
                     onPick={() => {
                       close();
-                      onSwitch(row);
+                      session.switchTo(row);
                     }}
                   />
                 ))}
@@ -264,61 +263,113 @@ function SearchField({
   );
 }
 
+/**
+ * The Workspace's name with its Machine at the end, over its active Worktree or its directory,
+ * and the Machine's state while it is not connected. The one on screen is checked.
+ */
 function SheetRow({
   row,
   checked,
   commands,
+  detail,
+  worktrees,
+  onMenu,
   onPick,
 }: {
   row: WorkspaceRow;
   checked: boolean;
   commands: ReturnType<typeof rowCommands>;
+  detail: ReturnType<typeof rowDetail>;
+  worktrees: WorktreeMenu | null;
+  /** A menu action that leaves the sheet, as changing Workspace does. */
+  onMenu: () => void;
   onPick: () => void;
 }) {
   const colors = useColors();
   const { connection } = row;
   const connected = connection === "connected";
-  const detail =
-    connection === "connected"
-      ? row.machineName
-      : `${row.machineName} · ${connectionStateText(connection)}`;
+  const second = connected ? detail.text : `${detail.text} · ${connectionStateText(connection)}`;
   const button = (
     <Button onPress={onPick} modifiers={[disabled(commands.underway !== null)]}>
       <HStack spacing={8} modifiers={[foregroundStyle({ type: "color", color: colors.text })]}>
         <VStack alignment="leading" spacing={2}>
-          <Text
-            modifiers={[
-              font({ textStyle: "headline" }),
-              lineLimit(1),
-              ...(connected ? [] : [secondary]),
-            ]}
-          >
-            {row.workspace.name}
-          </Text>
-          <Text modifiers={[font({ textStyle: "subheadline" }), secondary, lineLimit(1)]}>
-            {detail}
-          </Text>
+          <HStack spacing={8}>
+            <Text
+              modifiers={[
+                font({ textStyle: "headline" }),
+                lineLimit(1),
+                ...(connected ? [] : [secondary]),
+              ]}
+            >
+              {row.workspace.name}
+            </Text>
+            <Spacer minLength={8} />
+            <Text modifiers={[font({ textStyle: "subheadline" }), secondary, lineLimit(1)]}>
+              {row.machineName}
+            </Text>
+          </HStack>
+          <HStack spacing={4}>
+            {detail.kind === "worktree" && (
+              <Image
+                systemName="arrow.triangle.branch"
+                modifiers={[font({ textStyle: "caption" }), secondary, accessibilityHidden()]}
+              />
+            )}
+            <Text modifiers={[font({ textStyle: "subheadline" }), secondary, lineLimit(1)]}>
+              {second}
+            </Text>
+          </HStack>
         </VStack>
-        <Spacer minLength={8} />
-        {checked && (
-          <Image
-            systemName="checkmark"
-            modifiers={[
-              font({ weight: "semibold" }),
-              foregroundStyle({ type: "color", color: colors.tint }),
-              accessibilityLabel(text.current),
-            ]}
-          />
-        )}
+        <Image
+          systemName="checkmark"
+          modifiers={[
+            font({ weight: "semibold" }),
+            foregroundStyle({ type: "color", color: checked ? colors.tint : "#00000000" }),
+            accessibilityHidden(!checked),
+            accessibilityLabel(text.current),
+          ]}
+        />
       </HStack>
     </Button>
   );
   if (commands.underway !== null) return button;
+  const leaving = ({ onPress }: Control): Control => ({
+    onPress: onPress && (() => (onMenu(), onPress())),
+  });
   const withMenu = (
     <ContextMenu>
       <ContextMenu.Items>
-        {menuItem(text.newTab, "plus.square.on.square", commands.newTab)}
+        {menuItem(
+          text.newTab,
+          "plus.square.on.square",
+          checked ? commands.newTab : leaving(commands.newTab),
+        )}
         {menuItem(text.renameWorkspace, "pencil", commands.rename)}
+        {worktrees !== null && (
+          <Menu label={text.worktree} systemImage="arrow.triangle.branch">
+            {worktrees.choices.map((choice) => (
+              <Toggle
+                key={choice.worktree.path}
+                label={choice.worktree.name}
+                isOn={choice.active}
+                onIsOnChange={() => choice.onPress?.()}
+                modifiers={[disabled(!choice.active && !choice.onPress)]}
+              />
+            ))}
+            <Divider />
+            {menuItem(
+              text.newWorktree,
+              "plus",
+              checked ? worktrees.newWorktree : leaving(worktrees.newWorktree),
+            )}
+            {menuItem(
+              text.removeWorktree,
+              "trash",
+              checked ? worktrees.removeWorktree : leaving(worktrees.removeWorktree),
+              true,
+            )}
+          </Menu>
+        )}
         <Divider />
         {menuItem(text.killWorkspace, "xmark", commands.kill, true)}
       </ContextMenu.Items>
@@ -335,6 +386,24 @@ function SheetRow({
         {swipeButton(text.renameWorkspace, "pencil", commands.rename)}
       </SwipeActions.Actions>
     </SwipeActions>
+  );
+}
+
+/** A menu's button, dimmed while its control is unavailable. */
+function menuItem(
+  label: string,
+  symbol: NonNullable<ComponentProps<typeof Button>["systemImage"]>,
+  { onPress }: Control,
+  destructive = false,
+) {
+  return (
+    <Button
+      label={label}
+      systemImage={symbol}
+      role={destructive ? "destructive" : undefined}
+      onPress={onPress}
+      modifiers={[disabled(!onPress)]}
+    />
   );
 }
 

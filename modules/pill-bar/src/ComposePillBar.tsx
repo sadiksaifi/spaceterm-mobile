@@ -24,11 +24,14 @@ export type PillBarProps = PrimitiveBaseProps & {
   children?: ReactNode;
   /** A tap or a drag picked the pill `key`. */
   onSelect: (key: string) => void;
+  /** A tap on the selected pill. */
+  onReselect?: () => void;
   onAction: (key: string, action: string) => void;
 };
 
-type NativeProps = Omit<PillBarProps, "onSelect" | "onAction"> & {
+type NativeProps = Omit<PillBarProps, "onSelect" | "onReselect" | "onAction"> & {
   onPillSelect: (event: { nativeEvent: { key: string } }) => void;
+  onPillReselect: () => void;
   onPillAction: (event: { nativeEvent: { key: string; action: string } }) => void;
 };
 
@@ -43,16 +46,18 @@ const NativeSlot = requireNativeView<{ slotName: string; children: ReactNode }>(
  * Pills in a capsule with the selected one on an indicator, between the leading and trailing
  * views, for Jetpack Compose inside an Expo UI `Host`. The pills share the width when every name
  * fits, and scroll by themselves otherwise. A tap or a sideways drag of the indicator picks a
- * pill; touch and hold opens its menu. Content shows under the bar and comes in from the side of
+ * pill; touch and hold opens its menu, for a pill with actions. A tap on the selected pill reports
+ * `onReselect`. Content shows under the bar and comes in from the side of
  * a newly selected pill.
  */
-export function PillBar({ modifiers, onSelect, onAction, ...rest }: PillBarProps) {
+export function PillBar({ modifiers, onSelect, onReselect, onAction, ...rest }: PillBarProps) {
   return (
     <NativePillBar
       modifiers={modifiers}
       {...(modifiers ? createViewModifierEventListener(modifiers) : undefined)}
       {...rest}
       onPillSelect={({ nativeEvent }) => onSelect(nativeEvent.key)}
+      onPillReselect={() => onReselect?.()}
       onPillAction={({ nativeEvent }) => onAction(nativeEvent.key, nativeEvent.action)}
     />
   );

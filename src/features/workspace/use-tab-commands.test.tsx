@@ -1,7 +1,14 @@
 import { describe, expect, it, jest } from "@jest/globals";
 import { act, renderHook } from "@testing-library/react-native";
 
-import type { CommandResult, NewTabResult, Pane, Tab, Workspace } from "@/shared/machines/model";
+import type {
+  CommandResult,
+  NewPaneResult,
+  NewTabResult,
+  Pane,
+  Tab,
+  Workspace,
+} from "@/shared/machines/model";
 
 import { useTabCommands, type KillState, type TabClient } from "./use-tab-commands";
 
@@ -50,15 +57,20 @@ const refused = async (): Promise<CommandResult> => ({ kind: "failed" });
 /** Each test gets its own Machine, so the grid state the app keeps does not carry over. */
 let machines = 0;
 
-async function render(client: Partial<TabClient>, tabs: Tab[] = [idle, busy]) {
+async function render(
+  client: Partial<TabClient>,
+  tabs: Tab[] = [idle, busy],
+  { saved = null }: { saved?: string | null } = {},
+) {
   const onKill = jest.fn();
+  const onOpened = jest.fn<(tab: Tab) => void>();
+  const onSplit = jest.fn<(tab: Tab, pane: Pane, side: string) => void>();
   const machineId = `mac-${(machines += 1)}`;
   const full: TabClient = {
     newTab: async () => ({ kind: "done", tab: "new" }),
-    newPane: done,
+    newPane: async () => ({ kind: "done", pane: "new" }),
     closeTab: done,
     closePane: done,
-    moveTab: done,
     ...client,
   };
   const hook = await renderHook(
@@ -70,10 +82,21 @@ async function render(client: Partial<TabClient>, tabs: Tab[] = [idle, busy]) {
       listed: Workspace;
       kill?: KillState;
       connected?: boolean;
-    }) => useTabCommands({ client: full, machineId, workspace: listed, onKill, kill, connected }),
+    }) =>
+      useTabCommands({
+        client: full,
+        machineId,
+        workspace: listed,
+        saved,
+        onKill,
+        kill,
+        connected,
+        onOpened,
+        onSplit,
+      }),
     { initialProps: { listed: workspace(tabs) } },
   );
-  return { ...hook, onKill, machineId };
+  return { ...hook, onKill, onOpened, onSplit, machineId };
 }
 
 describe("a close that waits", () => {
@@ -332,34 +355,6 @@ describe("closing a Tab", () => {
   });
 });
 
-describe("the Panes sheet", () => {
-  it("opens for a Tab with several Panes and closes once the Tab is gone", async () => {
-    const { result, rerender } = await render({});
-
-    await act(async () => result.current.openTab(idle));
-    expect(result.current.panes).toBeNull();
-    await act(async () => result.current.openTab(busy));
-    expect(result.current.panes?.id).toBe("busy");
-
-    await rerender({ listed: workspace([idle, tab("other")]) });
-    expect(result.current.panes).toBeNull();
-  });
-
-  it("ignores a late close of an earlier Tab's sheet", async () => {
-    const other = tab("other", [pane("o1"), pane("o2")]);
-    const { result } = await render({}, [idle, busy, other]);
-
-    await act(async () => result.current.openTab(busy));
-    await act(async () => result.current.closePanes(busy.id));
-    await act(async () => result.current.openTab(other));
-    await act(async () => result.current.closePanes(busy.id));
-    expect(result.current.panes?.id).toBe("other");
-
-    await act(async () => result.current.closePanes(other.id));
-    expect(result.current.panes).toBeNull();
-  });
-});
-
 describe("picking a Worktree", () => {
   it("opens one Tab in a Worktree with none and shows it while the Tab is on its way", async () => {
     let answer: (result: NewTabResult) => void = () => {};
@@ -406,17 +401,20 @@ describe("picking a Worktree", () => {
 });
 
 describe("New Pane", () => {
-  it("splits the Pane it split before on Try Again, though a Pane was added since", async () => {
-    const newPane = jest.fn<TabClient["newPane"]>(refused);
+  const failedPane = async (): Promise<NewPaneResult> => ({ kind: "failed" });
+
+  it("splits the Pane it split before, to the same side, on Try Again", async () => {
+    const newPane = jest.fn<TabClient["newPane"]>(failedPane);
     const { result, rerender } = await render({ newPane });
     const [, last] = busy.panes;
 
-    await act(async () => result.current.newPane(busy));
+    await act(async () => result.current.newPane(busy, last, "down", false));
     expect(newPane).toHaveBeenLastCalledWith(
       expect.any(String),
       expect.anything(),
       busy,
       last,
+      "down",
       false,
     );
 
@@ -429,15 +427,41 @@ describe("New Pane", () => {
       expect.anything(),
       grown,
       last,
+      "down",
       true,
     );
   });
 
-  it("lets go of a failed split once its Pane closed elsewhere", async () => {
-    const { result, rerender } = await render({ newPane: refused });
+  it("follows the new Pane once the Machine lists it", async () => {
+    const newPane = async (): Promise<NewPaneResult> => ({ kind: "done", pane: "z" });
+    const { result, rerender, onSplit } = await render({ newPane });
     const [first] = busy.panes;
 
-    await act(async () => result.current.newPane(busy));
+    await act(async () => result.current.newPane(busy, first, "right", true));
+    expect(onSplit).not.toHaveBeenCalled();
+
+    const added = pane("z", { source: first.id });
+    const grown = { ...busy, panes: [...busy.panes, added] };
+    await rerender({ listed: workspace([idle, grown]) });
+    expect(onSplit).toHaveBeenCalledTimes(1);
+    expect(onSplit).toHaveBeenCalledWith(grown, added, "right");
+  });
+
+  it("stays put after a split that does not follow", async () => {
+    const newPane = async (): Promise<NewPaneResult> => ({ kind: "done", pane: "z" });
+    const { result, rerender, onSplit } = await render({ newPane });
+
+    await act(async () => result.current.newPane(busy, busy.panes[0], "right", false));
+    const grown = { ...busy, panes: [...busy.panes, pane("z")] };
+    await rerender({ listed: workspace([idle, grown]) });
+    expect(onSplit).not.toHaveBeenCalled();
+  });
+
+  it("lets go of a failed split once its Pane closed elsewhere", async () => {
+    const { result, rerender } = await render({ newPane: failedPane });
+    const [first, last] = busy.panes;
+
+    await act(async () => result.current.newPane(busy, last, "right", false));
     expect(result.current.failure).not.toBeNull();
     // Another device closed the Pane it split, so Try Again has no Pane to split.
     await rerender({ listed: workspace([idle, { ...busy, panes: [first] }]) });
@@ -446,6 +470,25 @@ describe("New Pane", () => {
 });
 
 describe("New Tab", () => {
+  it("reports the new Tab once the Machine lists it", async () => {
+    const { result, rerender, onOpened } = await render({});
+
+    await act(async () => result.current.newTab());
+    expect(onOpened).not.toHaveBeenCalled();
+    const fresh = tab("new");
+    await rerender({ listed: workspace([idle, busy, fresh]) });
+    expect(onOpened).toHaveBeenCalledWith(fresh);
+  });
+
+  it("shows the saved Tab's Worktree until a Tab is used", async () => {
+    const fixed = tab("f", undefined, FIX);
+    const { result } = await render({}, [idle, fixed], { saved: "f" });
+    expect(result.current.grid.active?.name).toBe("fix");
+
+    await act(async () => result.current.select(idle));
+    expect(result.current.grid.active?.name).toBe("main");
+  });
+
   it("opens again in the Worktree it was asked for when Try Again comes after a switch", async () => {
     const newTab = jest.fn<TabClient["newTab"]>(async () => ({ kind: "failed" }));
     const { result } = await render({ newTab }, [idle, busy, tab("f", undefined, FIX)]);
@@ -508,55 +551,6 @@ describe("New Tab", () => {
     await act(async () => result.current.newTab());
 
     expect(newTab).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("moving a Tab", () => {
-  it("moves a Tab before its left neighbor or after its right one, as the Machine keeps them", async () => {
-    const moveTab = jest.fn<TabClient["moveTab"]>(done);
-    const { result } = await render({ moveTab });
-
-    await act(async () => result.current.moveTab(busy, -1));
-    expect(moveTab).toHaveBeenLastCalledWith(
-      expect.any(String),
-      expect.anything(),
-      busy,
-      idle,
-      "before",
-    );
-    await act(async () => result.current.moveTab(idle, 1));
-    expect(moveTab).toHaveBeenLastCalledWith(
-      expect.any(String),
-      expect.anything(),
-      idle,
-      busy,
-      "after",
-    );
-  });
-
-  it("offers Try Again when the Machine refuses, which sends the same move", async () => {
-    const moveTab = jest.fn<TabClient["moveTab"]>(refused);
-    const { result, rerender } = await render({ moveTab }, [idle, busy]);
-    await act(async () => result.current.moveTab(busy, -1));
-    expect(result.current.failure).toEqual({
-      command: "move-tab",
-      tab: busy,
-      beside: idle,
-      side: "before",
-    });
-
-    // The Machine made the move, but its answer was lost.
-    await rerender({ listed: workspace([busy, idle]) });
-    moveTab.mockImplementationOnce(done);
-    await act(async () => result.current.retry(result.current.failure!));
-    expect(moveTab).toHaveBeenLastCalledWith(
-      expect.any(String),
-      expect.anything(),
-      busy,
-      idle,
-      "before",
-    );
-    expect(result.current.failure).toBeNull();
   });
 });
 

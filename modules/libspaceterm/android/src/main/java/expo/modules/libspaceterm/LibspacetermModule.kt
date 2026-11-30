@@ -160,8 +160,8 @@ class LibspacetermModule : Module() {
       withContext(Dispatchers.IO) { machines().newTab(machineId, workspaceId, worktree, again) }
     }
 
-    AsyncFunction("newPane") Coroutine { machineId: String, workspaceId: String, tabId: String, source: String, again: Boolean ->
-      withContext(Dispatchers.IO) { machines().newPane(machineId, workspaceId, tabId, source, again) }
+    AsyncFunction("newPane") Coroutine { machineId: String, workspaceId: String, tabId: String, source: String, down: Boolean, again: Boolean ->
+      withContext(Dispatchers.IO) { machines().newPane(machineId, workspaceId, tabId, source, down, again) }
     }
 
     AsyncFunction("moveTab") Coroutine { machineId: String, workspaceId: String, tabId: String, beside: String, after: Boolean ->

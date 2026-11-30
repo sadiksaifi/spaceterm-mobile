@@ -2,16 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Pane, Tab, Workspace } from "@/shared/machines/model";
 
-import {
-  closePaneStep,
-  closeTabStep,
-  gridView,
-  movePast,
-  moves,
-  NO_GRID_STATE,
-  used,
-  type GridState,
-} from "./grid";
+import { closePaneStep, closeTabStep, gridView, NO_GRID_STATE, used, type GridState } from "./grid";
 
 const MAIN = "/srv/api";
 const FIX = "/srv/api-fix";
@@ -89,27 +80,9 @@ describe("the grid of Tabs", () => {
     expect(view.tabs).toEqual([]);
   });
 
-  it("moves a Tab past its neighbor in the grid while both are in one Worktree", () => {
-    const view = gridView(listed, NO_GRID_STATE);
-    const [a, , c, gone] = listed.tabs;
-    expect(movePast(view, c, -1)).toBe(a);
-    expect(movePast(view, a, 1)).toBe(c);
-    expect(movePast(view, a, -1)).toBeNull();
-    // Its Worktree Git no longer lists, so the Machine keeps it apart from the main one's.
-    expect(movePast(view, c, 1)).toBeNull();
-    expect(movePast(view, gone, -1)).toBeNull();
-  });
-
-  it("offers Move Tab Left and Move Tab Right where the Tab can move", () => {
-    const view = gridView(listed, NO_GRID_STATE);
-    expect(moves(view, listed.tabs[0])).toEqual({ left: false, right: true });
-    expect(moves(view, listed.tabs[2])).toEqual({ left: true, right: false });
-  });
-
-  it("moves no Tab on a Machine that keeps the Tabs in a fixed order", () => {
-    const view = gridView({ ...listed, fixedTabOrder: true }, NO_GRID_STATE);
-    expect(moves(view, listed.tabs[0])).toEqual({ left: false, right: false });
-    expect(moves(view, listed.tabs[2])).toEqual({ left: false, right: false });
+  it("shows the saved Tab's Worktree before any Tab is used this run", () => {
+    expect(gridView(listed, NO_GRID_STATE, "b").active?.name).toBe("fix");
+    expect(gridView(listed, state({ used: ["a"] }), "b").active?.name).toBe("main");
   });
 
   it("remembers the Tab used last first", () => {

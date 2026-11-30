@@ -32,7 +32,7 @@ export default function HomeRoute() {
       }
       // New Tab opens the Workspace, which opens the Tab once its Tabs show.
       onNewTab={(machineId, workspaceId) =>
-        router.navigate(workspaceHref(machineId, workspaceId, true))
+        router.navigate(workspaceHref(machineId, workspaceId, { action: "new-tab" }))
       }
       onAddMachine={() => router.navigate("/add-machine")}
       onScanQrCode={() => router.navigate("/add-machine")}

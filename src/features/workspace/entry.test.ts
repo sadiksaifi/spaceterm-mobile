@@ -1,23 +1,26 @@
 import { describe, expect, it } from "vitest";
 
-import { newTabAction, takeNewTab, workspaceHref } from "./entry";
+import { takeAction, workspaceHref } from "./entry";
 
-describe("New Tab through a Workspace link", () => {
-  it("opens once for an action the app made", () => {
-    const href = workspaceHref("mac", "w1", true);
-    const action = typeof href === "object" ? href.params?.action : undefined;
-
-    expect(typeof action).toBe("string");
-    expect(takeNewTab(action as string)).toBe(true);
-    expect(takeNewTab(action as string)).toBe(false);
+describe("workspaceHref", () => {
+  it("links the Workspace's canvas", () => {
+    expect(workspaceHref("mac", "w1")).toEqual({
+      pathname: "/workspace/[machineId]/[workspaceId]",
+      params: { machineId: "mac", workspaceId: "w1" },
+    });
   });
 
-  it("opens for none the app did not make, as a link from another app carries", () => {
-    expect(takeNewTab("new-tab")).toBe(false);
-    expect(takeNewTab(undefined)).toBe(false);
+  it("runs an asked action once, and none it was not asked for", () => {
+    workspaceHref("mac", "w1", { action: "new-tab" });
+
+    expect(takeAction("mac/w1")).toBe("new-tab");
+    expect(takeAction("mac/w1")).toBeNull();
   });
 
-  it("makes a different action each time", () => {
-    expect(newTabAction()).not.toBe(newTabAction());
+  it("drops an earlier action when the Workspace opens without one", () => {
+    workspaceHref("mac", "w1", { action: "new-tab" });
+    workspaceHref("mac", "w1");
+
+    expect(takeAction("mac/w1")).toBeNull();
   });
 });

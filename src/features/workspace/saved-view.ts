@@ -1,0 +1,75 @@
+import type { MachinesSnapshot, Pane, Tab } from "@/shared/machines/model";
+
+/**
+ * What this device keeps about how a Workspace was left: the selected Tab, and the Pane each Tab
+ * was zoomed into, by Tab.
+ */
+export type SavedView = {
+  tab: string | null;
+  zoom: Readonly<Record<string, string>>;
+};
+
+export const NO_SAVED_VIEW: SavedView = { tab: null, zoom: {} };
+
+/** What a Workspace shows: a Tab, and the Pane it is zoomed into, if any. */
+export type ShownView = { tab: Tab | null; pane: Pane | null };
+
+/**
+ * What a Workspace shows from what was `saved`, among the `visible` Tabs, those of the active
+ * Worktree. The saved Tab, else the visible Tab used last of `used`, else the first. A Tab shows
+ * zoomed into its saved Pane while it is listed and the Tab has another Pane beside it; a Tab of
+ * one Pane shows that Pane on its own.
+ */
+export function shownView(
+  saved: SavedView,
+  visible: readonly Tab[],
+  used: readonly string[] = [],
+): ShownView {
+  const byId = (id: string | null | undefined) => visible.find((tab) => tab.id === id);
+  const tab =
+    byId(saved.tab) ?? used.map(byId).find((each) => each !== undefined) ?? visible[0] ?? null;
+  if (tab === null || tab.panes.length < 2) return { tab, pane: null };
+  const zoomed = saved.zoom[tab.id];
+  return { tab, pane: tab.panes.find((pane) => pane.id === zoomed) ?? null };
+}
+
+/**
+ * `saved` with what the Workspace showed, `shown`, and without what no longer exists among all of
+ * its `tabs`: a Tab that has gone, or a zoom into a Tab or Pane that has gone. A Tab of another
+ * Worktree keeps its zoom, for when that Worktree is picked again. Returns `saved` itself when
+ * nothing changes.
+ */
+export function settledView(saved: SavedView, shown: ShownView, tabs: readonly Tab[]): SavedView {
+  const tab = shown.tab?.id ?? (tabs.some((each) => each.id === saved.tab) ? saved.tab : null);
+  const zoom: Record<string, string> = {};
+  for (const [tabId, paneId] of Object.entries(saved.zoom)) {
+    const owner = tabs.find((each) => each.id === tabId);
+    if (owner?.panes.some((pane) => pane.id === paneId)) zoom[tabId] = paneId;
+  }
+  const same = tab === saved.tab && Object.keys(zoom).length === Object.keys(saved.zoom).length;
+  return same ? saved : { tab, zoom };
+}
+
+/** `saved` with `tab` zoomed into `pane`, or zoomed out with `null`. */
+export function zoomed(saved: SavedView, tab: string, pane: string | null): SavedView {
+  if ((saved.zoom[tab] ?? null) === pane) return saved;
+  const zoom = { ...saved.zoom };
+  if (pane === null) delete zoom[tab];
+  else zoom[tab] = pane;
+  return { ...saved, zoom };
+}
+
+/**
+ * Whether the saved view of a Workspace still has a Workspace to show: its Machine is paired, and
+ * a connected Machine still lists it. A Machine that is not connected may list it again.
+ */
+export function stillListed(
+  { machines }: MachinesSnapshot,
+  machineId: string,
+  workspaceId: string,
+): boolean {
+  const machine = machines.find((each) => each.id === machineId);
+  if (machine === undefined) return false;
+  if (machine.connection !== "connected") return true;
+  return machine.workspaces.some((workspace) => workspace.id === workspaceId);
+}

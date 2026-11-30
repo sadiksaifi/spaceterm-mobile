@@ -1,6 +1,8 @@
 import { Stack, ThemeProvider } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 
+import { entersInstantly } from "@/features/workspace/entry";
+import { SavedViewsProvider } from "@/features/workspace/saved-views";
 import { MachinesProvider } from "@/shared/machines/client";
 import { PreferencesProvider } from "@/shared/preferences/provider";
 import { useNavigationTheme } from "@/shared/theme/navigation";
@@ -12,44 +14,51 @@ export const unstable_settings = { anchor: "index" };
 export default function RootLayout() {
   return (
     <MachinesProvider>
-      <PreferencesProvider>
-        <ThemeProvider value={useNavigationTheme()}>
-          {/* iOS shows Back as the chevron alone, as the design draws it. */}
-          <Stack screenOptions={{ headerBackButtonDisplayMode: "minimal" }}>
-            <Stack.Screen
-              name="new-workspace"
-              options={{
-                // iOS shows New Workspace in a sheet; Android shows it as full-screen pages.
-                presentation: process.env.EXPO_OS === "ios" ? "modal" : "card",
-                headerShown: false,
-              }}
-            />
-            <Stack.Screen
-              name="add-machine"
-              options={{
-                // iOS shows Add Machine in a sheet; Android shows it as full-screen pages.
-                presentation: process.env.EXPO_OS === "ios" ? "modal" : "card",
-                headerShown: false,
-              }}
-            />
-            <Stack.Screen
-              name="new-worktree/[machineId]/[workspaceId]"
-              options={{
-                // iOS shows New Worktree in a sheet; Android shows it as a full-screen page.
-                presentation: process.env.EXPO_OS === "ios" ? "modal" : "card",
-              }}
-            />
-            <Stack.Screen
-              name="settings/themes/get-more"
-              options={{
-                // iOS shows Get More Themes in a sheet; Android shows it as a full-screen page.
-                presentation: process.env.EXPO_OS === "ios" ? "modal" : "card",
-              }}
-            />
-          </Stack>
-          <StatusBar style="auto" />
-        </ThemeProvider>
-      </PreferencesProvider>
+      <SavedViewsProvider>
+        <PreferencesProvider>
+          <ThemeProvider value={useNavigationTheme()}>
+            {/* iOS shows Back as the chevron alone, as the design draws it. */}
+            <Stack screenOptions={{ headerBackButtonDisplayMode: "minimal" }}>
+              <Stack.Screen
+                name="workspace/[machineId]/[workspaceId]"
+                // Changing Workspace from the Workspaces sheet shows the next one at once.
+                options={() => ({ animation: entersInstantly() ? "none" : "default" })}
+              />
+              <Stack.Screen
+                name="new-workspace"
+                options={{
+                  // iOS shows New Workspace in a sheet; Android shows it as full-screen pages.
+                  presentation: process.env.EXPO_OS === "ios" ? "modal" : "card",
+                  headerShown: false,
+                }}
+              />
+              <Stack.Screen
+                name="add-machine"
+                options={{
+                  // iOS shows Add Machine in a sheet; Android shows it as full-screen pages.
+                  presentation: process.env.EXPO_OS === "ios" ? "modal" : "card",
+                  headerShown: false,
+                }}
+              />
+              <Stack.Screen
+                name="new-worktree/[machineId]/[workspaceId]"
+                options={{
+                  // iOS shows New Worktree in a sheet; Android shows it as a full-screen page.
+                  presentation: process.env.EXPO_OS === "ios" ? "modal" : "card",
+                }}
+              />
+              <Stack.Screen
+                name="settings/themes/get-more"
+                options={{
+                  // iOS shows Get More Themes in a sheet; Android shows it as a full-screen page.
+                  presentation: process.env.EXPO_OS === "ios" ? "modal" : "card",
+                }}
+              />
+            </Stack>
+            <StatusBar style="auto" />
+          </ThemeProvider>
+        </PreferencesProvider>
+      </SavedViewsProvider>
     </MachinesProvider>
   );
 }

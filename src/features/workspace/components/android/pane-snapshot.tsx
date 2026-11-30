@@ -1,0 +1,87 @@
+import { Box, Text } from "@expo/ui/jetpack-compose";
+import { background, clip, fillMaxSize, Shapes } from "@expo/ui/jetpack-compose/modifiers";
+
+import { absolutePadding, hiddenFromAccessibility } from "@/modules/compose-modifiers";
+import type { PaneScreen } from "@/shared/machines/model";
+import type { TerminalColors } from "@/shared/preferences/model";
+
+import { runColors, SNAPSHOT_TEXT } from "../../snapshot";
+
+/** U+200E, which starts a paragraph left to right and draws nothing. */
+const LEFT_TO_RIGHT = "‎";
+
+/**
+ * A Pane's last screen from the top-left, cropped where its frame ends, `scale` times the size
+ * the mockups draw a tile's.
+ */
+export function PaneSnapshot({
+  screen,
+  terminal,
+  scale = 1,
+}: {
+  screen: PaneScreen | undefined;
+  terminal: TerminalColors;
+  scale?: number;
+}) {
+  // A terminal runs left to right in every language. A right-to-left layout gives each line a
+  // right-to-left direction, so a left-to-right mark at either end of a line keeps a path or a
+  // prompt in order and the prompt's arrow unmirrored.
+  const lines =
+    screen?.rows.flatMap((row, at) => [
+      at === 0 ? LEFT_TO_RIGHT : `\n${LEFT_TO_RIGHT}`,
+      ...row.map((run, index) => {
+        const { foreground, background: fill } = runColors(run, terminal, true);
+        return (
+          <Text
+            key={`${at}/${index}`}
+            color={foreground}
+            style={{
+              fontWeight: run.bold ? "bold" : undefined,
+              fontStyle: run.italic ? "italic" : undefined,
+              textDecoration: run.underline
+                ? "underline"
+                : run.strikethrough
+                  ? "lineThrough"
+                  : undefined,
+              background: fill ?? undefined,
+            }}
+          >
+            {run.text}
+          </Text>
+        );
+      }),
+      LEFT_TO_RIGHT,
+    ]) ?? [];
+  return (
+    // The Pane's name speaks for it; TalkBack does not read the screen's text.
+    <Box
+      modifiers={[
+        fillMaxSize(),
+        clip(Shapes.Rectangle),
+        background(terminal.background),
+        hiddenFromAccessibility(),
+      ]}
+    >
+      {lines.length > 0 && (
+        <Text
+          softWrap={false}
+          overflow="clip"
+          color={terminal.foreground}
+          style={{
+            textAlign: "left",
+            fontFamily: "monospace",
+            fontSize: SNAPSHOT_TEXT.size * scale,
+            lineHeight: SNAPSHOT_TEXT.lineHeight * scale,
+          }}
+          // Only the top-left is inset, so the text is cut at the frame's own edges.
+          modifiers={[
+            fillMaxSize(),
+            absolutePadding(SNAPSHOT_TEXT.horizontal * scale, SNAPSHOT_TEXT.vertical * scale, 0, 0),
+          ]}
+        >
+          {lines}
+        </Text>
+      )}
+    </Box>
+  );
+}

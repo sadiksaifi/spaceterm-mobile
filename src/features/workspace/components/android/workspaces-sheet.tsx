@@ -1,5 +1,8 @@
+import branchIcon from "@expo/material-symbols/account_tree.xml";
 import addIcon from "@expo/material-symbols/add.xml";
+import backIcon from "@expo/material-symbols/arrow_back.xml";
 import checkIcon from "@expo/material-symbols/check.xml";
+import chevronIcon from "@expo/material-symbols/chevron_right.xml";
 import deleteIcon from "@expo/material-symbols/delete.xml";
 import {
   Box,
@@ -7,6 +10,7 @@ import {
   DropdownMenu,
   DropdownMenuItem,
   FilledIconButton,
+  HorizontalDivider,
   Icon,
   ModalBottomSheet,
   Row,
@@ -34,13 +38,14 @@ import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
 import type { WorkspaceRow } from "@/features/home/model";
-import type { RowAlerts } from "@/features/home/row-alerts";
 import { SearchBar } from "@/modules/search-bar";
 import { SwipeRow } from "@/modules/swipe-row";
 import { connectionStateText } from "@/shared/machines/text";
 import { useColors } from "@/shared/theme/colors";
 
+import { useWorkspace } from "../../session";
 import { text } from "../../text";
+import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
 
 /** Below the content; the sheet keeps clear of the navigation bar itself. */
 const SHEET_BOTTOM = 16;
@@ -56,26 +61,20 @@ const MENU_WIDTH = 196;
 
 /**
  * Search and New Workspace, then the Workspaces Home lists, with the one on screen filled and
- * checked. Picking a Workspace closes the sheet on its Tabs.
+ * checked. Picking a Workspace closes the sheet on it. Touch and hold a row for its menu, whose
+ * Worktree item opens the row's Worktrees in its place.
  */
 export function WorkspacesSheet({
   onClose,
-  rows,
-  selected,
-  alerts,
-  onSwitch,
-  onNewWorkspace,
   snackbar,
 }: {
   onClose: () => void;
-  rows: readonly WorkspaceRow[];
-  selected: string;
-  alerts: RowAlerts;
-  onSwitch: (row: WorkspaceRow) => void;
-  onNewWorkspace: (() => void) | undefined;
   /** The screen's snackbar, which shows here while the sheet covers the screen. */
   snackbar: ReactNode;
 }) {
+  const session = useWorkspace();
+  const { rows, alerts, onNewWorkspace } = session;
+  const selected = session.row.key;
   const material = useMaterialColors();
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -100,10 +99,13 @@ export function WorkspacesSheet({
           checked={row.key === selected}
           rest={rest}
           commands={rowCommands(row, alerts.handlers, alerts.underway.get(row.key) ?? null)}
+          detail={rowDetail(row, session.worktreesOf(row))}
+          worktrees={session.worktreeMenu(row)}
           closedAlerts={alerts.closed}
+          onMenu={onClose}
           onPick={() => {
             onClose();
-            onSwitch(row);
+            session.switchTo(row);
           }}
         />
       ))}
@@ -176,12 +178,19 @@ export function WorkspacesSheet({
   );
 }
 
+/**
+ * The Workspace's name with its Machine at the end, over its active Worktree or its directory,
+ * and the Machine's state while it is not connected.
+ */
 function SheetRow({
   row,
   checked,
   rest,
   commands,
+  detail,
+  worktrees,
   closedAlerts,
+  onMenu,
   onPick,
 }: {
   row: WorkspaceRow;
@@ -189,33 +198,128 @@ function SheetRow({
   /** The color behind the list, opaque, so the swipe's background shows only as the row moves. */
   rest: ColorValue;
   commands: ReturnType<typeof rowCommands>;
+  detail: ReturnType<typeof rowDetail>;
+  worktrees: WorktreeMenu | null;
   closedAlerts: number;
+  /** A menu action that leaves the sheet, as changing Workspace does. */
+  onMenu: () => void;
   onPick: () => void;
 }) {
   const material = useMaterialColors();
   const colors = useColors();
-  const [held, setHeld] = useState(false);
+  // The menu shows the row's actions, or its Worktrees in their place.
+  const [held, setHeld] = useState<"actions" | "worktrees" | null>(null);
   const { connection } = row;
-  const detail =
+  const second =
     connection === "connected"
-      ? row.machineName
-      : `${row.machineName} · ${connectionStateText(connection)}`;
-  const item = (label: string, { onPress }: Control) => (
+      ? detail.text
+      : `${detail.text} · ${connectionStateText(connection)}`;
+  const close = () => setHeld(null);
+  const item = (
+    label: string,
+    { onPress }: Control,
+    {
+      leaves = false,
+      trailing,
+      leading,
+    }: { leaves?: boolean; trailing?: number; leading?: number } = {},
+  ) => (
     <DropdownMenuItem
+      key={label}
       enabled={!!onPress}
       modifiers={[defaultMinSize({ minWidth: MENU_WIDTH })]}
       onClick={() => {
-        setHeld(false);
+        close();
+        if (leaves && !checked) onMenu();
         onPress?.();
       }}
     >
+      {leading !== undefined && (
+        <DropdownMenuItem.LeadingIcon>
+          <Icon source={leading} contentDescription={undefined} />
+        </DropdownMenuItem.LeadingIcon>
+      )}
       <DropdownMenuItem.Text>
         <Text>{label}</Text>
       </DropdownMenuItem.Text>
+      {trailing !== undefined && (
+        <DropdownMenuItem.TrailingIcon>
+          <Icon source={trailing} contentDescription={undefined} />
+        </DropdownMenuItem.TrailingIcon>
+      )}
     </DropdownMenuItem>
   );
-  const fill = checked ? material.primaryContainer : held ? material.surfaceContainerHighest : rest;
+  const fill = checked
+    ? material.primaryContainer
+    : held !== null
+      ? material.surfaceContainerHighest
+      : rest;
   const content = checked ? material.onPrimaryContainer : colors.text;
+  const secondary = checked ? material.onPrimaryContainer : colors.secondaryText;
+
+  const actions = [
+    item(text.newTab, commands.newTab, { leaves: true }),
+    item(text.renameWorkspace, commands.rename),
+    ...(worktrees === null
+      ? []
+      : [
+          <DropdownMenuItem
+            key="worktree"
+            modifiers={[defaultMinSize({ minWidth: MENU_WIDTH })]}
+            onClick={() => setHeld("worktrees")}
+          >
+            <DropdownMenuItem.Text>
+              <Text>{text.worktree}</Text>
+            </DropdownMenuItem.Text>
+            <DropdownMenuItem.TrailingIcon>
+              <Icon source={chevronIcon} contentDescription={undefined} />
+            </DropdownMenuItem.TrailingIcon>
+          </DropdownMenuItem>,
+        ]),
+    <HorizontalDivider key="divider" />,
+    item(text.killWorkspace, commands.kill),
+  ];
+  const worktreeItems =
+    worktrees === null
+      ? []
+      : [
+          <DropdownMenuItem
+            key="back"
+            modifiers={[defaultMinSize({ minWidth: MENU_WIDTH })]}
+            onClick={() => setHeld("actions")}
+          >
+            <DropdownMenuItem.LeadingIcon>
+              <Icon source={backIcon} contentDescription={text.back} />
+            </DropdownMenuItem.LeadingIcon>
+            <DropdownMenuItem.Text>
+              <Text style={{ typography: "titleSmall" }}>{text.worktree}</Text>
+            </DropdownMenuItem.Text>
+          </DropdownMenuItem>,
+          ...worktrees.choices.map((choice) => (
+            <DropdownMenuItem
+              key={choice.worktree.path}
+              enabled={choice.active || !!choice.onPress}
+              modifiers={[defaultMinSize({ minWidth: MENU_WIDTH })]}
+              onClick={() => {
+                close();
+                if (!checked && choice.onPress) onMenu();
+                choice.onPress?.();
+              }}
+            >
+              <DropdownMenuItem.Text>
+                <Text>{choice.worktree.name}</Text>
+              </DropdownMenuItem.Text>
+              {choice.active && (
+                <DropdownMenuItem.TrailingIcon>
+                  <Icon source={checkIcon} contentDescription={text.selected} />
+                </DropdownMenuItem.TrailingIcon>
+              )}
+            </DropdownMenuItem>
+          )),
+          <HorizontalDivider key="divider" />,
+          item(text.newWorktree, worktrees.newWorktree, { leaves: true }),
+          item(text.removeWorktree, worktrees.removeWorktree, { leaves: true }),
+        ];
 
   return (
     <SwipeRow enabled={commands.swipes} onSwipe={commands.kill.onPress} resetToken={closedAlerts}>
@@ -242,8 +346,8 @@ function SheetRow({
       )}
       <SwipeRow.Content>
         <DropdownMenu
-          expanded={held}
-          onDismissRequest={() => setHeld(false)}
+          expanded={held !== null}
+          onDismissRequest={close}
           color={material.surfaceContainerHigh}
           cornerRadius={MENU_CORNER}
           shadowElevation={MENU_ELEVATION}
@@ -256,13 +360,14 @@ function SheetRow({
                 fillMaxWidth(),
                 clip(Shapes.RoundedCorner(ROW_CORNER)),
                 ...(commands.underway === null
-                  ? [combinedClickable({ onClick: onPick, onLongClick: () => setHeld(true) })]
+                  ? [combinedClickable({ onClick: onPick, onLongClick: () => setHeld("actions") })]
                   : []),
                 ...(connection === "connected" ? [] : [alpha(DIMMED)]),
               ]}
             >
               <Row
                 verticalAlignment="center"
+                horizontalArrangement={{ spacedBy: 12 }}
                 modifiers={[
                   fillMaxWidth(),
                   defaultMinSize({ minHeight: ROW_HEIGHT }),
@@ -270,27 +375,48 @@ function SheetRow({
                 ]}
               >
                 <Column modifiers={[weight(1)]}>
-                  <Text maxLines={1} overflow="ellipsis" style={{ typography: "bodyLarge" }}>
-                    {row.workspace.name}
-                  </Text>
-                  <Text
-                    maxLines={1}
-                    overflow="ellipsis"
-                    style={{ typography: "bodyMedium" }}
-                    color={checked ? material.onPrimaryContainer : colors.secondaryText}
-                  >
-                    {detail}
-                  </Text>
+                  <Row verticalAlignment="center" horizontalArrangement={{ spacedBy: 8 }}>
+                    <Text
+                      maxLines={1}
+                      overflow="ellipsis"
+                      style={{ typography: "bodyLarge" }}
+                      modifiers={[weight(1)]}
+                    >
+                      {row.workspace.name}
+                    </Text>
+                    <Text
+                      maxLines={1}
+                      overflow="ellipsis"
+                      style={{ typography: "bodyMedium" }}
+                      color={secondary}
+                    >
+                      {row.machineName}
+                    </Text>
+                  </Row>
+                  <Row verticalAlignment="center" horizontalArrangement={{ spacedBy: 4 }}>
+                    {detail.kind === "worktree" && (
+                      <Icon
+                        source={branchIcon}
+                        tint={secondary}
+                        contentDescription={undefined}
+                        modifiers={[size(16, 16)]}
+                      />
+                    )}
+                    <Text
+                      maxLines={1}
+                      overflow="ellipsis"
+                      style={{ typography: "bodyMedium" }}
+                      color={secondary}
+                    >
+                      {second}
+                    </Text>
+                  </Row>
                 </Column>
                 {checked && <Icon source={checkIcon} contentDescription={text.current} />}
               </Row>
             </Surface>
           </DropdownMenu.Trigger>
-          <DropdownMenu.Items>
-            {item(text.newTab, commands.newTab)}
-            {item(text.renameWorkspace, commands.rename)}
-            {item(text.killWorkspace, commands.kill)}
-          </DropdownMenu.Items>
+          <DropdownMenu.Items>{held === "worktrees" ? worktreeItems : actions}</DropdownMenu.Items>
         </DropdownMenu>
       </SwipeRow.Content>
     </SwipeRow>

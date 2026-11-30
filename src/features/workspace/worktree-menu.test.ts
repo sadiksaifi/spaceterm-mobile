@@ -1,84 +1,66 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import type { Workspace, Worktree } from "@/shared/machines/model";
+import type { WorkspaceRow } from "@/features/home/model";
+import type { ConnectionState, Workspace, Worktree } from "@/shared/machines/model";
 
-import type { WorkspaceScreenProps } from "./props";
-import { headerTitle, worktreeMenu } from "./worktree-menu";
+import { rowDetail, worktreeMenu } from "./worktree-menu";
 
 const main: Worktree = { path: "~/api", name: "main" };
 const fix: Worktree = { path: "~/api-fix", name: "fix/login" };
 
-function workspace(extra: Partial<Workspace> = {}): Workspace {
-  return {
+function row(inRepository = true, connection: ConnectionState = "connected"): WorkspaceRow {
+  const workspace: Workspace = {
     id: "api",
     name: "api",
     directory: "~/api",
     terminalSessions: 0,
     tabs: [],
-    repository: null,
-    ...extra,
+    repository: inRepository ? { root: main.path, worktrees: [main, fix] } : null,
   };
+  return { key: "mac/api", machineId: "mac", machineName: "Mac", workspace, connection };
 }
 
-const repository = { root: main.path, worktrees: [main, fix] };
+const choices = (active: Worktree) =>
+  [main, fix].map((worktree) => ({ worktree, active: worktree === active }));
 
-/** The screen's props as far as the Worktree menu reads them. */
-function props(
-  ws: Workspace,
-  { connected = true, worktrees = [] as Worktree[], active = main } = {},
-): WorkspaceScreenProps {
-  return {
-    view: connected
-      ? { kind: "tabs", machine: { id: "mac", name: "Mac" }, workspace: ws }
-      : {
-          kind: "unreachable",
-          machine: { id: "mac", name: "Mac" },
-          workspace: ws,
-          state: "reconnecting",
-        },
-    commands: {
-      grid: {
-        worktrees: worktrees.map((worktree) => ({ worktree, active: worktree === active })),
-      },
-      pickWorktree: () => {},
-    },
-    onNewWorktree: () => {},
-    removal: { start: undefined },
-  } as unknown as WorkspaceScreenProps;
-}
+const handlers = () => ({
+  onPick: vi.fn(),
+  onNewWorktree: vi.fn(),
+  onRemoveWorktree: vi.fn(),
+});
 
-function titleOf(screen: WorkspaceScreenProps) {
-  return headerTitle(screen.view, worktreeMenu(screen));
-}
-
-describe("the header title", () => {
-  it("is the control that opens the Worktree menu in a repository", () => {
-    const title = titleOf(
-      props(workspace({ repository }), { worktrees: [main, fix], active: fix }),
-    );
-    expect(title.kind).toBe("pill");
-    if (title.kind !== "pill") return;
-    expect(title.name).toBe("api");
-    expect(title.menu.active).toBe(fix);
-    expect(title.menu.choices.map((choice) => choice.worktree.name)).toEqual(["main", "fix/login"]);
+describe("worktreeMenu", () => {
+  it("offers no Worktree submenu outside a Git repository", () => {
+    expect(worktreeMenu(row(false), [], handlers())).toBeNull();
   });
 
-  it("stays that control, its menu disabled, while the Machine is not connected", () => {
-    const title = titleOf(
-      props(workspace({ repository }), { connected: false, worktrees: [main, fix] }),
-    );
-    expect(title).toMatchObject({ kind: "pill", menu: { connected: false, active: main } });
+  it("picks another Worktree, and not the active one again", () => {
+    const actions = handlers();
+    const menu = worktreeMenu(row(), choices(main), actions)!;
+
+    expect(menu.choices.map((each) => each.active)).toEqual([true, false]);
+    expect(menu.choices[0].onPress).toBeUndefined();
+    menu.choices[1].onPress?.();
+    expect(actions.onPick).toHaveBeenCalledWith(fix);
   });
 
-  it("is the system's title outside a repository", () => {
-    expect(titleOf(props(workspace()))).toEqual({ kind: "plain", name: "api", subtitle: null });
+  it("removes any Worktree but the Main one", () => {
+    expect(worktreeMenu(row(), choices(main), handlers())!.removeWorktree.onPress).toBeUndefined();
+    expect(worktreeMenu(row(), choices(fix), handlers())!.removeWorktree.onPress).toBeDefined();
   });
 
-  it("is the system's title over the branch while the Machine lists no Worktrees", () => {
-    expect(titleOf(props(workspace({ repository, branch: "main" })))).toEqual({
-      kind: "plain",
-      name: "api",
-      subtitle: "main",
-    });
+  it("offers none of the Machine's actions while it is not connected", () => {
+    const menu = worktreeMenu(row(true, "reconnecting"), choices(fix), handlers())!;
+
+    expect(menu.choices.every((each) => each.onPress === undefined)).toBe(true);
+    expect(menu.newWorktree.onPress).toBeUndefined();
+    expect(menu.removeWorktree.onPress).toBeUndefined();
+  });
+});
+
+describe("rowDetail", () => {
+  it("names the active Worktree in a Git repository, else the directory", () => {
+    expect(rowDetail(row(), choices(fix))).toEqual({ kind: "worktree", text: "fix/login" });
+    expect(rowDetail(row(false), [])).toEqual({ kind: "directory", text: "~/api" });
   });
 });

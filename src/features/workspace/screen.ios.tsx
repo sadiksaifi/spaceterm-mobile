@@ -1,223 +1,242 @@
 import { Host } from "@expo/ui";
-import { ScrollView, VStack, ZStack } from "@expo/ui/swift-ui";
+import { Button, Image, Text, ZStack } from "@expo/ui/swift-ui";
 import {
+  accessibilityLabel,
+  background,
+  buttonStyle,
+  clipShape,
+  contentShape,
+  disabled,
+  font,
   frame,
-  ignoreSafeArea,
+  glassEffect,
+  lineLimit,
   padding,
-  scrollEdgeEffectStyle,
-  useScrollGeometryChange,
+  shapes,
+  strokeBorder,
 } from "@expo/ui/swift-ui/modifiers";
-import { Stack } from "expo-router";
-import { useRef, useState, type ReactNode } from "react";
-import { StyleSheet, useWindowDimensions } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Link } from "expo-router";
+import { use } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
 
-import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
 import { Unreachable } from "@/features/home/components/ios/states/unreachable";
-import { NavigationSubtitle } from "@/modules/navigation-subtitle";
+import type { SplitSide } from "@/shared/machines/model";
+import { useColors } from "@/shared/theme/colors";
 
-import { moves } from "./grid";
-import { splitOf } from "./layout";
-import type { WorkspaceScreenProps } from "./props";
-import { CardGrid, type Card } from "./components/ios/card-grid";
-import { HeaderPill } from "./components/ios/header-pill";
-import { PanesSheet } from "./components/ios/panes-sheet";
-import { RemovalAlertsView } from "./components/ios/removal-alerts";
-import { TabAlertsView } from "./components/ios/tab-alerts";
-import { BAR_HEIGHT, menuItem, WorkspaceBar } from "./components/ios/workspace-bar";
-import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
+import { CANVAS } from "./canvas";
+import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
+import { PaneSnapshot } from "./components/ios/pane-snapshot";
+import { BarInset, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
-import { useSwipeToClose } from "./swipe-close";
+import type { WorkspaceSession } from "./session";
+import { useTerminalColors } from "./terminal";
 import { text } from "./text";
-import { headerTitle, worktreeMenu } from "./worktree-menu";
 
-/** The bar's bottom edge sits this far into the bottom safe area, as the mockups place it. */
-const INTO_SAFE_AREA = 6;
-const MIN_BOTTOM = 16;
+/** The tile's metrics from the mockups. */
+const CORNER = 16;
+const CLOSE_SIZE = 30;
+const CLOSE_INSET = 8;
+/** The snapshot text in a tile, a little larger than a Home card's. */
+const TILE_SCALE = 1.2;
 
-export default function WorkspaceScreen(props: WorkspaceScreenProps) {
-  const { view, rows, row, commands, alerts } = props;
-  const insets = useSafeAreaInsets();
-  const [sheet, setSheet] = useState(false);
-  const scroll = useScrolled();
-  const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
-  const window = useWindowDimensions();
-  const barTop = window.height - bottom - BAR_HEIGHT;
-  const connected = view.kind === "tabs";
-  const panes = connected ? commands.panes : null;
-  const title = headerTitle(view, worktreeMenu(props));
-
-  // A system alert shows over the topmost view: an open sheet, else the screen. Each view always
-  // carries the alerts, so a sheet that closes leaves every view in place.
-  const alertsView = (active: boolean) => (children: ReactNode) => (
-    <RowAlertsView alerts={alerts} active={active}>
-      <TabAlertsView commands={commands} active={active}>
-        <RemovalAlertsView removal={props.removal} machine={row.machineName} active={active}>
-          {children}
-        </RemovalAlertsView>
-      </TabAlertsView>
-    </RowAlertsView>
-  );
-  const onScreen = !sheet && panes === null;
-  const cards: Card[] = commands.grid.tabs.map((tab) => {
-    const move = moves(commands.grid, tab);
-    return {
-      key: tab.id,
-      name: tab.name,
-      split: splitOf(tab.panes),
-      onPress: () => commands.openTab(tab),
-      closeLabel: text.closeTab,
-      asks: commands.asks(tab),
-      onClose: () => commands.closeTab(tab),
-      menu: (
-        <>
-          {menuItem(text.newTab, "plus.square.on.square", { onPress: commands.newTab })}
-          {menuItem(text.moveTabLeft, "arrow.left", {
-            onPress: move.left ? () => commands.moveTab(tab, -1) : undefined,
-          })}
-          {menuItem(text.moveTabRight, "arrow.right", {
-            onPress: move.right ? () => commands.moveTab(tab, 1) : undefined,
-          })}
-          {menuItem(text.closeTab, "xmark", { onPress: () => commands.closeTab(tab) }, true)}
-        </>
-      ),
-    };
-  });
-  // Each Workspace's own, as the screen stays mounted when it changes Workspace.
-  const swipes = useSwipeToClose(cards, commands.closing, row.key);
-
-  const content = connected ? (
-    // A hard edge under the header once the grid scrolls: the soft one barely covers it over a
-    // SwiftUI scroll view, so a card scrolled under it would cross the title. At rest the hard
-    // edge would draw a band and a line over nothing.
-    <ScrollView
-      modifiers={[
-        ...(scroll.modifier ? [scroll.modifier] : []),
-        scrollEdgeEffectStyle(scroll.scrolled ? "hard" : "soft", "top"),
-      ]}
-    >
-      <VStack modifiers={[padding({ top: 10, bottom: bottom + BAR_HEIGHT + 24 })]}>
-        <CardGrid screens={props.screens} swipes={swipes} />
-      </VStack>
-    </ScrollView>
-  ) : (
-    <Unreachable
-      view={{ kind: "unreachable", state: view.state, machine: view.machine }}
-      actions={{
-        onTryAgain: props.onTryAgain,
-        onMachineSettings: props.onMachineSettings,
-        onGetDesktop: () => {},
-      }}
+/**
+ * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars; a Tab
+ * of several as the canvas of their tiles; or the Machine's state while it is not connected.
+ */
+export default function CanvasScreen({ session }: { session: WorkspaceSession }) {
+  const { view, tab } = session;
+  const inset = use(BarInset);
+  const header = use(HeaderInset);
+  if (view.kind === "unreachable") {
+    return (
+      <Host style={[styles.fill, { marginBottom: inset }]}>
+        <Unreachable
+          view={{ kind: "unreachable", state: view.state, machine: view.machine }}
+          actions={{
+            onTryAgain: session.onTryAgain,
+            onMachineSettings: session.onMachineSettings,
+            onGetDesktop: () => {},
+          }}
+        />
+      </Host>
+    );
+  }
+  if (tab === null) return <View style={styles.fill} />;
+  if (tab.panes.length === 1) {
+    return (
+      <View style={[styles.single, { paddingTop: header + 8, paddingBottom: inset + 8 }]}>
+        <Snapshot session={session} paneId={tab.panes[0].id} scale={1.6} />
+      </View>
+    );
+  }
+  return (
+    <CanvasView
+      key={tab.id}
+      tab={tab}
+      onEmpty={() => session.pickSplit(null)}
+      renderTile={(props) => <Tile {...props} session={session} />}
     />
   );
+}
 
-  const body = (
-    // The grid starts below the header and scrolls under it; the bar sits in the bottom safe area.
-    <ZStack
-      alignment="bottom"
-      modifiers={[frame({ maxWidth: FILL, maxHeight: FILL }), ignoreSafeArea({ edges: "bottom" })]}
-    >
-      <WorkspaceBar
-        rows={rows}
-        selected={row.key}
-        alerts={alerts}
-        bottom={bottom}
-        onSwitch={props.onSwitch}
-        onWorkspaces={() => setSheet(true)}
-        onNewTab={connected ? commands.newTab : undefined}
+/** A Pane's snapshot in a rounded frame, as large as the view it is in. */
+function Snapshot({
+  session,
+  paneId,
+  scale,
+}: {
+  session: WorkspaceSession;
+  paneId: string;
+  scale: number;
+}) {
+  const colors = useColors();
+  const terminal = useTerminalColors();
+  return (
+    <Host style={styles.fill} ignoreSafeArea="all">
+      <ZStack
+        modifiers={[
+          frame({ maxWidth: FILL, maxHeight: FILL }),
+          background(terminal.background),
+          clipShape("roundedRectangle", CORNER),
+          strokeBorder({
+            content: colors.separator,
+            style: { lineWidth: 1 },
+            shape: "roundedRectangle",
+            cornerRadius: CORNER,
+          }),
+        ]}
       >
-        {content}
-      </WorkspaceBar>
-      <WorkspacesSheet
-        open={sheet}
-        onClose={() => setSheet(false)}
-        rows={rows}
-        selected={row.key}
-        alerts={alerts}
-        alertsView={alertsView(sheet)}
-        onSwitch={props.onSwitch}
-        onNewWorkspace={props.onNewWorkspace}
-      />
-      <PanesSheet
-        screens={props.screens}
-        tab={panes}
-        within={connected ? row.key : null}
-        commands={commands}
-        alertsView={alertsView(panes !== null && !sheet)}
-      />
-    </ZStack>
+        <PaneSnapshot screen={session.screens[paneId]} terminal={terminal} scale={scale} />
+      </ZStack>
+    </Host>
   );
+}
+
+/**
+ * A Pane's tile: its snapshot, with Close at the top right and its name under it. A tap zooms
+ * into the Pane's screen; touch and hold for Split Right and Split Down. While a split waits for
+ * its Pane, the half the new Pane takes shows over each tile, and a tap splits that Pane.
+ */
+function Tile({ tile, snapshotHeight, session }: TileProps & { session: WorkspaceSession }) {
+  const { pane } = tile;
+  const { tab, commands, picking } = session;
+  const closing = commands.closing(pane.id);
+  const snapshot = (
+    <View style={{ width: tile.width, height: snapshotHeight }}>
+      <Snapshot session={session} paneId={pane.id} scale={TILE_SCALE} />
+    </View>
+  );
+  const body =
+    picking !== null ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={pane.name}
+        onPress={() => session.split(pane, picking)}
+      >
+        {snapshot}
+        <SplitOverlay side={picking} width={tile.width} height={snapshotHeight} />
+      </Pressable>
+    ) : (
+      <Link href={session.paneHref(pane)} asChild>
+        <Link.Trigger withAppleZoom>
+          <Pressable accessibilityRole="button" accessibilityLabel={pane.name}>
+            {snapshot}
+          </Pressable>
+        </Link.Trigger>
+        <Link.Menu>
+          <Link.MenuAction
+            icon="rectangle.split.2x1"
+            disabled={closing}
+            onPress={() => session.split(pane, "right")}
+          >
+            {text.splitRight}
+          </Link.MenuAction>
+          <Link.MenuAction
+            icon="rectangle.split.1x2"
+            disabled={closing}
+            onPress={() => session.split(pane, "down")}
+          >
+            {text.splitDown}
+          </Link.MenuAction>
+        </Link.Menu>
+      </Link>
+    );
 
   return (
-    <>
-      {/* The swipe back starts above the bar only, so a swipe on the bar stays there. The title
-          names the screen in the back button of the screens above it. */}
-      <Stack.Screen
-        options={{
-          title: view.workspace.name,
-          gestureResponseDistance: { bottom: barTop },
-        }}
-      />
-      {/* With Worktrees, the title is a pill that opens their menu. Without, it is the system's,
-          with the branch under it. */}
-      {title.kind === "pill" ? (
-        <Stack.Title asChild>
-          <HeaderPill name={title.name} menu={title.menu} />
-        </Stack.Title>
-      ) : (
-        <Stack.Title>{title.name}</Stack.Title>
+    <View style={styles.fill}>
+      {body}
+      {picking === null && (
+        <Host style={styles.close} ignoreSafeArea="all">
+          <Button
+            onPress={() => tab && commands.closePane(tab, pane)}
+            modifiers={[
+              buttonStyle("plain"),
+              disabled(closing),
+              accessibilityLabel(`${text.closePane}, ${pane.name}`),
+            ]}
+          >
+            <Image
+              systemName="xmark"
+              modifiers={[
+                font({ size: 12, weight: "bold" }),
+                frame({ width: CLOSE_SIZE, height: CLOSE_SIZE }),
+                glassEffect({ glass: { variant: "regular", interactive: true }, shape: "circle" }),
+                contentShape(shapes.circle()),
+              ]}
+            />
+          </Button>
+        </Host>
       )}
-      <NavigationSubtitle text={title.kind === "plain" ? title.subtitle : null} />
-      <WorkspaceMenu {...props} />
-      <Host style={styles.fill}>{alertsView(onScreen)(body)}</Host>
-    </>
+      {/* The tile already says the name to VoiceOver. */}
+      <Host
+        style={styles.name}
+        ignoreSafeArea="all"
+        pointerEvents="none"
+        accessibilityElementsHidden
+      >
+        <Text
+          modifiers={[
+            font({ textStyle: "subheadline", weight: "medium" }),
+            lineLimit(1),
+            frame({ maxWidth: FILL, alignment: "leading" }),
+            padding({ horizontal: 4 }),
+          ]}
+        >
+          {pane.name}
+        </Text>
+      </Host>
+    </View>
   );
 }
 
-/** The Workspace menu: Rename Workspace and Kill Workspace. The Worktrees have their own menu. */
-function WorkspaceMenu({ view, row, alerts }: WorkspaceScreenProps) {
-  const connected = view.kind === "tabs";
-  const available = connected && alerts.underway.get(row.key) === undefined;
-  const { onRenameWorkspace, onKillWorkspace } = alerts.handlers;
+/** The half of a tile that Split Right or Split Down gives the new Pane. */
+function SplitOverlay({ side, width, height }: { side: SplitSide; width: number; height: number }) {
+  const colors = useColors();
+  const half = splitHalf(side, width, height);
+  const box = { left: half.x, top: half.y, width: half.width, height: half.height };
   return (
-    <Stack.Toolbar placement="right">
-      <Stack.Toolbar.Menu icon="ellipsis" accessibilityLabel={text.more}>
-        <Stack.Toolbar.MenuAction
-          icon="pencil"
-          disabled={!available || !onRenameWorkspace}
-          onPress={() => onRenameWorkspace?.(row)}
-        >
-          {text.renameWorkspace}
-        </Stack.Toolbar.MenuAction>
-        <Stack.Toolbar.MenuAction
-          icon="xmark"
-          destructive
-          disabled={!available || !onKillWorkspace}
-          onPress={() => onKillWorkspace?.(row)}
-        >
-          {text.killWorkspace}
-        </Stack.Toolbar.MenuAction>
-      </Stack.Toolbar.Menu>
-    </Stack.Toolbar>
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <View style={[styles.half, box, { backgroundColor: colors.tint }]} />
+      <View style={[styles.halfEdge, box, { borderColor: colors.tint }]} />
+    </View>
   );
 }
 
-/** Whether a scroll view has scrolled from where it first rested, with the modifier that tells. */
-function useScrolled() {
-  const [scrolled, setScrolled] = useState(false);
-  const rest = useRef<number | null>(null);
-  const modifier = useScrollGeometryChange(({ contentOffsetY }) => {
-    rest.current ??= contentOffsetY;
-    setScrolled(contentOffsetY > rest.current + 1);
-  });
-  return { scrolled, modifier };
-}
-
-/** Lets a frame take all the space its container offers, like SwiftUI's `.infinity`. */
 const FILL = Number.POSITIVE_INFINITY;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  single: { flex: 1, paddingHorizontal: CANVAS.side },
+  close: {
+    position: "absolute",
+    top: CLOSE_INSET,
+    right: CLOSE_INSET,
+    width: CLOSE_SIZE,
+    height: CLOSE_SIZE,
+  },
+  name: { position: "absolute", left: 0, right: 0, bottom: 0, height: CANVAS.label - 4 },
+  half: { position: "absolute", borderRadius: CORNER, opacity: 0.22 },
+  halfEdge: { position: "absolute", borderRadius: CORNER, borderWidth: 2 },
 });
 
-WorkspaceScreen satisfies typeof ScreenContract;
+CanvasScreen satisfies typeof ScreenContract;

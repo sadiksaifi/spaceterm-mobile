@@ -1,0 +1,24 @@
+import { Stack } from "expo-router";
+
+import WorkspaceFrame from "@/features/workspace/frame";
+import { paneOptions } from "@/features/workspace/pane-route";
+import { WorkspaceProvider } from "@/features/workspace/session";
+
+// The canvas sits under every Pane screen, so a link to a Pane zooms back out to its canvas.
+export const unstable_settings = { anchor: "index" };
+
+export default function WorkspaceLayout() {
+  return (
+    <WorkspaceProvider>
+      <WorkspaceFrame>
+        {/* The Workspace's header and bar stay as Pane screens come and go under them. */}
+        <Stack
+          screenOptions={{ headerShown: false, contentStyle: { backgroundColor: "transparent" } }}
+        >
+          <Stack.Screen name="index" options={{ animation: "none" }} />
+          <Stack.Screen name="pane/[paneId]" options={paneOptions} />
+        </Stack>
+      </WorkspaceFrame>
+    </WorkspaceProvider>
+  );
+}

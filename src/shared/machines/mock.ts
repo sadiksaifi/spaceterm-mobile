@@ -7,6 +7,7 @@ import type {
   InvitationReading,
   MachineClient,
   MachinesSnapshot,
+  NewPaneResult,
   NewTabResult,
   Pairing,
   PairingOutcome,
@@ -14,6 +15,7 @@ import type {
   PaneScreen,
   RunColor,
   ScreenRun,
+  SplitSide,
   Tab,
   Workspace,
   WorktreeContext,
@@ -166,12 +168,12 @@ export function createMockClient(
     changed();
   };
 
-  function shellPane(source: string | null) {
+  function shellPane(source: string | null, side: SplitSide = "right"): Pane {
     return {
       id: `p-new-${nextId++}`,
       name: "zsh",
       source,
-      side: "right" as const,
+      side,
       running: false,
       controlledElsewhere: false,
     };
@@ -288,15 +290,18 @@ export function createMockClient(
       );
     },
 
-    newPane: (machineId, { id: workspaceId }, { id: tabId }, source) => {
+    newPane: (machineId, { id: workspaceId }, { id: tabId }, source, side) => {
       const listed = workspaceOf(machineId, workspaceId);
       const target = listed?.workspace.tabs.find((candidate) => candidate.id === tabId);
-      if (listed === undefined || target === undefined || refuses("newPane")) return failed();
-      return done(() =>
+      if (listed === undefined || target === undefined || refuses("newPane")) {
+        return answer<NewPaneResult>({ kind: "failed" });
+      }
+      const added = shellPane(source.id, side);
+      return answer<NewPaneResult>({ kind: "done", pane: added.id }, () =>
         update(listed, (workspace) => ({
           ...workspace,
           tabs: workspace.tabs.map((each) =>
-            each.id === tabId ? { ...each, panes: [...each.panes, shellPane(source.id)] } : each,
+            each.id === tabId ? { ...each, panes: [...each.panes, added] } : each,
           ),
         })),
       );

@@ -30,6 +30,9 @@ export type Workspace = {
 /** The side of the Pane it was placed beside that a Pane takes. */
 export type PaneSide = "right" | "down" | "left" | "up";
 
+/** The sides New Pane can split a Pane to, as SpaceTerm Desktop splits them. */
+export type SplitSide = Extract<PaneSide, "right" | "down">;
+
 export type Pane = {
   id: string;
   /** The title a program set, else the command running, else the shell. */
@@ -175,6 +178,9 @@ export type WorktreeRemoval =
 /** What New Tab comes to: the Tab it opened, or a failure. */
 export type NewTabResult = { kind: "done"; tab: string } | { kind: "failed" };
 
+/** What New Pane comes to: the Pane it added, or a failure. */
+export type NewPaneResult = { kind: "done"; pane: string } | { kind: "failed" };
+
 /** What a view needs to name a Machine and open its settings. */
 export type MachineRef = { id: string; name: string };
 
@@ -301,16 +307,18 @@ export type MachineClient = {
     again: boolean,
   ) => Promise<NewTabResult>;
   /**
-   * Adds a Pane with a shell to `tab`, as its last Pane, split from `source`, one of its Panes.
-   * `again` is as for `newTab`, with the `source` of the New Pane that failed.
+   * Adds a Pane with a shell to `tab`, as its last Pane, split from `source`, one of its Panes,
+   * to `side` of it. `again` is as for `newTab`, with the `source` and `side` of the New Pane that
+   * failed.
    */
   newPane: (
     machineId: string,
     workspace: Workspace,
     tab: Tab,
     source: Pane,
+    side: SplitSide,
     again: boolean,
-  ) => Promise<CommandResult>;
+  ) => Promise<NewPaneResult>;
   /**
    * Moves `tab` just before or after `beside`, another Tab of its Worktree, in the order the
    * Machine keeps for every device.

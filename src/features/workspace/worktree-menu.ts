@@ -1,56 +1,63 @@
+import type { Control } from "@/features/home/actions";
+import type { WorkspaceRow } from "@/features/home/model";
 import type { Worktree } from "@/shared/machines/model";
 
 import type { WorktreeChoice } from "./grid";
-import type { WorkspaceScreenProps } from "./props";
 
-/** The Worktree menu, which the header's title opens: New Worktree, Remove Worktree, then the Worktrees. */
+/** A Workspaces sheet row's Worktree submenu: the Worktrees, then New and Remove Worktree. */
 export type WorktreeMenu = {
-  active: Worktree;
-  choices: readonly WorktreeChoice[];
-  /** A Workspace whose Machine is not connected shows the title without its menu. */
-  connected: boolean;
-  onPick: (choice: WorktreeChoice) => void;
+  /** The active Worktree's, checked, among the others. */
+  choices: readonly (WorktreeChoice & Control)[];
+  newWorktree: Control;
+  /** Unavailable for the Main Worktree. */
+  removeWorktree: Control;
+};
+
+export type WorktreeHandlers = {
+  onPick: (worktree: Worktree) => void;
   onNewWorktree: (() => void) | undefined;
-  /** Absent for the Main Worktree and while a removal is under way. */
+  /** Absent while a removal is under way on the Machine. */
   onRemoveWorktree: (() => void) | undefined;
 };
 
 /**
- * What the header's title shows. In a Workspace with Worktrees to pick, a control with the active
- * Worktree's name, which opens the Worktree menu; `name` is the Workspace's, for screen readers.
- * Elsewhere the system's title, with the branch under it when the Machine reports one. Home rows
- * leave the branch to this header.
+ * The Worktree submenu of `row`, whose Worktrees are `choices`; `null` for a Workspace outside a
+ * Git repository. A row whose Machine is not connected offers none of its Machine's actions.
  */
-export type HeaderTitle =
-  | { kind: "pill"; name: string; menu: WorktreeMenu }
-  | { kind: "plain"; name: string; subtitle: string | null };
-
-export function headerTitle(
-  view: WorkspaceScreenProps["view"],
-  menu: WorktreeMenu | null,
-): HeaderTitle {
-  const name = view.workspace.name;
-  return menu === null
-    ? { kind: "plain", name, subtitle: view.workspace.branch ?? null }
-    : { kind: "pill", name, menu };
+export function worktreeMenu(
+  row: WorkspaceRow,
+  choices: readonly WorktreeChoice[],
+  { onPick, onNewWorktree, onRemoveWorktree }: WorktreeHandlers,
+): WorktreeMenu | null {
+  const { repository } = row.workspace;
+  const active = choices.find((choice) => choice.active);
+  if (repository === null || active === undefined) return null;
+  const connected = row.connection === "connected";
+  const available = (handler: (() => void) | undefined): Control => ({
+    onPress: connected ? handler : undefined,
+  });
+  return {
+    choices: choices.map((choice) => ({
+      ...choice,
+      ...available(choice.active ? undefined : () => onPick(choice.worktree)),
+    })),
+    newWorktree: available(onNewWorktree),
+    removeWorktree: available(
+      active.worktree.path === repository.root ? undefined : onRemoveWorktree,
+    ),
+  };
 }
 
-/** The Worktree menu of a Workspace in a repository, or null outside one. */
-export function worktreeMenu({
-  view,
-  commands,
-  onNewWorktree,
-  removal,
-}: WorkspaceScreenProps): WorktreeMenu | null {
-  const choices = view.workspace.repository === null ? [] : commands.grid.worktrees;
+/**
+ * What a Workspaces sheet row says under its name: the active Worktree, with the branch glyph, in
+ * a Git repository; else the directory.
+ */
+export function rowDetail(
+  row: WorkspaceRow,
+  choices: readonly WorktreeChoice[],
+): { kind: "worktree" | "directory"; text: string } {
   const active = choices.find((choice) => choice.active);
-  if (active === undefined) return null;
-  return {
-    active: active.worktree,
-    choices,
-    connected: view.kind === "tabs",
-    onPick: ({ worktree }) => commands.pickWorktree(worktree),
-    onNewWorktree,
-    onRemoveWorktree: removal.start,
-  };
+  return active === undefined
+    ? { kind: "directory", text: row.workspace.directory }
+    : { kind: "worktree", text: active.worktree.name };
 }

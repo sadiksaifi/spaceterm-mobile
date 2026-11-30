@@ -1,6 +1,6 @@
 import type { JSX } from "react";
 
-import type { WorkspaceScreenProps } from "./props";
+import type { WorkspaceSession } from "./session";
 
-/** Implemented per platform in `screen.ios.tsx` and `screen.android.tsx`. */
-export default function WorkspaceScreen(props: WorkspaceScreenProps): JSX.Element;
+/** The selected Tab's canvas. Implemented per platform in `screen.ios.tsx` and `screen.android.tsx`. */
+export default function CanvasScreen(props: { session: WorkspaceSession }): JSX.Element;

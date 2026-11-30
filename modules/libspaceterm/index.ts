@@ -239,14 +239,18 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
     path: string | null,
     again: boolean,
   ): Promise<string | null>;
-  /** Adds a Pane beside `source`, one of the Tab's Panes. `again` is as for `newTab`. */
+  /**
+   * Adds a Pane to the right of `source`, one of the Tab's Panes, or below it with `down`. `again`
+   * is as for `newTab`. Resolves the new Pane, or `null`.
+   */
   newPane(
     machineId: string,
     workspaceId: string,
     tabId: string,
     source: string,
+    down: boolean,
     again: boolean,
-  ): Promise<boolean>;
+  ): Promise<string | null>;
   /** Moves the Tab just after `beside`, another Tab of its Worktree, or else just before it. */
   moveTab(
     machineId: string,

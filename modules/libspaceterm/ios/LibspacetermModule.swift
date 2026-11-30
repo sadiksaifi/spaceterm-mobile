@@ -205,9 +205,11 @@ public class LibspacetermModule: Module {
     }.runOnQueue(edits)
 
     AsyncFunction("newPane") {
-      (machineId: String, workspaceId: String, tabId: String, source: String, again: Bool) -> Bool in
+      (machineId: String, workspaceId: String, tabId: String, source: String, down: Bool, again: Bool)
+        -> String? in
       shared.newPane(
-        machineId: machineId, workspaceId: workspaceId, tabId: tabId, source: source, again: again)
+        machineId: machineId, workspaceId: workspaceId, tabId: tabId, source: source, down: down,
+        again: again)
     }.runOnQueue(edits)
 
     AsyncFunction("moveTab") {

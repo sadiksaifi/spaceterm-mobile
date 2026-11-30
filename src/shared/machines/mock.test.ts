@@ -391,15 +391,23 @@ describe("the mock client's Tabs", () => {
     expect(listedNow(client)?.terminalSessions).toBe(2);
   });
 
-  it("adds a Tab last and a Pane beside a Tab's last Pane", async () => {
+  it("adds a Tab last and a Pane last, on the side of its source it was split to", async () => {
     const client = createMockClient([{ ...mac, workspaces: [split] }]);
 
     const opened = await client.newTab("mac", split, null, false);
-    await client.newPane("mac", split, split.tabs[0], split.tabs[0].panes.at(-1)!, false);
+    const added = await client.newPane(
+      "mac",
+      split,
+      split.tabs[0],
+      split.tabs[0].panes.at(-1)!,
+      "down",
+      false,
+    );
 
     const tabs = listedNow(client)?.tabs ?? [];
     expect(opened.kind === "done" && tabs.at(-1)?.id).toBe(opened.kind === "done" && opened.tab);
-    expect(tabs[0].panes.at(-1)?.source).toBe("p2");
+    expect(added).toEqual({ kind: "done", pane: tabs[0].panes.at(-1)?.id });
+    expect(tabs[0].panes.at(-1)).toMatchObject({ source: "p2", side: "down" });
     expect(listedNow(client)?.terminalSessions).toBe(5);
   });
 

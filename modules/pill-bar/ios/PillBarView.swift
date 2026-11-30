@@ -36,6 +36,7 @@ final class PillBarProps: UIBaseViewProps {
   @Field var bottom: CGFloat = 0
   @Field var side: CGFloat = 0
   var onSelect = EventDispatcher()
+  var onReselect = EventDispatcher()
   var onAction = EventDispatcher()
   var onLeading = EventDispatcher()
   var onTrailing = EventDispatcher()
@@ -77,6 +78,8 @@ struct PillBarView: ExpoSwiftUI.View {
   private static let speed: CGFloat = 520
   /** How far new content comes in from the side. */
   private static let arrival: CGFloat = 56
+  /** A touch that moves less than this is a tap. */
+  private static let tap: CGFloat = 10
 
   /** Each pill's frame in the row. */
   @State private var frames: [String: CGRect] = [:]
@@ -332,6 +335,9 @@ struct PillBarView: ExpoSwiftUI.View {
         Button { pick(pill.key) } label: { name }
           .buttonStyle(.plain)
           .highPriorityGesture(slide)
+      } else if pill.actions.isEmpty {
+        Button { pick(pill.key) } label: { name }
+          .buttonStyle(.plain)
       } else {
         // A menu opens from the pill in place, where a context menu lifts the name off the bar.
         Menu { menu(pill) } label: { name } primaryAction: { pick(pill.key) }
@@ -424,6 +430,11 @@ struct PillBarView: ExpoSwiftUI.View {
         touch = Touch(start: value.startLocation.x, now: value.location.x)
       }
       .onEnded { value in
+        // A tap on the highlighted pill is its own event; a drag that ends on it is not.
+        if abs(value.translation.width) < Self.tap, abs(value.translation.height) < Self.tap {
+          props.onReselect()
+          return
+        }
         let touch = Touch(start: value.startLocation.x, now: value.location.x)
         guard let over = lens(from: touch)?.over else { return }
         pick(over)

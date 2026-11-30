@@ -13,7 +13,15 @@ import type {
 } from "@/shared/machines/model";
 
 import { answerCommand, expired, readCommands, toggled, useCommands } from "./command-store";
-import { closePaneStep, closeTabStep, gridView, pick, type GridState, type GridView } from "./grid";
+import {
+  closePaneStep,
+  closeTabStep,
+  gridView,
+  pick,
+  revealed,
+  type GridState,
+  type GridView,
+} from "./grid";
 import { useGridState } from "./grid-store";
 
 export type TabClient = Pick<MachineClient, "newTab" | "newPane" | "closeTab" | "closePane">;
@@ -64,6 +72,11 @@ export type TabCommands = {
   asks: (tab: Tab, pane?: Pane) => boolean;
   /** Remembers `tab` as the Tab used last, whose Worktree shows. */
   select: (tab: Tab) => void;
+  /**
+   * Shows `tab` as a link to one of its Panes asks: used last, in its Worktree, though the person
+   * picked another.
+   */
+  reveal: (tab: Tab) => void;
   newTab: () => void;
   /**
    * Splits `source` to its `side`. A split from a Pane screen of `tab`, or from `tab` while it has
@@ -451,6 +464,7 @@ export function useTabCommands({
       "close",
     select: (tab) =>
       updateGrid((grid) => (grid.used[0] === tab.id ? grid : remember(grid, tab.id))),
+    reveal: (tab) => updateGrid((grid) => revealed(workspace, grid, tab)),
     newTab,
     newPane: (tab, source, side) => newPane(tab, source, side),
     closeTab,

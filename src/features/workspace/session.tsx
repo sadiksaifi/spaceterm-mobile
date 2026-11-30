@@ -368,16 +368,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }
   const splitView: SplitView | null =
     focused && !sheet && tab !== null ? { tab: tab.id, pane: zoomed?.id ?? null } : null;
-  // What the Workspace shows at this moment: the Tab saved as selected now, which a Tab opened
-  // since this render may be, and the Pane screen on top now. `null` under a sheet, until it has
-  // gone all the way down, or a screen, or the Machine's state.
+  // What is saved as shown at this moment, which a Tab opened or a Pane screen taken up since
+  // this render may have changed.
+  const shownNow = () => {
+    const saved = views.get(machineId, workspaceId);
+    return shownView(saved, gridView(workspace, readGridState(key), saved.tab).tabs);
+  };
+  // What the Workspace shows at this moment: the Tab saved as selected now, and the Pane screen
+  // on top now. `null` under a sheet, until it has gone all the way down, or a screen, or the
+  // Machine's state.
   const viewNow = (): SplitView | null => {
     if (sheetUp.current || !navigation.isFocused()) return null;
     if (workspaceView(client.getSnapshot(), machineId, workspaceId, null).kind !== "tabs") {
       return null;
     }
-    const saved = views.get(machineId, workspaceId);
-    const selected = shownView(saved, gridView(workspace, readGridState(key), saved.tab).tabs).tab;
+    const selected = shownNow().tab;
     return selected && { tab: selected.id, pane: showingNow.current?.id ?? null };
   };
   /** Whether the Machine's latest list has the Pane `pane` in the Tab `tab`. */
@@ -445,9 +450,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Under another screen it waits, and settles again once the Workspace is on top.
   useEffect(() => {
     if (!connected || !focused) return;
-    const visible = commands.grid.tabs;
     views.update(machineId, workspaceId, (current) =>
-      settledView(current, shownView(current, visible), workspace.tabs),
+      settledView(current, shownNow(), workspace.tabs),
     );
   });
 
@@ -465,8 +469,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       ? departing
       : null;
   const showing = zoomed === undefined ? undefined : (zoomed?.id ?? null);
+  // The Pane screen on top that the Workspace has taken up as what it shows.
+  const adopted = useRef<string | null>(null);
+  /**
+   * Takes up the Pane screen of `id`, on top, as what the Workspace shows: its Tab zoomed into it.
+   * A link brings a screen the Workspace did not ask for, so the first time its Pane is listed its
+   * Tab is selected too, in its Worktree. After that the selected Tab is the person's. A Pane no
+   * Tab lists is not taken up: the Workspace takes its screen away.
+   */
+  const adopt = (id: string) => {
+    const owner = workspace.tabs.find((each) => each.panes.some((pane) => pane.id === id));
+    if (owner === undefined) return;
+    views.zoom(machineId, workspaceId, owner.id, id);
+    if (adopted.current === id) return;
+    adopted.current = id;
+    views.select(machineId, workspaceId, owner.id);
+    commands.reveal(owner);
+  };
   const follow = useEffectEvent(() => {
     if (showing === undefined || !connected || !navigation.isFocused()) return;
+    // What is saved now: a Pane screen taken up in this commit, as a link's once its Machine
+    // lists it, is what the Workspace wants, though this render does not know it yet.
+    const wanted = shownNow().pane;
     if (showing === (wanted?.id ?? null)) {
       heading.current = undefined;
       return;
@@ -668,6 +692,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (next === null) {
         setHeld(null);
         setArriving(null);
+        adopted.current = null;
         // The shown Tab zooms out only as its zoomed Pane's screen leaves for the canvas. The
         // canvas coming back on top from another screen, or showing first as the Workspace comes
         // in, under the Pane it then restores, changes nothing.
@@ -680,9 +705,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       // A screen that grows out of its tile over the canvas is named once it moves. Any other is
       // named at once, as it comes in with the Tab or under a picture.
       if (left?.id !== next.id) setArriving(next.zooms && left === null ? next.id : null);
-      // A Pane no longer listed is not saved: the Workspace takes its screen away.
-      const owner = workspace.tabs.find((each) => each.panes.some(({ id }) => id === next.id));
-      if (owner !== undefined) views.zoom(machineId, workspaceId, owner.id, next.id);
+      adopt(next.id);
     },
     paneMoving: (id) => setArriving((now) => (now === id ? null : now)),
     paneIn: (id) => {

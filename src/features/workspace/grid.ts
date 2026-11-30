@@ -48,8 +48,7 @@ export function gridView(
     return { tabs, worktrees: [], active: null };
   }
   const listed = repository.worktrees;
-  const worktreeOf = (tab: Tab) =>
-    listed.find((worktree) => worktree.path === tab.worktree) ?? listed[0];
+  const worktreeOf = (tab: Tab) => worktreeIn(listed, tab);
   const picked = listed.find((worktree) => worktree.path === state.picked);
   const lastUsed = (state.used.length > 0 ? state.used : saved === null ? [] : [saved])
     .map((id) => tabs.find((tab) => tab.id === id))
@@ -66,6 +65,23 @@ export function gridView(
     worktrees: listed.map((worktree) => ({ worktree, active: worktree === active })),
     active,
   };
+}
+
+/** The Worktree among `listed`, which has one or more, that `tab` counts as being in. */
+function worktreeIn(listed: readonly Worktree[], tab: Tab): Worktree {
+  return listed.find((worktree) => worktree.path === tab.worktree) ?? listed[0];
+}
+
+/**
+ * `state` with `tab` shown, as a link to one of its Panes asks: used last, and its Worktree picked
+ * when the Workspace would show another one's Tabs. Returns `state` itself when nothing changes.
+ */
+export function revealed(workspace: Workspace, state: GridState, tab: Tab): GridState {
+  const next = state.used[0] === tab.id ? state : used(state, tab);
+  const { repository } = workspace;
+  if (repository === null || repository.worktrees.length === 0) return next;
+  if (gridView(workspace, next).tabs.some((each) => each.id === tab.id)) return next;
+  return pick(next, worktreeIn(repository.worktrees, tab).path);
 }
 
 /**

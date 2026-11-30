@@ -8,6 +8,8 @@ import {
   gridView,
   listedState,
   NO_GRID_STATE,
+  pick,
+  revealed,
   used,
   type GridState,
 } from "./grid";
@@ -139,5 +141,42 @@ describe("the Tabs a grid state remembers", () => {
     const before = state({ used: ["t1"] });
 
     expect(listedState(before, [tab("t1", MAIN), tab("t2", FIX)])).toBe(before);
+  });
+});
+
+describe("a Tab a link shows", () => {
+  const a = tab("a", MAIN);
+  const b = tab("b", FIX);
+  const listed = workspace([a, b, tab("c", MAIN)]);
+
+  it("shows its Worktree's Tabs, over the Tab used last", () => {
+    const next = revealed(listed, state({ used: ["a"] }), b);
+
+    expect(gridView(listed, next).active?.name).toBe("fix");
+    expect(next.used[0]).toBe("b");
+  });
+
+  it("shows its Worktree over the one the person picked", () => {
+    const next = revealed(listed, pick(state({ used: ["a"] }), MAIN), b);
+
+    expect(ids(gridView(listed, next).tabs)).toEqual(["b"]);
+  });
+
+  it("shows its Worktree over one picked whose Tab is on its way", () => {
+    const next = revealed(listed, state({ picked: PAIRING, expecting: "new" }), a);
+
+    expect(ids(gridView(listed, next).tabs)).toEqual(["a", "c"]);
+  });
+
+  it("picks nothing where its Worktree shows already, or outside a repository", () => {
+    expect(revealed(listed, state({ used: ["c"] }), a).picks).toBe(0);
+    const plain = workspace([tab("a", null), tab("b", null)], false);
+    expect(revealed(plain, state({}), plain.tabs[1])).toEqual(state({ used: ["b"] }));
+  });
+
+  it("changes nothing for the Tab used last in the Worktree that shows", () => {
+    const now = state({ used: ["b", "a"] });
+
+    expect(revealed(listed, now, b)).toBe(now);
   });
 });

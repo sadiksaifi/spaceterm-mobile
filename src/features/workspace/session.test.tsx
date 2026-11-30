@@ -908,3 +908,75 @@ describe("a link that opens the app on a Workspace", () => {
     expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a link that opens the app on a Pane", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+  const pops = () =>
+    mockNavigation.dispatch.mock.calls.filter(
+      ([action]) => (action as { type: string }).type === "POP",
+    );
+
+  it("stays on its Pane once the Machine's first list has it, with no zoom saved", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} }, "a2", true);
+    await act(async () => machine.publish(tabs));
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(session.tab?.id).toBe("t1");
+    expect(session.zoomed?.id).toBe("a2");
+  });
+
+  it("selects the Pane's own Tab over the one saved as selected, and its saved zoom", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: { t1: "a1" } }, "b2", true);
+    await act(async () => machine.publish(tabs));
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(session.tab?.id).toBe("t2");
+    expect(session.zoomed?.id).toBe("b2");
+  });
+
+  it("shows the Pane's own Worktree over the one its saved Tab is in", async () => {
+    const main = { path: "~/api", name: "main" };
+    const fix = { path: "~/api-fix", name: "fix" };
+    const listed = [
+      { ...tab("t1", "a1", "a2"), worktree: main.path },
+      { ...tab("t2", "b1", "b2"), worktree: fix.path },
+    ];
+    const machine = await open(listed, { tab: "t1", zoom: {} }, "b1", true);
+    await act(async () =>
+      machine.list("connected", [
+        { ...workspace(listed), repository: { root: main.path, worktrees: [main, fix] } },
+      ]),
+    );
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(session.commands.grid.active).toEqual(fix);
+    expect(session.tab?.id).toBe("t2");
+    expect(session.zoomed?.id).toBe("b1");
+  });
+
+  it("goes to the canvas when the Machine's first list has no such Pane", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} }, "gone", true);
+    await act(async () => machine.publish(tabs));
+    await settle();
+
+    expect(pops()).toHaveLength(1);
+    expect(session.tab?.id).toBe("t1");
+  });
+
+  it("leaves the Tab to the person once its Pane has been taken up", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} }, "b2", true);
+    await act(async () => machine.publish(tabs));
+    await act(async () => session.switchTab("t1"));
+    // The Machine lists the Pane anew, and its screen, still on top, reports itself again.
+    await act(async () =>
+      machine.publish(tabs.map((each) => tab(each.id, ...each.panes.map((pane) => pane.id)))),
+    );
+
+    expect(session.tab?.id).toBe("t1");
+  });
+});

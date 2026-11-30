@@ -32,7 +32,7 @@ final class PillBarProps: UIBaseViewProps {
  * Pills in a glass capsule, one of them highlighted, between optional round buttons. The pills
  * share the width when every name fits its share; otherwise each takes its name's width and the
  * row scrolls. A long name is cut short so that, at rest, the pills beside any pill still show. A
- * tap moves the highlight to a pill, and a tap on the highlighted pill reports a reselect. Under a
+ * tap moves the highlight to a pill, and a tap on the selected pill reports a reselect of it. Under a
  * finger the highlight lifts into a glass lens and the capsule takes the buttons' room. A drag
  * moves the lens with the finger over the row, and a finger near either side of the capsule
  * scrolls the row toward that side. The lens takes the width of the name under it, and the pill
@@ -279,7 +279,7 @@ struct PillBarView: ExpoSwiftUI.View {
       if pill.key == resting {
         // A touch goes to the slide, which tells a tap from a drag; the action is VoiceOver's and
         // Full Keyboard Access's activation, which is a tap.
-        Button { props.onReselect() } label: { name }
+        Button { reselect() } label: { name }
           .buttonStyle(.plain)
           .highPriorityGesture(slide)
       } else {
@@ -360,7 +360,7 @@ struct PillBarView: ExpoSwiftUI.View {
         let dragged = moved || Self.travelled(value)
         moved = false
         if !dragged {
-          props.onReselect()
+          reselect()
           return
         }
         let touch = Touch(start: value.startLocation.x, now: value.location.x)
@@ -378,6 +378,16 @@ struct PillBarView: ExpoSwiftUI.View {
     guard key != resting else { return }
     withAnimation(Self.motion) { picked = key }
     props.onSelect(["key": key])
+  }
+
+  /**
+   * A tap on the highlighted pill reselects it once it is the selected one. On a pill picked a
+   * moment ago, which `selected` has yet to follow, the tap is nothing: the pill is not selected
+   * yet, and it is picked already.
+   */
+  private func reselect() {
+    guard resting == props.selected else { return }
+    props.onReselect(["key": resting])
   }
 
   /**

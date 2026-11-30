@@ -160,7 +160,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
               side={SIDE}
               modifiers={[fillMaxSize()]}
               onSelect={session.switchTab}
-              onReselect={session.zoomOut}
+              onReselect={session.reselectTab}
             >
               <PillBar.Leading>
                 {barButton(stacksIcon, text.workspaces, session.openWorkspaces)}

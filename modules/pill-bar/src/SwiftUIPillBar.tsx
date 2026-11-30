@@ -25,8 +25,8 @@ export type PillBarProps = CommonViewModifierProps & {
   side?: number;
   /** A tap or a drag picked the pill `key`. */
   onSelect: (key: string) => void;
-  /** A tap on the selected pill. */
-  onReselect?: () => void;
+  /** A tap on the selected pill, `key`. */
+  onReselect?: (key: string) => void;
 };
 
 type NativeProps = CommonViewModifierProps & {
@@ -37,7 +37,7 @@ type NativeProps = CommonViewModifierProps & {
   bottom?: number;
   side?: number;
   onSelect: (event: { nativeEvent: { key: string } }) => void;
-  onReselect: () => void;
+  onReselect: (event: { nativeEvent: { key: string } }) => void;
   onLeading: () => void;
   onTrailing: () => void;
 };
@@ -66,7 +66,7 @@ export function PillBar({
       leading={leading && native(leading)}
       trailing={trailing && native(trailing)}
       onSelect={({ nativeEvent }) => onSelect(nativeEvent.key)}
-      onReselect={() => onReselect?.()}
+      onReselect={({ nativeEvent }) => onReselect?.(nativeEvent.key)}
       onLeading={() => leading?.onPress()}
       onTrailing={() => trailing?.onPress()}
     />

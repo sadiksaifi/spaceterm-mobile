@@ -131,6 +131,12 @@ export type WorkspaceSession = {
    * Tab again zooms out of its Pane. Either ends a pending split.
    */
   switchTab: (id: string) => void;
+  /**
+   * A tap on the pill of the Tab `id` while the bar showed it selected: Zoom Out, if it is the
+   * selected Tab. The bar shows a Tab selected from the tap on its pill, before the Workspace
+   * has switched to it.
+   */
+  reselectTab: (id: string) => void;
   /** Ends a pending split, and zooms out of the Pane on screen. */
   zoomOut: () => void;
   /** Where a tile zooms in to. */
@@ -597,6 +603,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           views.get(other.machineId, other.workspace.id).tab,
         ).worktrees;
 
+  const zoomOut = () => {
+    setPicking(null);
+    setHeld(null);
+    commands.leaveView();
+    leaveZoomed();
+  };
+
   const session: WorkspaceSession = {
     machineId,
     workspaceId,
@@ -641,12 +654,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (tab !== null) commands.newPane(tab, source, side);
     },
     switchTab,
-    zoomOut: () => {
-      setPicking(null);
-      setHeld(null);
-      commands.leaveView();
-      leaveZoomed();
+    reselectTab: (id) => {
+      if (id === tab?.id) zoomOut();
     },
+    zoomOut,
     paneHref,
     onShow: (next) => {
       const left = showingNow.current;

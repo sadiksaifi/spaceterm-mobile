@@ -191,7 +191,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                   onPress: commands.newTab,
                 }}
                 onSelect={session.switchTab}
-                onReselect={session.zoomOut}
+                onReselect={session.reselectTab}
                 bottom={bottom}
                 side={SIDE}
               />

@@ -99,7 +99,7 @@ data class PillBarProps(
 
 data class PillSelectEvent(@Field val key: String = "") : Record
 
-class PillReselectEvent : Record
+data class PillReselectEvent(@Field val key: String = "") : Record
 
 /** The bar's height, that of the buttons beside the capsule. */
 private val HEIGHT = 56.dp
@@ -138,7 +138,7 @@ private val FLICK_DISTANCE = 16.dp
 fun FunctionalComposableScope.PillBarContent(
   props: PillBarProps,
   onSelect: (String) -> Unit,
-  onReselect: () -> Unit
+  onReselect: (String) -> Unit
 ) {
   val leading = findChildSlotView(view, "leading")
   val trailing = findChildSlotView(view, "trailing")
@@ -189,7 +189,7 @@ private fun Pills(
   pills: List<Pill>,
   selected: String,
   onSelect: (String) -> Unit,
-  onReselect: () -> Unit,
+  onReselect: (String) -> Unit,
   modifier: Modifier
 ) {
   val colors = MaterialTheme.colorScheme
@@ -449,7 +449,11 @@ private fun Pills(
                 .clickable(
                   role = Role.Tab,
                   // A tap on the selected pill is its own event; a drag that ends on it is not.
-                  onClick = { if (pill.key == resting) currentOnReselect() else pick(pill.key) }
+                  // A tap on a pill picked a moment ago, which `selected` has yet to follow, is
+                  // neither: the pill is not selected yet, and it is picked already.
+                  onClick = {
+                    if (pill.key == selected) currentOnReselect(pill.key) else pick(pill.key)
+                  }
                 )
                 .semantics { this.selected = pill.key == selected },
               contentAlignment = Alignment.Center

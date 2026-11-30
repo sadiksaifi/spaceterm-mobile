@@ -805,6 +805,33 @@ describe("Back, where Zoom Out was", () => {
   });
 });
 
+describe("a tap on a pill the bar shows selected", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+  const pops = () =>
+    mockNavigation.dispatch.mock.calls.filter(
+      ([action]) => (action as { type: string }).type === "POP",
+    );
+
+  it("zooms out of the selected Tab's Pane", async () => {
+    await open(tabs, view);
+    await act(async () => session.reselectTab("t1"));
+    await settle();
+
+    expect(pops()).toHaveLength(1);
+  });
+
+  // The bar shows a pill selected from its tap, before the Workspace has switched to its Tab.
+  it("leaves the selected Tab on its Pane when the pill is another Tab's", async () => {
+    await open(tabs, view);
+    await act(async () => session.reselectTab("t2"));
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(session.zoomed?.id).toBe("a1");
+  });
+});
+
 describe("a Pane screen told to leave", () => {
   const tabs = [tab("t1", "a1", "a2")];
   const pops = () =>

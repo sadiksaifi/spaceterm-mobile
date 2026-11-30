@@ -18,7 +18,7 @@ class PillBarModule : Module() {
         PillBarContent(
           props,
           onSelect = { key -> onPillSelect(PillSelectEvent(key)) },
-          onReselect = { onPillReselect(PillReselectEvent()) }
+          onReselect = { key -> onPillReselect(PillReselectEvent(key)) }
         )
       }
     }

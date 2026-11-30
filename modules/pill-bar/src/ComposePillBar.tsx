@@ -15,13 +15,13 @@ export type PillBarProps = PrimitiveBaseProps & {
   children?: ReactNode;
   /** A tap or a drag picked the pill `key`. */
   onSelect: (key: string) => void;
-  /** A tap on the selected pill. */
-  onReselect?: () => void;
+  /** A tap on the selected pill, `key`. */
+  onReselect?: (key: string) => void;
 };
 
 type NativeProps = Omit<PillBarProps, "onSelect" | "onReselect"> & {
   onPillSelect: (event: { nativeEvent: { key: string } }) => void;
-  onPillReselect: () => void;
+  onPillReselect: (event: { nativeEvent: { key: string } }) => void;
 };
 
 const NativePillBar = requireNativeView<NativeProps>("SpaceTermPillBar", "PillBarView");
@@ -44,7 +44,7 @@ export function PillBar({ modifiers, onSelect, onReselect, ...rest }: PillBarPro
       {...(modifiers ? createViewModifierEventListener(modifiers) : undefined)}
       {...rest}
       onPillSelect={({ nativeEvent }) => onSelect(nativeEvent.key)}
-      onPillReselect={() => onReselect?.()}
+      onPillReselect={({ nativeEvent }) => onReselect?.(nativeEvent.key)}
     />
   );
 }

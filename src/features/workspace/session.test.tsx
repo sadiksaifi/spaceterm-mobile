@@ -93,20 +93,19 @@ function deferred<T>() {
 }
 
 /** A Machine whose list changes only when the test publishes one, in a single snapshot. */
-function fakeClient(machineId: string, tabs: Tab[]) {
+function fakeClient(machineId: string, tabs: Tab[], cold = false) {
   let snapshot: MachinesSnapshot = { starting: false, machines: [] };
   const listeners = new Set<() => void>();
-  const publish = (next: Tab[], connection: ConnectionState = "connected") => {
-    const machine = {
-      id: machineId,
-      name: "MacBook Pro",
-      connection,
-      workspaces: [workspace(next)],
-    };
+  /** The Machine in `connection` with the list `workspaces`, or with none yet. */
+  const list = (connection: ConnectionState, workspaces: Workspace[] | null) => {
+    const machine = { id: machineId, name: "MacBook Pro", connection, workspaces };
     snapshot = { starting: false, machines: [machine as MachinesSnapshot["machines"][number]] };
     listeners.forEach((listener) => listener());
   };
-  publish(tabs);
+  const publish = (next: Tab[], connection: ConnectionState = "connected") =>
+    list(connection, [workspace(next)]);
+  if (cold) list("reconnecting", null);
+  else publish(tabs);
   const newTab = deferred<NewTabResult>();
   // The answer to each split, in order.
   const newPanes = [deferred<NewPaneResult>(), deferred<NewPaneResult>()];
@@ -125,7 +124,7 @@ function fakeClient(machineId: string, tabs: Tab[]) {
     connect: jest.fn(async () => {}),
     panePreviews: jest.fn(async () => ({})),
   } as unknown as MachineClient;
-  return { client, publish, newTab, newPane, newPanes };
+  return { client, publish, list, newTab, newPane, newPanes };
 }
 
 let machines = 0;
@@ -149,11 +148,13 @@ async function open(
   tabs: Tab[],
   view: { tab: string; zoom: Record<string, string> },
   onTop = view.zoom[view.tab] ?? "",
+  /** Whether the Machine has yet to connect and list anything, as when a link opens the app. */
+  cold = false,
 ) {
   const machineId = `mac-${(machines += 1)}`;
   Object.assign(mockParams, { machineId, paneId: onTop });
   mockStored = JSON.stringify({ [machineId]: { w: view } });
-  const fake = fakeClient(machineId, tabs);
+  const fake = fakeClient(machineId, tabs, cold);
   const tree = (): ReactNode => (
     <MachinesProvider client={fake.client}>
       <SavedViewsProvider>
@@ -539,5 +540,32 @@ describe("reconnecting under another screen", () => {
 
     expect(mockRouter.replace).toHaveBeenCalledTimes(1);
     expect(mockRouter.replace).toHaveBeenCalledWith(toPane("b1"));
+  });
+});
+
+describe("a link that opens the app on a Workspace", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: {} };
+
+  it("shows the Machine's state until its first list has the Workspace", async () => {
+    const machine = await open(tabs, view, "", true);
+    expect(session.view).toMatchObject({
+      kind: "unreachable",
+      state: "reconnecting",
+      workspace: { id: "w", name: "" },
+    });
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+
+    await act(async () => machine.publish(tabs));
+    expect(session.view).toMatchObject({ kind: "tabs", workspace: { name: "api" } });
+    expect(session.tab?.id).toBe("t1");
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+  });
+
+  it("leaves for Home once the Machine's first list has no such Workspace", async () => {
+    const machine = await open(tabs, view, "", true);
+    await act(async () => machine.list("connected", []));
+
+    expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
   });
 });

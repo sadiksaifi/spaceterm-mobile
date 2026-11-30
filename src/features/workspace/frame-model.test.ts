@@ -64,6 +64,21 @@ describe("headerText", () => {
     expect(headerText(session(null, null, view)).subtitle).toBe("Mac · Not connected");
   });
 
+  it("names the Machine over its state for a Workspace it has yet to list", () => {
+    const unnamed = { ...workspace, name: "" };
+    const view = {
+      kind: "unreachable",
+      machine,
+      workspace: unnamed,
+      state: "reconnecting",
+    } as const;
+
+    expect(headerText(session(null, null, view))).toEqual({
+      title: "Mac",
+      subtitle: "Reconnecting…",
+    });
+  });
+
   it("names the Pane over its Workspace on a Pane screen", () => {
     const shown = tab("a", "b");
 

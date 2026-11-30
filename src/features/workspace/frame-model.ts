@@ -21,7 +21,8 @@ export type HeaderText = { title: string; subtitle: string | null };
 /**
  * The Workspace over its Machine on the canvas, with the Machine's state while it is not
  * connected; the Pane over its Workspace on a Pane screen; and the split asked for, with what to
- * do next, while it waits for a Pane.
+ * do next, while it waits for a Pane. A Workspace its Machine has yet to list has no name, so the
+ * Machine is named over its state.
  */
 export function headerText({
   view,
@@ -36,6 +37,9 @@ export function headerText({
   }
   if (zoomed !== null) return { title: zoomed.name, subtitle: view.workspace.name };
   const machine = view.machine.name;
+  if (view.kind === "unreachable" && view.workspace.name === "") {
+    return { title: machine, subtitle: connectionStateText(view.state) };
+  }
   return {
     title: view.workspace.name,
     subtitle: view.kind === "tabs" ? machine : `${machine} · ${connectionStateText(view.state)}`,

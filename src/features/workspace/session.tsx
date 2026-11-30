@@ -52,7 +52,7 @@ export type ShownPane = { id: string; pane: Pane | null; leave: (animated: boole
 export type WorkspaceSession = {
   machineId: string;
   workspaceId: string;
-  view: Exclude<WorkspaceView, { kind: "gone" }>;
+  view: Exclude<WorkspaceView, { kind: "gone" | "awaited" }>;
   /** The Workspaces Home lists, in its order, for the Workspaces sheet. */
   rows: readonly WorkspaceRow[];
   /** The Workspace on screen, as a row of Home. */
@@ -157,9 +157,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // The Workspace as shown last, for a Machine that drops and keeps no list.
   const [last, setLast] = useState<{ key: string; workspace: Workspace } | null>(null);
   const kept = last?.key === key ? last.workspace : null;
-  const view = workspaceView(snapshot, machineId, workspaceId, kept);
+  const listed = workspaceView(snapshot, machineId, workspaceId, kept);
+  // A Workspace its Machine has yet to list shows the Machine's state, with nothing to name.
+  const view: Exclude<WorkspaceView, { kind: "awaited" }> =
+    listed.kind === "awaited"
+      ? { ...listed, kind: "unreachable", workspace: { ...EMPTY, id: workspaceId } }
+      : listed;
   const shownWorkspace = view.kind === "gone" ? kept : view.workspace;
-  if (view.kind !== "gone" && view.workspace !== kept) setLast({ key, workspace: view.workspace });
+  if (listed.kind !== "gone" && listed.kind !== "awaited" && listed.workspace !== kept) {
+    setLast({ key, workspace: listed.workspace });
+  }
   const workspace = shownWorkspace ?? EMPTY;
   const connected = view.kind === "tabs";
 
@@ -180,9 +187,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   ): boolean => {
     // What is listed as the content changes, not as it was picked: a Workspace gone meanwhile
     // would take this one's place only to leave for Home.
-    if (workspaceView(client.getSnapshot(), nextMachine, nextId, null).kind === "gone") {
-      return false;
-    }
+    const next = workspaceView(client.getSnapshot(), nextMachine, nextId, null).kind;
+    if (next === "gone" || next === "awaited") return false;
     // This Workspace's own place on the app's stack, which it may have left by now.
     const stack = navigation.getState();
     if (stack === undefined || !stack.routes.some((each) => each.key === route.key)) return false;

@@ -11,11 +11,17 @@ export type WorkspaceView =
   | { kind: "gone" }
   | { kind: "tabs"; machine: MachineRef; workspace: Workspace }
   /** The Machine is not connected. Its state shows in place of the Tabs. */
-  | { kind: "unreachable"; machine: MachineRef; workspace: Workspace; state: UnreachableState };
+  | { kind: "unreachable"; machine: MachineRef; workspace: Workspace; state: UnreachableState }
+  /**
+   * The Machine is not connected and has listed no Workspaces yet, as when a link opens the app:
+   * whether it has this one is not known. Its state shows until its list says.
+   */
+  | { kind: "awaited"; machine: MachineRef; state: UnreachableState };
 
 /**
  * The Workspace `workspaceId` of the Machine `machineId`. `kept` is the Workspace as the screen
- * showed it last, for a Machine that drops and keeps no list of its Workspaces.
+ * showed it last, for a Machine that drops and keeps no list of its Workspaces. Only a list that
+ * leaves the Workspace out, or the Machine being unpaired, says it is gone.
  */
 export function workspaceView(
   { machines }: MachinesSnapshot,
@@ -33,7 +39,10 @@ export function workspaceView(
       : { kind: "tabs", machine: ref, workspace: listed };
   }
   const workspace = listed ?? (machine.workspaces === null ? kept : null);
-  return workspace === null || workspace === undefined
-    ? { kind: "gone" }
-    : { kind: "unreachable", machine: ref, workspace, state: machine.connection };
+  if (workspace !== null && workspace !== undefined) {
+    return { kind: "unreachable", machine: ref, workspace, state: machine.connection };
+  }
+  return machine.workspaces === null
+    ? { kind: "awaited", machine: ref, state: machine.connection }
+    : { kind: "gone" };
 }

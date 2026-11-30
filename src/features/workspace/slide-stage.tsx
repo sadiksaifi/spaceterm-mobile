@@ -92,14 +92,23 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     );
   };
 
-  /** Takes a picture of what shows, and gives the layer it is in and the size it shows at. */
-  const take = async () => {
+  /**
+   * The move that took the picture now up, or `null` with none up. A later move's picture takes an
+   * earlier one's place, so a move that waits may start over a picture a later move took.
+   */
+  const pictured = useRef<number | null>(null);
+  /**
+   * Takes a picture of what shows for `move`, and gives the layer it is in and the size it shows
+   * at.
+   */
+  const take = async (move: number) => {
     const shown = size.current;
     if (source.current === null || shown === null) return null;
     const layer: Layer = moved.current === 0 ? 1 : 0;
     try {
       await rested.current[layer];
       await source.current.take(layer, running.current !== null);
+      pictured.current = move;
       return { layer, size: shown };
     } catch {
       // Nothing was copied, so no picture changed: the move happens with nothing over it.
@@ -153,26 +162,43 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const end = () =>
     void clear().then(() => {
       if (running.current !== null || waiting.size > 0) return;
+      pictured.current = null;
       if (moved.current !== null) rest(moved.current);
       moved.current = null;
       setSlide(null);
     });
-  /** `move` has come to nothing: it ends what is left unless another move is under way. */
+  /**
+   * `move` waits no more and starts nothing. A move that still waits keeps the picture up: it
+   * starts over that one, or takes its own over it. With none waiting, the picture up goes unless
+   * the move under way left it there: that move goes on without a picture, as this one took its
+   * place.
+   */
   const settle = (move: number) => {
     waiting.delete(move);
-    if (running.current === null && waiting.size === 0) end();
+    if (waiting.size > 0) return;
+    if (running.current === null) return end();
+    if (pictured.current === null || pictured.current === running.current) return;
+    pictured.current = null;
+    void clear();
   };
   /**
-   * `move` changes nothing more. Its picture, if it has one up, goes: a move under way goes on
-   * without a picture, as that picture took its place.
+   * Ends the move under way at once, as the content changed with no picture over it: its picture
+   * and its motion show what is no longer there, and the content would stay out of touch until
+   * that motion's end.
    */
-  const drop = (move: number, taken: unknown) => {
-    if (running.current !== null && taken !== null && !overtaken(move)) void clear();
-    settle(move);
+  const retire = () => {
+    if (running.current === null) return;
+    running.current = null;
+    pictured.current = null;
+    void clear();
+    if (moved.current !== null) rest(moved.current);
+    moved.current = null;
   };
   /** Starts `next`, the move `move` asked for, over its picture in `layer`, which is at rest. */
   const start = (move: number, layer: Layer, next: SlideMotion) => {
     waiting.delete(move);
+    // The picture up is this move's from here on, whichever move took it.
+    pictured.current = move;
     // The layer of the move before lost its picture as this one was taken.
     if (moved.current !== null && moved.current !== layer) rest(moved.current);
     moved.current = layer;
@@ -209,14 +235,15 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         const { move, decided } = ask();
         // The picture shows before `apply` changes the content, natively, so no frame shows the
         // change before the picture covers it.
-        void (direction === null ? Promise.resolve(null) : take()).then(async (taken) => {
+        void (direction === null ? Promise.resolve(null) : take(move)).then(async (taken) => {
           const changed = (await mayApply(move)) && apply() !== false;
           decided(changed);
           if (changed && direction !== null && taken !== null && !overtaken(move)) {
             start(move, taken.layer, { kind: "slide", direction, size: taken.size });
             return;
           }
-          drop(move, taken);
+          if (changed && taken === null) retire();
+          settle(move);
         });
       },
       zoomOut: (pane, fit, apply) => {
@@ -225,11 +252,12 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           const tile = tiles.get(pane);
           return tile === undefined ? Promise.resolve(null) : measureFrom(content.current, tile);
         };
-        void take().then(async (taken) => {
+        void take(move).then(async (taken) => {
           // A later move that changed the content has taken the Pane screen's place already.
           const applies = await mayApply(move);
           if (applies) apply(taken !== null);
           decided(applies);
+          if (applies && taken === null) retire();
           if (!applies || taken === null) return settle(move);
           // The Pane screen goes at once, natively, a few frames from now. The canvas under it is
           // then put in the window and drawn. The picture stays whole over all of that, and the

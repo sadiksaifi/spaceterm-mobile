@@ -258,6 +258,42 @@ describe("a slide", () => {
     expect(shown.sliding).toBe(false);
   });
 
+  it("ends the slide under way, and takes touch, when the next move's picture cannot be taken", async () => {
+    await renderStage();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+    expect(shown.sliding).toBe(true);
+
+    // The content changes with nothing over it: the first slide's picture shows what has gone.
+    mockFails = true;
+    await act(async () => move("right", () => void mockNative.push("apply")));
+    await runNative();
+    await runNative();
+    expect(mockNative).toEqual(["take", "apply", "clear", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("keeps the picture a waiting move slides over when a move asked after it changes nothing", async () => {
+    await renderStage();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+
+    // During the slide, a Tab is picked, and then a Workspace that has gone by its turn.
+    await act(async () => move("right", () => void mockNative.push("tab")));
+    await act(async () => move("down", () => false));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "take", "tab"]);
+    expect(shown.sliding).toBe(true);
+
+    await frames();
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "take", "tab", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
   it("takes away a picture when nothing changes", async () => {
     await renderStage();
     await act(async () => move("left", () => false));

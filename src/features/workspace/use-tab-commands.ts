@@ -106,6 +106,13 @@ export type TabCommands = {
  */
 const UNLISTED_FOR = 2000;
 
+/**
+ * How long after the Machine's answer a new Tab may go unlisted and still keep its Worktree
+ * showing. A Tab closed on the Machine before this device saw it is never listed: past this, the
+ * Workspace shows a Worktree that has Tabs.
+ */
+const UNLISTED_TAB_FOR = 5000;
+
 /** `expecting` while the Machine has not answered New Tab yet. */
 const PENDING = "";
 
@@ -267,6 +274,21 @@ export function useTabCommands({
     updateGrid((grid) => ({ ...grid, expecting: null }));
     showOpened(arrived);
   }, [arrived, updateGrid]);
+  // A Tab the Machine answered with and then never lists, as one closed there at once, stops
+  // holding its Worktree, which would show no Tab for as long.
+  const unlisted =
+    state.expecting !== null && state.expecting !== PENDING && arrived === null
+      ? state.expecting
+      : null;
+  useEffect(() => {
+    if (unlisted === null) return;
+    const timer = setTimeout(
+      () =>
+        updateGrid((grid) => (grid.expecting === unlisted ? { ...grid, expecting: null } : grid)),
+      UNLISTED_TAB_FOR,
+    );
+    return () => clearTimeout(timer);
+  }, [unlisted, updateGrid]);
 
   const change = (next: (local: Local) => Local) =>
     setStored((all) => ({ ...all, [key]: next(all[key] ?? NO_LOCAL) }));

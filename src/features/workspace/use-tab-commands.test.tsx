@@ -405,6 +405,44 @@ describe("picking a Worktree", () => {
     expect(result.current.grid.active?.name).toBe("fix");
   });
 
+  // The Machine closed the new Tab, as from the desktop, before it listed it to this device.
+  it("goes back to a Worktree with Tabs when the new Tab is still not listed after a while", async () => {
+    jest.useFakeTimers();
+    try {
+      const { result, rerender } = await render({});
+      await act(async () => result.current.pickWorktree({ path: FIX, name: "fix" }));
+      expect(result.current.grid.active?.name).toBe("fix");
+      expect(result.current.grid.tabs).toEqual([]);
+
+      // Later lists have the Tabs of the other Worktree only.
+      await rerender({ listed: workspace([idle, busy]) });
+      await act(async () => jest.advanceTimersByTime(4900));
+      expect(result.current.grid.active?.name).toBe("fix");
+
+      await act(async () => jest.advanceTimersByTime(200));
+      expect(result.current.grid.active?.name).toBe("main");
+      expect(result.current.grid.tabs.map((each) => each.id)).toEqual(["idle", "busy"]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("shows the new Tab that is listed within that while", async () => {
+    jest.useFakeTimers();
+    try {
+      const { result, rerender, onOpened } = await render({});
+      await act(async () => result.current.pickWorktree({ path: FIX, name: "fix" }));
+      await act(async () => jest.advanceTimersByTime(4000));
+      await rerender({ listed: workspace([idle, busy, tab("new", undefined, FIX)]) });
+      await act(async () => jest.advanceTimersByTime(2000));
+
+      expect(onOpened).toHaveBeenCalledWith(expect.objectContaining({ id: "new" }));
+      expect(result.current.grid.tabs.map((each) => each.id)).toEqual(["new"]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("goes back to the Worktree it showed when the Tab cannot be opened", async () => {
     const { result } = await render({ newTab: async () => ({ kind: "failed" }) });
     const fix = { path: FIX, name: "fix" };

@@ -9,7 +9,11 @@ export type GridState = {
    * pick even when it came back to the Worktree picked before.
    */
   picks: number;
-  /** A Tab this device opened that the Machine has not listed yet. */
+  /**
+   * A Tab this device opened that the Machine has not listed yet. It keeps the picked Worktree
+   * showing while that Worktree has no Tab. `useTabCommands` lets go of it when the Tab is listed,
+   * or is still not listed some time after the Machine's answer.
+   */
   expecting: string | null;
   /** Tab ids, the one used last first. */
   used: readonly string[];

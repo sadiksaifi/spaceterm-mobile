@@ -19,6 +19,8 @@ let mockEnd: (finished: boolean) => void = () => {};
 let mockMotions = 0;
 /** Whether the next picture cannot be taken, as when the system copies only part of the views. */
 let mockFails = false;
+/** How each slide started: from rest, or at speed. */
+const mockCurves: string[] = [];
 
 jest.mock("@/modules/still", () => {
   const { useImperativeHandle } = jest.requireActual<typeof import("react")>("react");
@@ -65,13 +67,14 @@ jest.mock("react-native-reanimated", () => {
   return {
     __esModule: true,
     default: { View: MockView },
-    Easing: { inOut: (curve: unknown) => curve, cubic: () => 0 },
+    Easing: { inOut: () => "from rest", cubic: () => 0, bezier: () => "at speed" },
     cancelAnimation: () => {},
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
-    withTiming: (to: number, _config: unknown, done: (finished: boolean) => void) => {
+    withTiming: (to: number, config: { easing?: string }, done: (finished: boolean) => void) => {
       mockEnd = done;
       mockMotions += 1;
+      if (config.easing !== undefined) mockCurves.push(config.easing);
       return to;
     },
     withSpring: (to: number, _config: unknown, done: (finished: boolean) => void) => {
@@ -141,6 +144,7 @@ beforeEach(() => {
   mockPending.length = 0;
   mockMotions = 0;
   mockFails = false;
+  mockCurves.length = 0;
 });
 
 describe("a slide", () => {
@@ -246,6 +250,24 @@ describe("a slide", () => {
     await runNative();
     expect(mockLayers).toEqual([0, 1, 0]);
     expect(mockNative).toEqual(["take", "take", "take"]);
+  });
+
+  it("starts from rest, and at speed where it takes over from a slide under way", async () => {
+    await renderStage();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+    // The second Tab is tapped while the first slide moves, the third once the second has ended.
+    await act(async () => move("right", () => {}));
+    await runNative();
+    await frames();
+    await act(async () => mockEnd(true));
+    await runNative();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+
+    expect(mockCurves).toEqual(["from rest", "at speed", "from rest"]);
   });
 
   it("changes the content with nothing over it when the picture cannot be taken", async () => {

@@ -30,8 +30,15 @@ import { slideStart } from "./slide";
 import { shownTile, shrinkFrame, SHRINK_DIM } from "./zoom-out";
 
 /** A Tab switch slides across the width, quicker than a Workspace switch slides down the height. */
-const TAB_SLIDE = { duration: 260, easing: Easing.inOut(Easing.cubic) };
-const WORKSPACE_SLIDE = { duration: 380, easing: Easing.inOut(Easing.cubic) };
+const TAB_SLIDE = 260;
+const WORKSPACE_SLIDE = 380;
+const FROM_REST = Easing.inOut(Easing.cubic);
+/**
+ * A slide that takes over from a move under way starts at speed. From rest, the curve above moves
+ * the content by less than a hundredth of its way in its first 35 ms, which after a move that was
+ * cut short reads as the content stopping.
+ */
+const TAKEN_OVER = Easing.bezier(0.3, 0.15, 0.25, 1);
 /**
  * The system's zoom out, measured on iOS 26: a critically damped spring of about 25 rad/s, at rest
  * in about 0.3 s. The tile's Close button then fades in over the picture's last place.
@@ -239,7 +246,8 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           const changed = (await mayApply(move)) && apply() !== false;
           decided(changed);
           if (changed && direction !== null && taken !== null && !overtaken(move)) {
-            start(move, taken.layer, { kind: "slide", direction, size: taken.size });
+            const interrupts = running.current !== null;
+            start(move, taken.layer, { kind: "slide", direction, size: taken.size, interrupts });
             return;
           }
           if (changed && taken === null) retire();
@@ -363,9 +371,13 @@ function Stage({
     const motion =
       slide.kind === "shrink"
         ? null
-        : slide.direction === "left" || slide.direction === "right"
-          ? TAB_SLIDE
-          : WORKSPACE_SLIDE;
+        : {
+            duration:
+              slide.direction === "left" || slide.direction === "right"
+                ? TAB_SLIDE
+                : WORKSPACE_SLIDE,
+            easing: slide.interrupts ? TAKEN_OVER : FROM_REST,
+          };
     const done = (finished?: boolean) => {
       "worklet";
       if (finished) scheduleOnRN(onEnd, move);

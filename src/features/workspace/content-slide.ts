@@ -26,7 +26,13 @@ export type TileFit = { anchor: number; scale: number };
  */
 export type Slide = { move: number; layer: Layer } & SlideMotion;
 export type SlideMotion =
-  | { kind: "slide"; direction: SlideDirection; size: Size }
+  | {
+      kind: "slide";
+      direction: SlideDirection;
+      size: Size;
+      /** Whether it takes over from a move under way, so it starts at speed, not from rest. */
+      interrupts: boolean;
+    }
   | { kind: "shrink"; size: Size; tile: Rect | null; fit: TileFit };
 
 /**

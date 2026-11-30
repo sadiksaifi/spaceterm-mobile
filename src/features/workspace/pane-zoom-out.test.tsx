@@ -141,7 +141,7 @@ jest.mock("react-native-reanimated", () => {
         return <MockView {...props} />;
       },
     },
-    Easing: { inOut: (curve: unknown) => curve, cubic: () => 0 },
+    Easing: { inOut: (curve: unknown) => curve, cubic: () => 0, bezier: () => 0 },
     FadeOut: { duration: () => ({}) },
     LinearTransition: { duration: () => ({}) },
     LayoutAnimationConfig: ({ children }: { children: ReactNode }) => children,

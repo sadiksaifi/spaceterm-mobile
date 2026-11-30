@@ -1,25 +1,35 @@
 diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
-index 5da11964f5932cb44e1131c44a2480803c0a62b5..24c78d64b27eb36f5ae224b87c68b5ef98664709 100644
+index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08d45eff33 100644
 --- a/ios/RNSScreenStack.mm
 +++ b/ios/RNSScreenStack.mm
-@@ -261,6 +261,8 @@ @implementation RNSScreenStackView {
+@@ -261,6 +261,18 @@ @implementation RNSScreenStackView {
    RNSPercentDrivenInteractiveTransition *_interactionController;
    __weak RNSScreenStackManager *_manager;
    BOOL _updateScheduled;
-+  // When the transition under way started, for a zoom that has settled before UIKit ends it.
-+  CFTimeInterval _transitionStart;
++  // Which scheduled update may run: a timer or completion left from an earlier one finds a newer value.
++  NSUInteger _updateGeneration;
++  // The animated transition under way, when it started, and whether a gesture has driven it.
++  __weak id<UIViewControllerTransitionCoordinator> _shownCoordinator;
++  CFTimeInterval _shownStart;
++  BOOL _shownInteractive;
++  // The controller this stack pushed or popped last with animation, and whether it pushed it.
++  __weak UIViewController *_moved;
++  BOOL _movedIn;
++  // The controllers of the last transition this stack animated with an animator of its own.
++  __weak UIViewController *_customFrom;
++  __weak UIViewController *_customTo;
  }
  
  - (instancetype)initWithFrame:(CGRect)frame
-@@ -330,6 +332,7 @@ - (void)navigationController:(UINavigationController *)navigationController
+@@ -330,6 +342,7 @@ - (void)navigationController:(UINavigationController *)navigationController
        willShowViewController:(UIViewController *)viewController
                      animated:(BOOL)animated
  {
-+  _transitionStart = animated ? CACurrentMediaTime() : 0;
++  [self noteTransition:animated ? navigationController.transitionCoordinator : nil];
    if (![viewController.view isKindOfClass:[RNSScreenView class]] ||
        static_cast<RNSScreenView *>(viewController.view).isInvalidated) {
      // if the screen was already deleted by React, its config was already removed
-@@ -680,17 +683,34 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -680,17 +693,35 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    // When the transition is ongoing the property won't be updated immediatly. We therefore avoid
    // making any updated when transition is ongoing and schedule updates for when the transition
    // is complete.
@@ -34,11 +44,12 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..24c78d64b27eb36f5ae224b87c68b5ef
 +  if (coordinator != nil && !(settlesIn <= 0)) {
      if (!_updateScheduled) {
        _updateScheduled = YES;
++      NSUInteger generation = ++_updateGeneration;
        __weak RNSScreenStackView *weakSelf = self;
 -      [_controller.transitionCoordinator
 +      void (^update)(void) = ^{
 +        RNSScreenStackView *strongSelf = weakSelf;
-+        if (strongSelf == nil || !strongSelf->_updateScheduled) {
++        if (strongSelf == nil || !strongSelf->_updateScheduled || strongSelf->_updateGeneration != generation) {
 +          return;
 +        }
 +        strongSelf->_updateScheduled = NO;
@@ -58,26 +69,82 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..24c78d64b27eb36f5ae224b87c68b5ef
            }];
      }
      return;
-@@ -760,6 +780,26 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -721,6 +752,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+         // _UIParallaxDimmingView instead). At the moment of RN 0.74 we can't queue the unmounts for such situation
+         // either, so we need to turn off animations, when the view is not yet mounted, but it will appear after the
+         // transition of previous replacement.
++        [self noteMove:top in:YES];
+         [_controller setViewControllers:controllers animated:previousTop.view.window != nil];
+       } else {
+         // last top controller is no longer on stack
+@@ -738,6 +770,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+ #endif // !TARGET_OS_TV
+ 
+         [_controller setViewControllers:newControllers animated:NO];
++        [self noteMove:previousTop in:NO];
+         [_controller popViewControllerAnimated:YES];
+       }
+     } else if (![_controller.viewControllers containsObject:top]) {
+@@ -748,6 +781,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+       [newControllers removeLastObject];
+ 
+       [_controller setViewControllers:newControllers animated:NO];
++      [self noteMove:top in:YES];
+       [_controller pushViewController:top animated:YES];
+     } else {
+       // don't really know what this case could be, but may need to handle it
+@@ -760,6 +794,58 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    }
  }
  
++/// Notes the animated transition under way, or nil when the controllers change without one.
++- (void)noteTransition:(id<UIViewControllerTransitionCoordinator>)coordinator
++{
++  _shownCoordinator = coordinator;
++  _shownStart = CACurrentMediaTime();
++  _shownInteractive = coordinator.initiallyInteractive;
++  if (coordinator == nil) {
++    return;
++  }
++  __weak RNSScreenStackView *weakSelf = self;
++  __weak id<UIViewControllerTransitionCoordinator> weakCoordinator = coordinator;
++  [coordinator notifyWhenInteractionChangesUsingBlock:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
++    RNSScreenStackView *strongSelf = weakSelf;
++    if (strongSelf != nil && strongSelf->_shownCoordinator == weakCoordinator) {
++      strongSelf->_shownInteractive = YES;
++    }
++  }];
++}
++
++/// Notes the controller this stack is about to push, or pop when not `pushed`, with animation.
++- (void)noteMove:(UIViewController *)controller in:(BOOL)pushed
++{
++  _moved = controller;
++  _movedIn = pushed;
++}
++
 +/// How long until the zoom transition under way has settled on screen, 0 or less once it has, or NAN
-+/// when the transition is not a zoom, is driven by a gesture, or did not report its start.
++/// when the transition under way is not this stack's zoom from a tap, or a gesture has driven it.
 +- (NSTimeInterval)zoomSettlesIn:(id<UIViewControllerTransitionCoordinator>)coordinator
 +{
-+  if (coordinator == nil || coordinator.isInteractive || _transitionStart == 0) {
++  if (coordinator == nil || coordinator != _shownCoordinator || _shownInteractive || coordinator.isInteractive ||
++      coordinator.initiallyInteractive) {
++    return NAN;
++  }
++  UIViewController *from = [coordinator viewControllerForKey:UITransitionContextFromViewControllerKey];
++  UIViewController *to = [coordinator viewControllerForKey:UITransitionContextToViewControllerKey];
++  // UIKit zooms by the preference of the controller that moves: the pushed one, or the popped one.
++  UIViewController *moved = _movedIn ? to : from;
++  if (moved == nil || moved != _moved || (from == _customFrom && to == _customTo)) {
 +    return NAN;
 +  }
 +  if (@available(iOS 18.0, *)) {
-+    UIViewController *from = [coordinator viewControllerForKey:UITransitionContextFromViewControllerKey];
-+    UIViewController *to = [coordinator viewControllerForKey:UITransitionContextToViewControllerKey];
-+    if (from.preferredTransition == nil && to.preferredTransition == nil) {
++    if (moved.preferredTransition == nil) {
 +      return NAN;
 +    }
 +    // Measured on iOS 27: the zoom's last change of 10 or more gray levels, 0.47 s after it starts.
 +    static const NSTimeInterval kZoomSettled = 0.5;
-+    return _transitionStart + kZoomSettled - CACurrentMediaTime();
++    return _shownStart + kZoomSettled - CACurrentMediaTime();
 +  }
 +  return NAN;
 +}
@@ -85,3 +152,27 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..24c78d64b27eb36f5ae224b87c68b5ef
  - (void)updateContainer
  {
    NSMutableArray<UIViewController *> *pushControllers = [NSMutableArray new];
+@@ -848,15 +934,21 @@ - (void)layoutSubviews
+   }
+   BOOL shouldCancelDismiss = [self shouldCancelDismissFromView:(RNSScreenView *)fromVC.view
+                                                         toView:(RNSScreenView *)toVC.view];
++  id<UIViewControllerAnimatedTransitioning> animator = nil;
+   if (screen != nil &&
+       // when preventing the native dismiss with back button, we have to return the animator.
+       // Also, we need to return the animator when full width swiping even if the animation is not custom,
+       // otherwise the screen will be just popped immediately due to no animation
+       ((operation == UINavigationControllerOperationPop && shouldCancelDismiss) || _isFullWidthSwipingWithPanGesture ||
+        [RNSScreenStackAnimator isCustomAnimation:screen.stackAnimation] || _customAnimation)) {
+-    return [[RNSScreenStackAnimator alloc] initWithOperation:operation];
++    animator = [[RNSScreenStackAnimator alloc] initWithOperation:operation];
+   }
+-  return nil;
++  // Measured on iOS 27: UIKit asks for no animator when it zooms. One of ours means this transition is no zoom.
++  if (animator != nil) {
++    _customFrom = fromVC;
++    _customTo = toVC;
++  }
++  return animator;
+ }
+ 
+ - (void)cancelTouchesInParent

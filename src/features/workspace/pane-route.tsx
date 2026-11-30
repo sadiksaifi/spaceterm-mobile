@@ -1,18 +1,17 @@
 import type { NativeStackNavigationOptions, NativeStackNavigationProp } from "expo-router";
 import { useIsFocused, useLocalSearchParams, useNavigation, useRoute } from "expo-router";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { use, useEffect, useEffectEvent, useRef, useState } from "react";
+import { BackHandler } from "react-native";
 
-import { useSliding } from "./content-slide";
-
+import { useContentSlide, useSliding } from "./content-slide";
+import { HeaderInset } from "./frame-model";
 import PaneScreen from "./pane-screen";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
+import { PANE_TEXT_SCALE } from "./snapshot";
+import { paneTransition, zoomOutWay, type PaneLeaving } from "./zoom-out";
 
-/**
- * `leaving`: set as the Workspace takes the screen away at once, which then fades out, or goes at
- * once under a slide's picture.
- */
-type Params = { paneId: string; enter?: PaneEnter; leaving?: "fade" | "none" };
+type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
 
 /**
  * A Pane's screen, zoomed in from its tile. It reports itself to the Workspace as it comes on
@@ -20,7 +19,7 @@ type Params = { paneId: string; enter?: PaneEnter; leaving?: "fade" | "none" };
  * when: once its Pane closes, or its Tab is left with one Pane, or at once for a Pane already gone.
  */
 export default function PaneRoute() {
-  const { paneId } = useLocalSearchParams<Params>();
+  const { paneId, enter } = useLocalSearchParams<Params>();
   const session = useWorkspace();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
   const route = useRoute();
@@ -37,19 +36,33 @@ export default function PaneRoute() {
     sliding.current = isSliding;
   }, [isSliding]);
 
+  const slide = useContentSlide();
+  const header = use(HeaderInset);
+
+  const pop = () =>
+    navigation.dispatch({
+      type: "POP",
+      payload: { count: 1 },
+      source: route.key,
+      target: navigation.getState()?.key,
+    });
+  const popAs = (leaving: PaneLeaving) => {
+    navigation.setParams({ leaving } as never);
+    requestAnimationFrame(pop);
+  };
+  const zoomOut = () => {
+    const way = zoomOutWay(enter, process.env.EXPO_OS === "android" ? "android" : "ios");
+    if (way === "system") return pop();
+    if (way === "back") return popAs("zoom");
+    slide.zoomOut(paneId, { anchor: header, scale: PANE_TEXT_SCALE }, (covered) =>
+      popAs(covered ? "zoom" : "fade"),
+    );
+  };
   const leave = (animated: boolean) => {
-    const pop = () =>
-      navigation.dispatch({
-        type: "POP",
-        payload: { count: 1 },
-        source: route.key,
-        target: navigation.getState()?.key,
-      });
-    if (animated) return pop();
+    if (animated) return zoomOut();
     // It shows already what it leaves for, so the fade hides the screen under it drawing late. A
     // slide's picture hides it already, and the way out would show as the picture leaves.
-    navigation.setParams({ leaving: sliding.current ? "none" : "fade" } as never);
-    requestAnimationFrame(pop);
+    popAs(sliding.current ? "none" : "fade");
   };
   // Every Pane screen that comes on top reports itself, one whose Pane closed before it came in
   // too, so the Workspace takes it away.
@@ -59,6 +72,17 @@ export default function PaneRoute() {
   useEffect(() => {
     if (focused) show();
   }, [focused, listed]);
+  // Android's Back zooms out as Zoom Out does, unless the Machine's state covers the screen.
+  const back = useEffectEvent(() => {
+    if (session.view.kind !== "tabs") return false;
+    session.zoomOut();
+    return true;
+  });
+  useEffect(() => {
+    if (process.env.EXPO_OS !== "android" || !focused) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", back);
+    return () => subscription.remove();
+  }, [focused]);
   const shownIn = useEffectEvent(() => session.paneIn());
   useEffect(
     () =>
@@ -80,32 +104,12 @@ export default function PaneRoute() {
   return <PaneScreen session={session} pane={last} />;
 }
 
-/**
- * A Pane screen comes in as its link says: zoomed from its tile, from a split's side, faded in over
- * a screen that shows it already, or at once. One that comes in faded or at once shows what the
- * canvas under it showed, so on Android the canvas stays drawn under it: shown again, a screen
- * the system had put away draws a few frames late.
- */
+/** A Pane screen comes in and leaves as its link says: see `paneTransition`. */
 export function paneOptions({
   route,
 }: {
   route: { params?: object };
 }): NativeStackNavigationOptions {
   const { enter, leaving } = (route.params as Partial<Params> | undefined) ?? {};
-  const over = enter === "fade" || enter === "none";
-  return {
-    presentation: over && process.env.EXPO_OS === "android" ? "transparentModal" : "card",
-    animation:
-      leaving === "none"
-        ? "none"
-        : leaving === "fade" || enter === "fade"
-          ? "fade"
-          : enter === "none"
-            ? "none"
-            : enter === "right"
-              ? "slide_from_right"
-              : enter === "down"
-                ? "slide_from_bottom"
-                : "default",
-  };
+  return paneTransition(enter, leaving, process.env.EXPO_OS === "android" ? "android" : "ios");
 }

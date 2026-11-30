@@ -1,0 +1,94 @@
+import type { NativeStackNavigationOptions } from "expo-router";
+
+import type { Rect, Size } from "./content-slide";
+import type { PaneEnter } from "./session";
+
+/**
+ * How a Pane screen leaves, as the Workspace sets it just before: at once after a fade, at once
+ * under a slide's picture, or zooming out to the canvas however it came in.
+ */
+export type PaneLeaving = "fade" | "none" | "zoom";
+type Os = "ios" | "android";
+
+/**
+ * How Zoom Out takes a Pane screen that came in `enter` (`undefined`: zoomed from its tile) back
+ * to its canvas, so it reads as one however the screen came in:
+ * - `system`: the system zooms it back into the tile it came from.
+ * - `shrink`: on iOS another way in leaves no tile to zoom back into, so a picture of the page
+ *   shrinks into it as the screen goes at once.
+ * - `back`: Android goes back as from a screen that came from its tile.
+ */
+export function zoomOutWay(enter: PaneEnter | undefined, os: Os): "system" | "shrink" | "back" {
+  if (enter === undefined) return "system";
+  return os === "ios" ? "shrink" : "back";
+}
+
+/**
+ * A Pane screen comes in as its link says: zoomed from its tile, from a split's side, faded in over
+ * a screen that shows it already, or at once. One that comes in faded or at once shows what the
+ * canvas under it showed, so on Android the canvas stays drawn under it: shown again, a screen
+ * the system had put away draws a few frames late. Zooming out, it never goes the way it came in
+ * backward, and only one zoomed from its tile goes with the system's swipe.
+ */
+export function paneTransition(
+  enter: PaneEnter | undefined,
+  leaving: PaneLeaving | undefined,
+  os: Os,
+): Pick<NativeStackNavigationOptions, "presentation" | "gestureEnabled" | "animation"> {
+  const over = enter === "fade" || enter === "none";
+  const animation =
+    leaving === "zoom"
+      ? os === "android"
+        ? "default"
+        : "none"
+      : leaving === "none"
+        ? "none"
+        : leaving === "fade" || enter === "fade"
+          ? "fade"
+          : enter === "none"
+            ? "none"
+            : enter === "right"
+              ? "slide_from_right"
+              : enter === "down"
+                ? "slide_from_bottom"
+                : "default";
+  return {
+    presentation: over && os === "android" ? "transparentModal" : "card",
+    gestureEnabled: enter === undefined,
+    animation,
+  };
+}
+
+/** How dark the canvas is under a Pane screen as its zoom out starts, as the system draws it. */
+export const SHRINK_DIM = 0.26;
+/** The page's corners as the zoom out starts: about the screen's own. */
+const START_RADIUS = 55;
+/** A tile's corners, from the mockups. */
+export const TILE_CORNER = 16;
+
+/**
+ * A Pane screen's page of `size` shrinking into `tile`, `progress` of the way, 0 to 1: the part
+ * of the page from `anchor` down, `scale` times the tile's size, lands on the tile, as the
+ * system's zoom out lands it. `clip` is the part of the page that shows, with corners of
+ * `radius`; `picture` is where the page's top-left corner is, at `scale` of its size.
+ */
+export function shrinkFrame(
+  shape: { size: Size; tile: Rect; anchor: number; scale: number },
+  progress: number,
+): { clip: Rect; radius: number; picture: { x: number; y: number; scale: number } } {
+  "worklet";
+  const { size, tile, anchor } = shape;
+  const mix = (from: number, to: number) => from + (to - from) * progress;
+  const scale = mix(1, 1 / shape.scale);
+  return {
+    clip: {
+      x: mix(0, tile.x),
+      y: mix(0, tile.y),
+      width: mix(size.width, tile.width),
+      height: mix(size.height, tile.height),
+    },
+    radius: mix(START_RADIUS, TILE_CORNER),
+    // The anchor, the top-left corner of the part that lands on the tile, moves to the tile's.
+    picture: { x: mix(0, tile.x), y: mix(anchor, tile.y) - anchor * scale, scale },
+  };
+}

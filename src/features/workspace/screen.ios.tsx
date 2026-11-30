@@ -26,15 +26,17 @@ import { useColors } from "@/shared/theme/colors";
 import { CANVAS } from "./canvas";
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
+import { useZoomTarget } from "./content-slide";
 import { BarInset, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { PANE_TEXT_SCALE, TILE_TEXT, type SnapshotText } from "./snapshot";
 import { useTerminalColors } from "./terminal";
 import { text } from "./text";
+import { TILE_CORNER } from "./zoom-out";
 
 /** The tile's metrics from the mockups. */
-const CORNER = 16;
+const CORNER = TILE_CORNER;
 const CLOSE_SIZE = 30;
 const CLOSE_INSET = 8;
 /** Longer than the system's zoom out, which reports its end late. */
@@ -191,8 +193,10 @@ function Tile({
     return () => clearTimeout(timer);
   }, [touch]);
   const size = { width: tile.width, height: snapshotHeight };
+  // A Pane screen that came in another way than from this tile zooms out into it all the same.
+  const target = useZoomTarget(pane.id);
   const snapshot = (
-    <View style={size}>
+    <View ref={target} style={size} collapsable={false}>
       <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden />
     </View>
   );

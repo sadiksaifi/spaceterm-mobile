@@ -59,6 +59,10 @@ jest.mock("react-native-reanimated", () => {
       mockEnd = done;
       return to;
     },
+    withSpring: (to: number, _config: unknown, done: (finished: boolean) => void) => {
+      mockEnd = done;
+      return to;
+    },
   };
 });
 jest.mock("react-native-worklets", () => ({
@@ -148,6 +152,33 @@ describe("a slide", () => {
     await runNative();
     await runNative();
     expect(mockNative).toEqual(["take", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+});
+
+describe("a zoom out", () => {
+  it("covers the Pane screen's leaving with its picture, which goes once the zoom out ends", async () => {
+    await renderStage();
+    const covered: boolean[] = [];
+    await act(async () =>
+      shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, (picture) => {
+        covered.push(picture);
+        mockNative.push("leave");
+      }),
+    );
+    await runNative();
+    expect(mockNative).toEqual(["take", "leave"]);
+    expect(covered).toEqual([true]);
+    // With no tile on the canvas to shrink into, it waits a few frames for one, then fades.
+    for (let frame = 0; frame < 8; frame += 1) {
+      await act(async () => jest.advanceTimersByTime(16));
+    }
+    expect(shown.sliding).toBe(true);
+
+    await frames();
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "leave", "clear"]);
     expect(shown.sliding).toBe(false);
   });
 });

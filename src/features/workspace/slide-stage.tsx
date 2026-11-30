@@ -5,6 +5,7 @@ import Animated, {
   Easing,
   useAnimatedStyle,
   useSharedValue,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
@@ -14,15 +15,26 @@ import { StillPicture, StillSource, type StillSourceRef } from "@/modules/still"
 import {
   SlideContext,
   type ContentSlide,
+  type Rect,
   type Size,
   type Slide,
   type StageState,
+  type ViewHandle,
 } from "./content-slide";
-import { slideStart, type SlideDirection } from "./slide";
+import { slideStart } from "./slide";
+import { shrinkFrame, SHRINK_DIM } from "./zoom-out";
 
 /** A Tab switch slides across the width, quicker than a Workspace switch slides down the height. */
 const TAB_SLIDE = { duration: 260, easing: Easing.inOut(Easing.cubic) };
 const WORKSPACE_SLIDE = { duration: 380, easing: Easing.inOut(Easing.cubic) };
+/**
+ * The system's zoom out, measured on iOS 26: a critically damped spring of about 25 rad/s, at rest
+ * in about 0.3 s. The tile's Close button then fades in over the picture's last place.
+ */
+const SHRINK = { stiffness: 625, damping: 50, mass: 1, overshootClamping: true };
+const SHRINK_FADE = { duration: 120 };
+/** A zoom out with no tile to shrink into fades. */
+const FADE = { duration: 200 };
 
 /**
  * Holds the Workspace's slides, for the session that switches Tabs and Workspaces and the frame
@@ -30,27 +42,30 @@ const WORKSPACE_SLIDE = { duration: 380, easing: Easing.inOut(Easing.cubic) };
  */
 export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const source = useRef<StillSourceRef>(null);
+  const content = useRef<ViewHandle>(null);
   const size = useRef<Size | null>(null);
+  const [tiles] = useState(() => new Map<string, ViewHandle>());
   const [slide, setSlide] = useState<Slide | null>(null);
   const offset = useSharedValue(ZERO);
   const progress = useSharedValue(0);
 
-  const take = async (direction: SlideDirection | null) => {
+  /** Takes a picture of what shows, and gives the size it shows at. */
+  const take = async () => {
     const shown = size.current;
-    if (direction === null || source.current === null || shown === null) return null;
+    if (source.current === null || shown === null) return null;
     try {
       await source.current.take();
-      return { direction, size: shown };
+      return shown;
     } catch {
       return null;
     }
   };
   const clear = () => source.current?.clear().catch(() => {}) ?? Promise.resolve();
-  /** Moves asked, the one sliding now, and whether its slide is under way. */
+  /** Moves asked, the one moving now, and whether its motion is under way. */
   const asked = useRef(0);
   const shown = useRef(0);
   const sliding = useRef(false);
-  // The picture, out of sight where the slide left it, goes before it comes back to its place.
+  // The picture, out of sight where the move left it, goes before it comes back to its place.
   const end = () =>
     void clear().then(() => {
       if (sliding.current || asked.current !== shown.current) return;
@@ -58,6 +73,15 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       progress.value = 0;
       setSlide(null);
     });
+  /** Starts `next`, the move `move` asked for, over its picture. */
+  const start = (move: number, next: Slide) => {
+    cancelAnimation(progress);
+    progress.value = 0;
+    offset.value = next.kind === "slide" ? slideStart(next.direction, next.size) : ZERO;
+    shown.current = move;
+    sliding.current = true;
+    setSlide(next);
+  };
 
   const value = {
     slide: {
@@ -65,27 +89,47 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         const move = (asked.current += 1);
         // The picture shows before `apply` changes the content, natively, so no frame shows the
         // change before the picture covers it.
-        void take(direction).then((next) => {
-          if (apply() !== false && next !== null) {
-            cancelAnimation(progress);
-            progress.value = 0;
-            offset.value = slideStart(next.direction, next.size);
-            shown.current = move;
-            sliding.current = true;
-            setSlide(next);
+        void (direction === null ? Promise.resolve(null) : take()).then((taken) => {
+          if (apply() !== false && direction !== null && taken !== null) {
+            start(move, { kind: "slide", direction, size: taken });
             return;
           }
-          // Nothing moves. A slide under way goes on, without this picture of it; one that ended
+          // Nothing moves. A move under way goes on, without this picture of it; one that ended
           // while this move waited ends now. A move asked since takes over from this one.
           if (asked.current !== move) return;
           shown.current = move;
           if (!sliding.current) end();
-          else if (next !== null) void clear();
+          else if (taken !== null) void clear();
+        });
+      },
+      zoomOut: (pane, fit, apply) => {
+        const move = (asked.current += 1);
+        // The tile's place, measured as the canvas lays it out under the Pane screen; a canvas
+        // that never showed lays it out only once it is on top, a frame or two after.
+        const place = () => {
+          const tile = tiles.get(pane);
+          return tile === undefined ? Promise.resolve(null) : measureFrom(content.current, tile);
+        };
+        void Promise.all([take(), place()]).then(async ([taken, early]) => {
+          apply(taken !== null);
+          if (taken === null) {
+            if (asked.current !== move) return;
+            shown.current = move;
+            if (!sliding.current) end();
+            return;
+          }
+          let tile = early;
+          for (let tries = 0; tile === null && tries < PLACE_TRIES; tries += 1) {
+            await nextFrame();
+            tile = await place();
+          }
+          start(move, { kind: "shrink", size: taken, tile, fit });
         });
       },
     } satisfies ContentSlide,
     stage: {
       source,
+      content,
       slide,
       offset,
       progress,
@@ -96,14 +140,33 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         if (asked.current === shown.current) end();
       },
     },
+    tiles,
   };
   return <SlideContext value={value}>{children}</SlideContext>;
 }
 
 const ZERO = { x: 0, y: 0 };
+/** Frames a zoom out waits for its tile's place, under its picture, before it fades instead. */
+const PLACE_TRIES = 6;
+
+const nextFrame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+
+/** Where `view` is in `from`, or `null` when either is not laid out. */
+function measureFrom(from: ViewHandle | null, view: ViewHandle): Promise<Rect | null> {
+  const window = (each: ViewHandle) =>
+    new Promise<Rect>((done) =>
+      each.measureInWindow((x, y, width, height) => done({ x, y, width, height })),
+    );
+  if (from === null) return Promise.resolve(null);
+  return Promise.all([window(from), window(view)]).then(([origin, place]) =>
+    place.width > 0 && place.height > 0
+      ? { ...place, x: place.x - origin.x, y: place.y - origin.y }
+      : null,
+  );
+}
 
 /**
- * The content between the header and the bar, which slides as `ContentSlideProvider` says. It
+ * The content between the header and the bar, which moves as `ContentSlideProvider` says. It
  * takes no touch while it moves.
  */
 export function SlideStage({ children }: { children: ReactNode }) {
@@ -114,21 +177,43 @@ export function SlideStage({ children }: { children: ReactNode }) {
 
 function Stage({ stage, children }: { stage: StageState; children: ReactNode }) {
   const { slide, progress, offset, onEnd } = stage;
+  const fade = useSharedValue(1);
+  const shape = useSharedValue<{ size: Size; tile: Rect; anchor: number; scale: number } | null>(
+    null,
+  );
+  const [bounds, setBounds] = useState<Size>({ width: 0, height: 0 });
   useEffect(() => {
-    if (slide === null) return;
+    if (slide === null) {
+      shape.value = null;
+      fade.value = 1;
+      return;
+    }
+    shape.value =
+      slide.kind === "shrink" && slide.tile !== null
+        ? { size: slide.size, tile: slide.tile, ...slide.fit }
+        : null;
     // The next content mounts in the frame after this one, and draws a frame or two late; the
-    // picture covers it until then, and the slide starts once the frames come steadily.
+    // picture covers it until then, and the move starts once the frames come steadily.
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        const timing =
-          slide.direction === "left" || slide.direction === "right" ? TAB_SLIDE : WORKSPACE_SLIDE;
-        progress.value = withTiming(1, timing, (finished) => {
+        const done = (finished?: boolean) => {
+          "worklet";
           if (finished) scheduleOnRN(onEnd);
-        });
+        };
+        if (slide.kind === "slide") {
+          const horizontal = slide.direction === "left" || slide.direction === "right";
+          progress.value = withTiming(1, horizontal ? TAB_SLIDE : WORKSPACE_SLIDE, done);
+        } else if (slide.tile === null) {
+          fade.value = withTiming(0, FADE, done);
+        } else {
+          progress.value = withSpring(1, SHRINK, (finished) => {
+            if (finished) fade.value = withTiming(0, SHRINK_FADE, done);
+          });
+        }
       });
     });
     return () => cancelAnimationFrame(frame);
-    // A slide starts once, as its picture shows.
+    // A move starts once, as its picture shows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slide]);
   const content = useAnimatedStyle(() => {
@@ -137,25 +222,67 @@ function Stage({ stage, children }: { stage: StageState; children: ReactNode }) 
       transform: [{ translateX: offset.value.x * left }, { translateY: offset.value.y * left }],
     };
   });
-  const picture = useAnimatedStyle(() => ({
-    transform: [
-      { translateX: -offset.value.x * progress.value },
-      { translateY: -offset.value.y * progress.value },
-    ],
+  const dim = useAnimatedStyle(() => ({
+    opacity: shape.value === null ? 0 : SHRINK_DIM * (1 - progress.value),
   }));
+  const clip = useAnimatedStyle(() => {
+    if (shape.value === null) return { left: 0, top: 0, right: 0, bottom: 0, borderRadius: 0 };
+    const { clip: rect, radius } = shrinkFrame(shape.value, progress.value);
+    const { width, height } = shape.value.size;
+    return {
+      left: rect.x,
+      top: rect.y,
+      right: width - rect.x - rect.width,
+      bottom: height - rect.y - rect.height,
+      borderRadius: radius,
+    };
+  });
+  const picture = useAnimatedStyle(() => {
+    if (shape.value === null) {
+      return {
+        opacity: fade.value,
+        transform: [
+          { translateX: -offset.value.x * progress.value },
+          { translateY: -offset.value.y * progress.value },
+          { scale: 1 },
+        ],
+      };
+    }
+    const { clip: rect, picture: place } = shrinkFrame(shape.value, progress.value);
+    const { width, height } = shape.value.size;
+    // A scale is about the view's center: the shift puts its top-left corner at `place`.
+    const shift = (1 - place.scale) / 2;
+    return {
+      opacity: fade.value,
+      transform: [
+        { translateX: place.x - rect.x - shift * width },
+        { translateY: place.y - rect.y - shift * height },
+        { scale: place.scale },
+      ],
+    };
+  });
   const onLayout = ({ nativeEvent }: LayoutChangeEvent) => {
-    stage.size.current = { width: nativeEvent.layout.width, height: nativeEvent.layout.height };
+    const { width, height } = nativeEvent.layout;
+    stage.size.current = { width, height };
+    setBounds({ width, height });
   };
   // The source takes the picture and shows it at once in the picture view inside it, over the
-  // content, before the content changes. The picture stays where the slide leaves it, out of
-  // sight, until it is cleared.
+  // content, before the content changes. The picture stays where the move leaves it, out of
+  // sight or faded, until it is cleared.
   return (
     <StillSource ref={stage.source} style={styles.stage} onLayout={onLayout} collapsable={false}>
-      <Animated.View style={[styles.fill, content]} pointerEvents={slide ? "none" : "auto"}>
+      <Animated.View
+        ref={stage.content}
+        style={[styles.fill, content]}
+        pointerEvents={slide ? "none" : "auto"}
+      >
         {children}
       </Animated.View>
-      <Animated.View style={[StyleSheet.absoluteFill, picture]} pointerEvents="none">
-        <StillPicture style={styles.fill} />
+      <Animated.View style={[StyleSheet.absoluteFill, styles.dim, dim]} pointerEvents="none" />
+      <Animated.View style={[styles.clip, clip]} pointerEvents="none">
+        <Animated.View style={[styles.picture, bounds, picture]}>
+          <StillPicture style={styles.fill} />
+        </Animated.View>
       </Animated.View>
     </StillSource>
   );
@@ -164,4 +291,7 @@ function Stage({ stage, children }: { stage: StageState; children: ReactNode }) 
 const styles = StyleSheet.create({
   stage: { flex: 1, overflow: "hidden" },
   fill: { flex: 1 },
+  dim: { backgroundColor: "black" },
+  clip: { position: "absolute", overflow: "hidden" },
+  picture: { position: "absolute", left: 0, top: 0 },
 });

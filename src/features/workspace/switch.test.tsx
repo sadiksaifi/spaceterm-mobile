@@ -164,11 +164,12 @@ const slide: ContentSlide = {
     slides.push(direction);
     apply();
   },
+  zoomOut: (_pane, _fit, apply) => apply(false),
 };
 
 function WorkspaceLayout() {
   return (
-    <SlideContext value={{ slide, stage: null }}>
+    <SlideContext value={{ slide, stage: null, tiles: null }}>
       <WorkspaceProvider>
         <Probe />
         <Stack screenOptions={{ headerShown: false }} />
@@ -344,6 +345,7 @@ describe("a Workspace left zoomed into a Pane", () => {
 
     // Zoom Out goes to the canvas under it.
     await act(async () => sessions.get("a")!.zoomOut());
+    await nextFrame();
     expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
   });
 
@@ -360,6 +362,7 @@ describe("a Workspace left zoomed into a Pane", () => {
 
     // Zoom Out goes to the canvas under it, and Back from there still leaves for Home.
     await act(async () => sessions.get("b")!.zoomOut());
+    await nextFrame();
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
     await act(async () => sessions.get("b")!.onBack());
     expect(screen).toHavePathname("/");

@@ -268,6 +268,38 @@ describe("Pane previews", () => {
     expect(result.current).toEqual({ x: screen("x0") });
   });
 
+  it("keeps what a Pane said through a read ahead of its starting shell, by one clock", async () => {
+    const none: PaneScreen = { session: "not-started", rows: [] };
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews.mockResolvedValueOnce({ x: none }).mockResolvedValue({ x: screen("") });
+    const getSnapshot = () => listing("starting", ["x"]);
+    await act(async () => readAhead({ panePreviews, getSnapshot }, "starting", ["x"]));
+    // Its shell starts, and the sheet reads the Workspace ahead again: live, with no text yet.
+    await act(async () => readAhead({ panePreviews, getSnapshot }, "starting", ["x"]));
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_FOR - FRESH_EVERY * 2);
+    });
+
+    // The Workspace shows: its Pane still says what it said, and its own read keeps that.
+    const { result, rerender } = await renderHook(
+      ({ told }: { told: string }) =>
+        usePanePreviews({ panePreviews }, "starting", ["x"], true, ["x"], told),
+      { initialProps: { told: "Terminal" } },
+    );
+    expect(result.current.x).toEqual(none);
+    await act(async () => {});
+    expect(result.current.x).toEqual(none);
+    // The reads start over, which does not start the clock again: the empty screen shows once
+    // the time is up from the first empty read.
+    await rerender({ told: "zsh" });
+    await act(async () => {});
+    expect(result.current.x).toEqual(none);
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY * 2);
+    });
+    expect(result.current.x).toEqual(screen(""));
+  });
+
   it.each([
     ["a Pane its Machine no longer lists", listing("closed", ["y"])],
     ["a Machine no longer paired", { starting: false, machines: [] }],

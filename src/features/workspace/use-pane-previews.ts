@@ -23,14 +23,24 @@ const blank = (screen: PaneScreen) =>
 const awaited = (screen: PaneScreen | undefined) => screen === undefined || blank(screen);
 
 /**
- * What a Pane shows for `read`, after `shown`. A Terminal Session that has just started has
- * nothing on its screen until its shell writes, some hundred milliseconds on. A Pane that said its
- * Session had not started, or had ended, keeps saying so until that text is there, so no empty
- * screen shows in between. That lasts while the Pane is `fresh`: past it, a Session that is live
+ * What a Pane shows for `read`, after `shown`, whichever read brought it: the shown Tab's own, or
+ * `readAhead`. A Terminal Session that has just started has nothing on its screen until its shell
+ * writes, some hundred milliseconds on. A Pane that said its Session had not started, or had
+ * ended, keeps saying so until that text is there, so no empty screen shows in between. That
+ * lasts `FRESH_FOR` from the first read that found the Session live and empty, by one clock a
+ * Pane, which only text or another state of the Session ends: past it, a Session that is live
  * and writes nothing shows its empty screen.
  */
-const settled = (read: PaneScreen, shown: PaneScreen | undefined, fresh: boolean) =>
-  fresh && shown !== undefined && shown.session !== "live" && blank(read) ? shown : read;
+function settled(key: string, read: PaneScreen, shown: PaneScreen | undefined, now: number) {
+  if (!blank(read)) {
+    emptySince.delete(key);
+    return read;
+  }
+  if (shown === undefined || shown.session === "live") return read;
+  const since = emptySince.get(key) ?? now;
+  emptySince.set(key, since);
+  return now - since < FRESH_FOR ? shown : read;
+}
 
 export type Screens = Readonly<Record<string, PaneScreen>>;
 
@@ -42,7 +52,12 @@ const NONE: Screens = {};
  * It holds only Panes a paired Machine lists: see `pruneScreens`.
  */
 const lastRead = new Map<string, PaneScreen>();
+/** When each Pane's Session was first read live and empty, while the Pane says what it said. */
+const emptySince = new Map<string, number>();
 const at = (machineId: string, pane: string) => `${machineId}/${pane}`;
+/** Whether the Pane still says what it said before its Session started. */
+const holds = (machineId: string, pane: string, now: number) =>
+  now - (emptySince.get(at(machineId, pane)) ?? -Infinity) < FRESH_FOR;
 
 /** Keeps the screens in `answer` of Panes in `listed`. */
 const remember = (machineId: string, answer: Screens, listed: ReadonlySet<string>) =>
@@ -69,6 +84,9 @@ export function pruneScreens(snapshot: MachinesSnapshot) {
   for (const each of lastRead.keys()) {
     if (!listed.has(each)) lastRead.delete(each);
   }
+  for (const each of emptySince.keys()) {
+    if (!listed.has(each)) emptySince.delete(each);
+  }
 }
 
 /**
@@ -81,7 +99,14 @@ export async function readAhead(
   panes: readonly string[],
 ) {
   if (panes.length === 0) return;
-  const answer = await client.panePreviews(machineId, panes).catch(() => NONE);
+  const read = await client.panePreviews(machineId, panes).catch(() => NONE);
+  const now = Date.now();
+  const answer = Object.fromEntries(
+    Object.entries(read).map(([id, screen]) => {
+      const key = at(machineId, id);
+      return [id, settled(key, screen, lastRead.get(key), now)];
+    }),
+  );
   remember(machineId, answer, listedBy(client.getSnapshot(), machineId));
 }
 
@@ -150,13 +175,18 @@ export function usePanePreviews(
         const more = first ? missing(ids) : [];
         const read = await panePreviews(machineId, [...ids, ...more]).catch(() => NONE);
         if (stopped) return;
-        const fresh = Date.now() - since < FRESH_FOR;
+        const now = Date.now();
         const answer = Object.fromEntries(
-          Object.entries(read).map(([id, screen]) => [id, settled(screen, shownNow(id), fresh)]),
+          Object.entries(read).map(([id, screen]) => [
+            id,
+            settled(at(machineId, id), screen, shownNow(id), now),
+          ]),
         );
         remember(machineId, answer, new Set(listedNow()));
         apply(answer);
-        const soon = fresh && ids.some((id) => awaited(read[id]));
+        // A Pane that still says what it said is read soon for as long as it does.
+        const fresh = now - since < FRESH_FOR;
+        const soon = ids.some((id) => awaited(read[id]) && (fresh || holds(machineId, id, now)));
         timer = setTimeout(() => next(false), soon ? FRESH_EVERY : PREVIEW_EVERY);
       });
     };

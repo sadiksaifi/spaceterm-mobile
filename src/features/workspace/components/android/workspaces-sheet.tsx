@@ -14,7 +14,6 @@ import {
   HorizontalDivider,
   Icon,
   ModalBottomSheet,
-  type ModalBottomSheetRef,
   Row,
   Surface,
   Text,
@@ -59,10 +58,20 @@ const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 196;
 
+/** How long the Workspace stands before its sheet is put together, closed: see `WorkspacesSheet`. */
+const WARM_AFTER = 1200;
+/** How long a closed sheet keeps what it showed, for a sheet asked for again at once. */
+const FRESH_AFTER = 800;
+
 /**
  * Search and New Workspace, then the Workspaces Home lists, with the one on screen filled and
  * checked. Picking a Workspace closes the sheet on it. Touch and hold a row for its menu, whose
  * Worktree item opens the row's Worktrees in its place.
+ *
+ * The sheet stays mounted, closed, between the times it is up. Put together only as it is asked
+ * for, its window and its rows take some hundred milliseconds before the sheet first moves. It is
+ * first mounted a moment after the Workspace, away from the Workspace's own way in, or as it is
+ * first asked for.
  */
 export function WorkspacesSheet({
   open,
@@ -74,94 +83,126 @@ export function WorkspacesSheet({
   /** The screen's snackbar, which shows here while the sheet covers the screen. */
   snackbar: ReactNode;
 }) {
-  // Closed, the sheet slides down before it leaves, however it was closed. Gone, it takes a
-  // switch to another Workspace again: the first one asked of it ran as it started down.
   const session = useWorkspace();
-  const [shown, setShown] = useState(open);
-  if (open && !shown) setShown(true);
-  const sheet = useRef<ModalBottomSheetRef>(null);
+  const material = useMaterialColors();
+  const [warm, setWarm] = useState(open);
+  if (open && !warm) setWarm(true);
+  useEffect(() => {
+    if (warm) return;
+    const timer = setTimeout(() => setWarm(true), WARM_AFTER);
+    return () => clearTimeout(timer);
+  }, [warm]);
+
   const search = useRef<SearchBarRef>(null);
-  const searching = useRef(false);
+  const [searching, setSearching] = useState(false);
+  // Where the native sheet is told to be, and the count of the times it was told. Two of them can
+  // reach the sheet as one: the count tells it of each, and names the close it answers.
+  const [told, setTold] = useState({ up: open, asked: 0 });
+  const tell = (up: boolean) =>
+    setTold((was) => (was.up === up ? was : { up, asked: was.asked + 1 }));
+  if (open && !told.up) tell(true);
+
   const gone = useEffectEvent(() => session.sheetGone());
-  // Whether the sheet is down, or on its way there, and still here. On its way it takes no touch
-  // above it, and off the screen none at all, so the bar under it can ask for it again before it
-  // has left. It then comes back up, as a sheet that went and was opened again.
+  // Whether the sheet is on its way down, or down and yet to say so. Asked for again meanwhile,
+  // it comes back up, as a sheet that went and was opened again.
   const down = useRef(false);
-  // The times the person took the sheet down, which the system says once it is down. Counted, so
-  // the effect runs for a sheet asked for again before its close has rendered.
-  const [dismissals, setDismissals] = useState(0);
+  // Whether the sheet was up since its content last started over.
+  const used = useRef(false);
+  // The person took the sheet down, by Back, a drag or a tap outside, which the system says once
+  // it is down.
   const dismissed = () => {
     down.current = true;
-    setDismissals((count) => count + 1);
+    tell(false);
     onClose();
   };
+  // The full-screen search is a window over the sheet, which would stay up, keyboard and all, as
+  // the sheet slides away under it. It closes at once first. The picture cover() leaves fills the
+  // sheet's window, which does not move as the sheet slides, so it goes too.
+  const closeSearch = useEffectEvent(async () => {
+    if (!searching) return;
+    await search.current?.cover();
+    await search.current?.uncover();
+  });
   useEffect(() => {
-    if (!shown) return;
     if (open) {
+      used.current = true;
       if (!down.current) return;
       down.current = false;
       gone();
-      void sheet.current?.expand();
       return;
     }
+    if (!told.up) return;
     down.current = true;
-    let mounted = true;
-    const close = async () => {
-      // The full-screen search is a window over the sheet, which would stay up, keyboard and
-      // all, as the sheet slides away under it. It closes at once first. The picture cover()
-      // leaves fills the sheet's window, which does not move as the sheet slides, so it goes too.
-      if (searching.current) {
-        await search.current?.cover();
-        await search.current?.uncover();
-      }
-      // hide() resolves also when Back, a drag or a tap outside cuts the slide short, so those
-      // are off while the sheet closes. It fails for a sheet closed before its view has come up,
-      // as by Back pressed right after the sheet was asked for. That sheet has no slide to wait
-      // for, and leaves as the others do.
-      await sheet.current?.hide().catch(() => {});
-    };
-    void close().then(() => {
-      if (!mounted) return;
-      down.current = false;
-      setShown(false);
-      gone();
+    let stopped = false;
+    void closeSearch().then(() => {
+      if (!stopped) tell(false);
     });
     return () => {
-      mounted = false;
+      stopped = true;
     };
-  }, [open, shown, dismissals]);
-  if (!shown) return null;
+  }, [open, told.up]);
+  // Once the native sheet has left the screen, it takes a switch to another Workspace again: the
+  // first one asked of it ran as it started down.
+  const hidden = (asked: number) => {
+    if (asked !== told.asked || !down.current) return;
+    down.current = false;
+    gone();
+  };
+
+  // A sheet that was up starts over a moment after it closed: its search, its scroll and its rows
+  // as swiped. Not at once, when the screen it uncovers is on its own way in.
+  const [fresh, setFresh] = useState(0);
+  useEffect(() => {
+    if (told.up) return;
+    const timer = setTimeout(() => {
+      if (!used.current) return;
+      used.current = false;
+      setSearching(false);
+      setFresh((count) => count + 1);
+    }, FRESH_AFTER);
+    return () => clearTimeout(timer);
+  }, [told.up]);
+
+  if (!warm) return null;
   return (
-    <SheetContent
-      sheet={sheet}
-      search={search}
-      onSearching={(on) => (searching.current = on)}
-      closing={!open}
-      onClose={onClose}
-      onDismissed={dismissed}
-      snackbar={snackbar}
-    />
+    <ModalBottomSheet
+      open={told.up}
+      asked={told.asked}
+      onHidden={hidden}
+      onDismissRequest={dismissed}
+      // A sheet on its way down takes no Back, drag or tap outside.
+      sheetGesturesEnabled={open}
+      properties={{ shouldDismissOnBackPress: open, shouldDismissOnClickOutside: open }}
+      containerColor={material.surfaceContainerLow}
+      skipPartiallyExpanded
+      // The only keyboard is the full-screen search's. Material would grow the sheet under it and
+      // learn it closed only after it slid away, so the search would collapse to a raised bar.
+      keyboardInsets={false}
+    >
+      <SheetContent
+        key={fresh}
+        search={search}
+        searching={searching}
+        onSearching={setSearching}
+        onClose={onClose}
+        snackbar={snackbar}
+      />
+    </ModalBottomSheet>
   );
 }
 
 function SheetContent({
-  sheet,
   search,
+  searching,
   onSearching,
-  closing,
   onClose,
-  onDismissed,
   snackbar,
 }: {
-  sheet: RefObject<ModalBottomSheetRef | null>;
   search: RefObject<SearchBarRef | null>;
+  searching: boolean;
   onSearching: (searching: boolean) => void;
-  /** The sheet is sliding down, and takes no Back, drag or tap outside. */
-  closing: boolean;
   /** A row or a button closes the sheet, which is still up. */
   onClose: () => void;
-  /** Back, a drag or a tap outside took the sheet down. */
-  onDismissed: () => void;
   snackbar: ReactNode;
 }) {
   const session = useWorkspace();
@@ -169,7 +210,6 @@ function SheetContent({
   const selected = session.row.key;
   const material = useMaterialColors();
   const [query, setQuery] = useState("");
-  const [searching, setSearching] = useState(false);
   const needle = query.trim().toLocaleLowerCase();
   const shown =
     needle === ""
@@ -205,75 +245,60 @@ function SheetContent({
   );
 
   return (
-    <ModalBottomSheet
-      ref={sheet}
-      onDismissRequest={onDismissed}
-      sheetGesturesEnabled={!closing}
-      properties={{ shouldDismissOnBackPress: !closing, shouldDismissOnClickOutside: !closing }}
-      containerColor={material.surfaceContainerLow}
-      skipPartiallyExpanded
-      // The only keyboard is the full-screen search's. Material would grow the sheet under it and
-      // learn it closed only after it slid away, so the search would collapse to a raised bar.
-      keyboardInsets={false}
-    >
-      <Box modifiers={[fillMaxWidth()]}>
-        <Column modifiers={[fillMaxWidth(), padding(16, 0, 16, SHEET_BOTTOM)]}>
-          <Row
-            verticalAlignment="center"
-            horizontalArrangement={{ spacedBy: 8 }}
-            modifiers={[fillMaxWidth(), padding(0, 0, 0, 12)]}
+    <Box modifiers={[fillMaxWidth()]}>
+      <Column modifiers={[fillMaxWidth(), padding(16, 0, 16, SHEET_BOTTOM)]}>
+        <Row
+          verticalAlignment="center"
+          horizontalArrangement={{ spacedBy: 8 }}
+          modifiers={[fillMaxWidth(), padding(0, 0, 0, 12)]}
+        >
+          {/* Material's search: the pill opens a full-screen search of the Workspaces. */}
+          <SearchBar
+            ref={search}
+            onQueryChange={setQuery}
+            onExpandedChange={onSearching}
+            backLabel={text.back}
+            clearLabel={text.clearText}
+            modifiers={[weight(1)]}
           >
-            {/* Material's search: the pill opens a full-screen search of the Workspaces. */}
-            <SearchBar
-              ref={search}
-              onQueryChange={setQuery}
-              onExpandedChange={(expanded) => {
-                setSearching(expanded);
-                onSearching(expanded);
-              }}
-              backLabel={text.back}
-              clearLabel={text.clearText}
-              modifiers={[weight(1)]}
-            >
-              <SearchBar.Placeholder>
-                <Text>{text.searchWorkspaces}</Text>
-              </SearchBar.Placeholder>
-              <SearchBar.Results>
-                {/* Results sit above the keyboard. */}
-                <Box modifiers={[fillMaxSize(), imePadding()]}>
-                  {list(shown, material.surface, padding(16, 8, 16, SHEET_BOTTOM))}
-                  {searching && snackbar}
-                </Box>
-              </SearchBar.Results>
-            </SearchBar>
-            {/* An icon button, not a floating action button, so an unavailable one is disabled
-                for TalkBack too. Primary, so it stands apart from the selected row. */}
-            <FilledIconButton
-              enabled={!!onNewWorkspace}
-              onClick={() => {
-                if (!onNewWorkspace) return;
-                onClose();
-                onNewWorkspace();
-              }}
-              colors={{
-                containerColor: material.primary,
-                contentColor: material.onPrimary,
-                disabledContainerColor: material.primary,
-                disabledContentColor: material.onPrimary,
-              }}
-              modifiers={[
-                size(FIELD_HEIGHT, FIELD_HEIGHT),
-                ...(onNewWorkspace ? [] : [alpha(UNAVAILABLE)]),
-              ]}
-            >
-              <Icon source={addIcon} contentDescription={text.newWorkspace} />
-            </FilledIconButton>
-          </Row>
-          {list(rows, material.surfaceContainerLow, undefined)}
-        </Column>
-        {!searching && snackbar}
-      </Box>
-    </ModalBottomSheet>
+            <SearchBar.Placeholder>
+              <Text>{text.searchWorkspaces}</Text>
+            </SearchBar.Placeholder>
+            <SearchBar.Results>
+              {/* Results sit above the keyboard. */}
+              <Box modifiers={[fillMaxSize(), imePadding()]}>
+                {list(shown, material.surface, padding(16, 8, 16, SHEET_BOTTOM))}
+                {searching && snackbar}
+              </Box>
+            </SearchBar.Results>
+          </SearchBar>
+          {/* An icon button, not a floating action button, so an unavailable one is disabled
+              for TalkBack too. Primary, so it stands apart from the selected row. */}
+          <FilledIconButton
+            enabled={!!onNewWorkspace}
+            onClick={() => {
+              if (!onNewWorkspace) return;
+              onClose();
+              onNewWorkspace();
+            }}
+            colors={{
+              containerColor: material.primary,
+              contentColor: material.onPrimary,
+              disabledContainerColor: material.primary,
+              disabledContentColor: material.onPrimary,
+            }}
+            modifiers={[
+              size(FIELD_HEIGHT, FIELD_HEIGHT),
+              ...(onNewWorkspace ? [] : [alpha(UNAVAILABLE)]),
+            ]}
+          >
+            <Icon source={addIcon} contentDescription={text.newWorkspace} />
+          </FilledIconButton>
+        </Row>
+        {list(rows, material.surfaceContainerLow, undefined)}
+      </Column>
+      {!searching && snackbar}
+    </Box>
   );
 }
 

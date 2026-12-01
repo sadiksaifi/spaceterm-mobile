@@ -1,3 +1,19 @@
+diff --git a/android/src/main/java/expo/modules/ui/ExpoUIModule.kt b/android/src/main/java/expo/modules/ui/ExpoUIModule.kt
+index 48a0fd7c9d3741b600a400373462809aac731b8c..34f26e7a6db5171cf37c1f71e413b76bc9eb8c18 100644
+--- a/android/src/main/java/expo/modules/ui/ExpoUIModule.kt
++++ b/android/src/main/java/expo/modules/ui/ExpoUIModule.kt
+@@ -241,9 +241,10 @@ class ExpoUIModule : Module() {
+       val expand by AsyncFunction()
+       val partialExpand by AsyncFunction()
+       val onDismissRequest by Event<Unit>()
++      val onHidden by Event<GenericEventPayload1<Int>>()
+ 
+       Content { props ->
+-        ModalBottomSheetContent(props, hide, expand, partialExpand) { onDismissRequest(Unit) }
++        ModalBottomSheetContent(props, hide, expand, partialExpand, { onHidden(GenericEventPayload1(it)) }) { onDismissRequest(Unit) }
+       }
+     }
+ 
 diff --git a/android/src/main/java/expo/modules/ui/HostFrames.kt b/android/src/main/java/expo/modules/ui/HostFrames.kt
 new file mode 100644
 index 0000000000000000000000000000000000000000..878d384e0bb046def88220a9a74aab739da473d7
@@ -192,10 +208,10 @@ index 2a4ce000d3ac0d08d57eab9a8bd1490758b68e27..ece7c1b05fdbb9317f6e45d7cc80c673
     * True while this view passes down an `ACTION_CANCEL` that came from its React Native parent,
     * not from a Compose gesture detector. React Native already owns that gesture: the usual cause is
 diff --git a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee84b4b412 100644
+index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..28e9c828cb8648559b4a6e1c552a99d031019d89 100644
 --- a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-@@ -2,23 +2,40 @@
+@@ -2,23 +2,45 @@
  
  package expo.modules.ui
  
@@ -213,7 +229,7 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
 +import android.view.MotionEvent
 +import android.view.View
 +import android.view.ViewGroup
-+import android.view.ViewTreeObserver
++import android.view.Window
 +import android.view.WindowManager
  import android.view.inputmethod.InputMethodManager
  import androidx.compose.material3.BottomSheetDefaults
@@ -229,30 +245,40 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
  import androidx.compose.runtime.DisposableEffect
  import androidx.compose.runtime.LaunchedEffect
 +import androidx.compose.runtime.derivedStateOf
++import androidx.compose.runtime.MutableState
 +import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
 +import androidx.compose.runtime.remember
  import androidx.compose.runtime.rememberCoroutineScope
 +import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.runtime.setValue
++import androidx.compose.runtime.snapshotFlow
++import androidx.compose.runtime.withFrameNanos
  import androidx.compose.ui.graphics.Color as ComposeColor
  import androidx.compose.ui.graphics.luminance
  import androidx.compose.ui.graphics.takeOrElse
-@@ -31,6 +48,7 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
+@@ -31,6 +53,10 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
  import expo.modules.kotlin.views.ComposeProps
  import expo.modules.kotlin.views.FunctionalComposableScope
  import expo.modules.kotlin.views.OptimizedComposeProps
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.flow.first
 +import kotlinx.coroutines.launch
  import kotlinx.coroutines.withContext
  import kotlin.coroutines.cancellation.CancellationException
  
-@@ -49,6 +67,7 @@ data class ModalBottomSheetViewProps(
+@@ -49,6 +75,9 @@ data class ModalBottomSheetViewProps(
    val scrimColor: Color? = null,
    val showDragHandle: Boolean = true,
    val sheetGesturesEnabled: Boolean = true,
 +  val keyboardInsets: Boolean = true,
++  val open: Boolean? = null,
++  val asked: Int = 0,
    val properties: ModalBottomSheetPropertiesRecord = ModalBottomSheetPropertiesRecord(),
    val modifiers: ModifierList = emptyList()
  ) : ComposeProps
-@@ -72,18 +91,26 @@ private fun Activity.isAcceptingText(): Boolean {
+@@ -72,18 +101,32 @@ private fun Activity.isAcceptingText(): Boolean {
   * into a reload and only skips it when `Activity.getCurrentFocus()` is an EditText. That focus
   * belongs to the activity window, so it never sees a TextInput in the sheet's own dialog window.
   * Without this check, typing "rr" in a sheet TextInput reloads the app.
@@ -261,10 +287,13 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
 + * showing once it is half way up. The window has the keys some frames before the sheet starts
 + * up, and Material drops a Back pressed from then until the sheet shows: the sheet comes up and
 + * stays. `onBack` is asked first, and takes that Back.
++ *
++ * A window put away has the keys for the frames the system takes to give them to the activity:
++ * see [KeptSheet]. Every key in that time is the activity's, Back too.
   */
  @Composable
 -private fun ForwardKeyEventsToActivity(activity: Activity?) {
-+private fun ForwardKeyEventsToActivity(activity: Activity?, onBack: () -> Boolean) {
++private fun ForwardKeyEventsToActivity(activity: Activity?, away: () -> Boolean, onBack: () -> Boolean) {
    val dialog = (LocalView.current.parent as? DialogWindowProvider)?.window?.callback as? Dialog
    if (dialog == null || activity == null) {
      return
@@ -273,6 +302,9 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
 +  val back by rememberUpdatedState(onBack)
    DisposableEffect(dialog, activity) {
      dialog.setOnKeyListener { _, keyCode, event ->
++      if (away()) {
++        return@setOnKeyListener activity.dispatchKeyEvent(event)
++      }
 +      if (keyCode == KeyEvent.KEYCODE_BACK) {
 +        return@setOnKeyListener event.action == KeyEvent.ACTION_UP && !event.isCanceled && back()
 +      }
@@ -281,7 +313,7 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
          keyCode != KeyEvent.KEYCODE_ESCAPE &&
          !activity.isAcceptingText()
        isForwardable && activity.onKeyUp(keyCode, event)
-@@ -94,6 +121,124 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -94,16 +137,263 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
@@ -311,28 +343,42 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
 +}
 +
 +/**
-+ * The sheet's dialog window covers the screen until the sheet leaves the composition. That is
-+ * some hundred milliseconds after the sheet has left the screen: its slide settles, then JS hears
-+ * of it and removes the view. A touch that starts in that time is for the screen under the
-+ * window, which shows nothing. So is a touch above a sheet still sliding out: the screen shows
-+ * there again, and the sheet's last pixels take a third of the slide to go.
++ * The sheet's dialog window covers the screen until the sheet leaves the composition, or the
++ * system has heard its window is put away: see [KeptSheet]. That is some frames after the sheet
++ * has left the screen,
++ * and for a sheet that leaves the composition some hundred milliseconds: its slide settles, then
++ * JS hears of it and removes the view. A touch that starts in that time is for the screen under
++ * the window, which shows nothing. So is a touch above a sheet still sliding out: the screen
++ * shows there again, and the sheet's last pixels take a third of the slide to go.
 + *
-+ * A window flag has the system send a touch to the activity's window once the sheet has left.
-+ * The flag takes frames to reach the system, so a touch that still comes here meanwhile, or
-+ * comes above a sheet sliding out, goes on to the activity by hand, as the keys above do. A
-+ * window that goes cancels its touches, and the system drops the rest of them: one passed on
-+ * that is still down then ends as lifted, so a tap acts.
++ * Such a touch goes on to the activity by hand, as the keys above do, with its own moves and its
++ * own lift. `passing` is true from its first event to its last, and a window that is put away
++ * waits for that. A window that goes anyway, as with its sheet's view, cancels its touches, and
++ * the system drops the rest of them: one passed on that is still down is then cancelled for the
++ * activity too. The finger has not lifted, so nothing under it is pressed.
 + */
 +@Composable
-+private fun PassTouchesOnceOffScreen(sheetState: SheetState, activity: Activity?) {
++private fun PassTouchesOnceOffScreen(
++  sheetState: SheetState,
++  activity: Activity?,
++  kept: Boolean,
++  passing: MutableState<Boolean>
++) {
 +  val view = LocalView.current
 +  val window = (view.parent as? DialogWindowProvider)?.window
 +  if (window == null || activity == null) {
 +    return
 +  }
 +
++  // A window flag has the system send a touch to the activity's window once the sheet has left.
++  // The flag takes frames to reach the system: a touch that still comes here meanwhile goes on by
++  // hand, as one above a sheet sliding out does. A kept sheet sets the flag as it puts its window
++  // away.
 +  val left by remember(sheetState, view) { derivedStateOf { sheetState.hasLeft(view) } }
-+  LaunchedEffect(window, left) {
++  LaunchedEffect(window, left, kept) {
++    if (kept) {
++      return@LaunchedEffect
++    }
 +    if (left) {
 +      window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
 +    } else {
@@ -356,29 +402,17 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
 +      activity.dispatchTouchEvent(copy)
 +      copy.recycle()
 +    }
-+    fun lift() {
++    fun cancel() {
 +      val last = passed ?: return
 +      passed = null
-+      pass(last, if (last.pointerCount == 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL)
++      passing.value = false
++      pass(last, MotionEvent.ACTION_CANCEL)
 +      last.recycle()
 +    }
-+    var going = false
-+    val attachment = object : ViewTreeObserver.OnWindowAttachListener {
-+      override fun onWindowAttached() = Unit
-+
-+      override fun onWindowDetached() {
-+        going = true
-+      }
-+    }
-+    catcher.viewTreeObserver.addOnWindowAttachListener(attachment)
 +    catcher.setOnTouchListener { _, event ->
 +      val action = event.actionMasked
 +      if (action == MotionEvent.ACTION_DOWN && !sheetState.isPast(event.rawY, view)) {
 +        return@setOnTouchListener false
-+      }
-+      if (action == MotionEvent.ACTION_CANCEL && going) {
-+        lift()
-+        return@setOnTouchListener true
 +      }
 +      pass(event)
 +      passed?.recycle()
@@ -387,6 +421,7 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
 +      } else {
 +        MotionEvent.obtain(event)
 +      }
++      passing.value = passed != null
 +      true
 +    }
 +    window.addContentView(
@@ -394,19 +429,155 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
 +      ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
 +    )
 +    onDispose {
-+      lift()
++      cancel()
 +      catcher.setOnTouchListener(null)
-+      catcher.viewTreeObserver.removeOnWindowAttachListener(attachment)
 +      // Not at once: this may run as the window detaches its views, which it is counting.
 +      catcher.post { (catcher.parent as? ViewGroup)?.removeView(catcher) }
 +    }
 +  }
 +}
 +
++/**
++ * A sheet given `open` stays in the composition while it is closed, with its window and its
++ * content, and only its window is put away. Material makes the window and composes the content as
++ * the sheet enters the composition, which takes some hundred milliseconds before the sheet first
++ * moves. Kept, the sheet moves in the frame after it is asked for.
++ *
++ * `open` says where the sheet goes: up as it turns true, down while it is false. The window is
++ * put away as soon as the sheet has left the screen on its way out and no touch passed on is
++ * still down, whoever sent it there: JS, or the person by Back, a drag or a tap outside, with
++ * `open` still true. Material moves the sheet for a third of its slide more, on the last pixel
++ * under the screen, and every frame of that drew the whole window again, as the next thing the
++ * person pressed was drawing its own. `onHidden` answers each `open` that is false, once the
++ * window is put away.
++ *
++ * `asked` counts the times JS set `open`. Two of them can reach the composition as one, and then
++ * `open` reads as it did before: a sheet the person took down and JS opened again, or one opened
++ * and closed in a frame. The count still differs, so the sheet goes where `open` says again, and
++ * every close gets its `onHidden`, which names the count it answers.
++ *
++ * Material shows a sheet once as it is composed. A sheet composed closed does that in its window
++ * put away, and goes down again there.
++ */
++@Composable
++private fun KeptSheet(
++  open: Boolean,
++  asked: Int,
++  sheetState: SheetState,
++  passing: MutableState<Boolean>,
++  shows: MutableState<Boolean>,
++  onHidden: (Int) -> Unit
++) {
++  val view = LocalView.current
++  val window = (view.parent as? DialogWindowProvider)?.window ?: return
++  val hidden by rememberUpdatedState(onHidden)
++  // Whether the sheet was told to come up and has yet to start: it is still where a sheet that
++  // has left is.
++  val rising = remember { mutableStateOf(false) }
++
++  // A window made anew, as for another density, comes up showing.
++  DisposableEffect(window, view) {
++    window.putAway(!shows.value, view)
++    onDispose {}
++  }
++
++  LaunchedEffect(sheetState, view, window) {
++    snapshotFlow { sheetState.hasLeft(view) && !passing.value && !rising.value }.collect { left ->
++      if (left && shows.value) {
++        shows.value = false
++        window.putAway(true, view)
++      }
++    }
++  }
++
++  LaunchedEffect(open, asked, sheetState, view, window) {
++    if (open) {
++      rising.value = true
++      try {
++        shows.value = true
++        window.putAway(false, view)
++        // Before it is laid out a sheet has nowhere to go, and Material puts it up with no slide.
++        snapshotFlow { sheetState.hasExpandedState }.first { it }
++        uncancelled { sheetState.show() }
++      } finally {
++        rising.value = false
++      }
++      return@LaunchedEffect
++    }
++    launch {
++      snapshotFlow { shows.value }.first { !it }
++      hidden(asked)
++    }
++    // A slide up that this close cut short leaves the sheet short of both ends, headed nowhere:
++    // it goes down from wherever it is, and again after a move that cut its way down short.
++    while (true) {
++      snapshotFlow { sheetState.isUp(view) }.first { it }
++      uncancelled { sheetState.hide() }
++      // A sheet that did not move is asked again with the next frame, not in this one for ever.
++      withFrameNanos {}
++    }
++  }
++}
++
++/** Whether a laid-out sheet is headed up, or rests anywhere short of the bottom of its window. */
++private fun SheetState.isUp(view: View): Boolean {
++  val top = try {
++    requireOffset()
++  } catch (_: IllegalStateException) {
++    return false
++  }
++  return targetValue != SheetValue.Hidden || top < view.height - 1f
++}
++
++/**
++ * Puts the sheet's window away, or brings it back. Away, it takes no touch and no focus, so the
++ * activity's window has both, and it is drawn at no alpha: the system then leaves it out of what
++ * it puts on the screen, does not take the status and navigation bars' looks from it, and does
++ * not list it for accessibility services, which a window that takes no touch is left out of.
++ * `content`, the view the sheet is drawn in, is not drawn meanwhile: a move of the sheet under
++ * the screen then draws no frame.
++ *
++ * The window is not hidden, as `Dialog.hide()` hides one. The system takes the surface of a
++ * hidden window and what was drawn into it, and the frame that shows the window again draws all
++ * of it anew: the sheet then first moved a tenth to a fifth of a second late.
++ */
++private fun Window.putAway(away: Boolean, content: View) {
++  val closed = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
++  val changed = WindowManager.LayoutParams().apply { copyFrom(attributes) }
++  changed.flags = if (away) changed.flags or closed else changed.flags and closed.inv()
++  changed.alpha = if (away) 0f else 1f
++  attributes = changed
++  content.visibility = if (away) View.INVISIBLE else View.VISIBLE
++}
++
++/** Runs `move`, which another move of the sheet may cut short, as a drag does. */
++private suspend fun uncancelled(move: suspend () -> Unit) {
++  try {
++    move()
++  } catch (_: CancellationException) {
++    currentCoroutineContext().ensureActive()
++  }
++}
++
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -161,6 +306,15 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+   hide: AsyncFunctionHandle<Unit>,
+   expand: AsyncFunctionHandle<Unit>,
+   partialExpand: AsyncFunctionHandle<Unit>,
++  onHidden: (Int) -> Unit,
+   onDismissRequest: () -> Unit
+ ) {
+   val sheetState = rememberModalBottomSheetState(props.skipPartiallyExpanded)
+   val scope = rememberCoroutineScope()
++  // Whether a touch passed on to the activity is still down.
++  val passing = remember { mutableStateOf(false) }
++  // Whether a kept sheet's window is not put away. One not kept always shows.
++  val shows = remember { mutableStateOf(props.open ?: true) }
+ 
+   hide.handle {
+     try {
+@@ -161,6 +451,15 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      contentColor = resolvedContentColor,
      scrimColor = resolvedScrimColor,
      sheetGesturesEnabled = props.sheetGesturesEnabled,
@@ -422,12 +593,12 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
      dragHandle = when {
        dragHandleSlotView != null -> {
          { with(UIComposableScope()) { with(dragHandleSlotView) { Content() } } }
-@@ -176,7 +330,19 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -176,7 +475,20 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      ),
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
    ) {
 -    ForwardKeyEventsToActivity(appContext.currentActivity)
-+    ForwardKeyEventsToActivity(appContext.currentActivity) {
++    ForwardKeyEventsToActivity(appContext.currentActivity, { !shows.value }) {
 +      // A sheet not showing yet goes down from where it is, as Material takes one that shows down.
 +      val early = props.properties.shouldDismissOnBackPress && !sheetState.isVisible
 +      if (early) {
@@ -439,7 +610,8 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee
 +      }
 +      early
 +    }
-+    PassTouchesOnceOffScreen(sheetState, appContext.currentActivity)
++    PassTouchesOnceOffScreen(sheetState, appContext.currentActivity, props.open != null, passing)
++    props.open?.let { KeptSheet(it, props.asked, sheetState, passing, shows, onHidden) }
      Children(UIComposableScope(), filter = { !isSlotView(it) })
    }
  
@@ -825,10 +997,10 @@ index 98356606a2c45390a0f51e0af83f7eb8a6b2fc5b..b83a89525c05889162171898784ec028
       * The color of the container holding the dropdown menu items.
       */
 diff --git a/build/jetpack-compose/ModalBottomSheet/index.d.ts b/build/jetpack-compose/ModalBottomSheet/index.d.ts
-index 6d3806c8213034310a304287da1e609453d30243..267ecb4a1667085ac50bc29f5d3ea05ef60ff562 100644
+index 6d3806c8213034310a304287da1e609453d30243..ba231922f196eaaebf73a03132edd5d0c365c558 100644
 --- a/build/jetpack-compose/ModalBottomSheet/index.d.ts
 +++ b/build/jetpack-compose/ModalBottomSheet/index.d.ts
-@@ -78,6 +78,12 @@ export interface ModalBottomSheetProps {
+@@ -78,6 +78,32 @@ export interface ModalBottomSheetProps {
       * @default true
       */
      sheetGesturesEnabled?: boolean;
@@ -838,9 +1010,52 @@ index 6d3806c8213034310a304287da1e609453d30243..267ecb4a1667085ac50bc29f5d3ea05e
 +     * @default true
 +     */
 +    keyboardInsets?: boolean;
++    /**
++     * Whether the sheet is up. Given, the sheet stays mounted while it is closed, so it opens at
++     * once: its window and its content are made when it mounts, not each time it opens. Mount it
++     * closed to have them made ahead. Without it the sheet is up for as long as it is mounted.
++     * @platform android
++     */
++    open?: boolean;
++    /**
++     * Counts the times `open` was set. Change it each time `open` is set, also to the value it
++     * had: the sheet then goes where `open` says again. A sheet the person took down comes back
++     * up, and a sheet opened and closed before it was seen still calls `onHidden`.
++     * @platform android
++     */
++    asked?: number;
++    /**
++     * Called each time a sheet given `open` is closed, once it has left the screen, with the
++     * `asked` it answers.
++     * @platform android
++     */
++    onHidden?: (asked: number) => void;
      /**
       * Properties for the modal window behavior.
       */
+diff --git a/build/jetpack-compose/ModalBottomSheet/index.js b/build/jetpack-compose/ModalBottomSheet/index.js
+index ba36efa65298eff84f5614318ee5b3e8c76ec0f7..5eeed117c568a6835927510e77581019421c3b3f 100644
+--- a/build/jetpack-compose/ModalBottomSheet/index.js
++++ b/build/jetpack-compose/ModalBottomSheet/index.js
+@@ -5,7 +5,7 @@ import { createViewModifierEventListener } from '../modifiers/utils';
+ const SlotNativeView = requireNativeView('ExpoUI', 'SlotView');
+ const ModalBottomSheetNativeView = requireNativeView('ExpoUI', 'ModalBottomSheetView');
+ function transformProps(props) {
+-    const { modifiers, onDismissRequest, ...restProps } = props;
++    const { modifiers, onDismissRequest, onHidden, ...restProps } = props;
+     return {
+         modifiers,
+         ...modifiers ? createViewModifierEventListener(modifiers) : undefined,
+@@ -14,6 +14,9 @@ function transformProps(props) {
+         initialFullyExpanded: props.initialFullyExpanded ?? false,
+         onDismissRequest: ()=>{
+             onDismissRequest?.();
++        },
++        onHidden: (event)=>{
++            onHidden?.(event.nativeEvent.value);
+         }
+     };
+ }
 diff --git a/ios/BottomSheetView.swift b/ios/BottomSheetView.swift
 index b331018ac492033c951ab5d51add0a98292e0989..32f60138ffe78879d135aa8dc02d14ff42355ade 100644
 --- a/ios/BottomSheetView.swift
@@ -941,10 +1156,10 @@ index 9d58e374756fcf95f6f842794cc0bb0cc144a21c..6f14eb6b676b63c5456c94a55cd6e6b4
    color?: ColorValue;
    cornerRadius?: number;
 diff --git a/src/jetpack-compose/ModalBottomSheet/index.tsx b/src/jetpack-compose/ModalBottomSheet/index.tsx
-index c3225b1d9c7c0636d366203e2b23f536fec9e54e..d11bdf1a23a5cad35c04ee5bbfd08365a4095d33 100644
+index c3225b1d9c7c0636d366203e2b23f536fec9e54e..b6670c6487db847fdaa1ab2336b6006945fc0267 100644
 --- a/src/jetpack-compose/ModalBottomSheet/index.tsx
 +++ b/src/jetpack-compose/ModalBottomSheet/index.tsx
-@@ -92,6 +92,12 @@ export interface ModalBottomSheetProps {
+@@ -92,6 +92,32 @@ export interface ModalBottomSheetProps {
     * @default true
     */
    sheetGesturesEnabled?: boolean;
@@ -954,6 +1169,56 @@ index c3225b1d9c7c0636d366203e2b23f536fec9e54e..d11bdf1a23a5cad35c04ee5bbfd08365
 +   * @default true
 +   */
 +  keyboardInsets?: boolean;
++  /**
++   * Whether the sheet is up. Given, the sheet stays mounted while it is closed, so it opens at
++   * once: its window and its content are made when it mounts, not each time it opens. Mount it
++   * closed to have them made ahead. Without it the sheet is up for as long as it is mounted.
++   * @platform android
++   */
++  open?: boolean;
++  /**
++   * Counts the times `open` was set. Change it each time `open` is set, also to the value it
++   * had: the sheet then goes where `open` says again. A sheet the person took down comes back
++   * up, and a sheet opened and closed before it was seen still calls `onHidden`.
++   * @platform android
++   */
++  asked?: number;
++  /**
++   * Called each time a sheet given `open` is closed, once it has left the screen, with the
++   * `asked` it answers.
++   * @platform android
++   */
++  onHidden?: (asked: number) => void;
    /**
     * Properties for the modal window behavior.
     */
+@@ -102,8 +128,9 @@ export interface ModalBottomSheetProps {
+   modifiers?: ModifierConfig[];
+ }
+ 
+-type NativeModalBottomSheetProps = Omit<ModalBottomSheetProps, 'onDismissRequest'> & {
++type NativeModalBottomSheetProps = Omit<ModalBottomSheetProps, 'onDismissRequest' | 'onHidden'> & {
+   onDismissRequest: () => void;
++  onHidden: (event: { nativeEvent: { value: number } }) => void;
+ };
+ 
+ const ModalBottomSheetNativeView: ComponentType<NativeModalBottomSheetProps> = requireNativeView(
+@@ -112,7 +139,7 @@ const ModalBottomSheetNativeView: ComponentType<NativeModalBottomSheetProps> = r
+ );
+ 
+ function transformProps(props: ModalBottomSheetProps): NativeModalBottomSheetProps {
+-  const { modifiers, onDismissRequest, ...restProps } = props;
++  const { modifiers, onDismissRequest, onHidden, ...restProps } = props;
+   return {
+     modifiers,
+     ...(modifiers ? createViewModifierEventListener(modifiers) : undefined),
+@@ -122,6 +149,9 @@ function transformProps(props: ModalBottomSheetProps): NativeModalBottomSheetPro
+     onDismissRequest: () => {
+       onDismissRequest?.();
+     },
++    onHidden: (event: { nativeEvent: { value: number } }) => {
++      onHidden?.(event.nativeEvent.value);
++    },
+   };
+ }
+ 

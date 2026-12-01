@@ -24,14 +24,15 @@ jest.mock("expo-sqlite/kv-store", () => ({
 jest.mock("../../screen", () => ({ __esModule: true, default: () => null }));
 jest.mock("../../pane-screen", () => ({ __esModule: true, default: () => null }));
 
-// The sheet's native views, as plain views. The native side's part is noted in order: the sheet's
-// slide down ends when the test says, and the full-screen search opens when the test says.
+// The sheet's native views, as plain views. The native side's part is noted in order: where the
+// sheet is told to go each time it is told, its slide down ending when the test says, and the
+// full-screen search opening when the test says.
 type MockProps = { children?: ReactNode };
 const mockNative: string[] = [];
+/** Ends the slide down of the close the sheet was told of last. */
 let mockSlid = () => {};
+let mockHidden = (_asked: number) => {};
 let mockDismiss = () => {};
-// Whether the sheet's native view has come up. Before that it has no hide() to call.
-let mockUp = true;
 let mockOpenSearch = () => {};
 
 jest.mock("@expo/ui/jetpack-compose", () => {
@@ -82,25 +83,24 @@ jest.mock("@expo/ui/jetpack-compose", () => {
       </Pressable>
     ),
     ModalBottomSheet: function MockSheet({
-      ref,
+      open,
+      asked,
+      onHidden,
       onDismissRequest,
       children,
     }: MockProps & {
-      ref: import("react").Ref<{ hide: () => Promise<void>; expand: () => Promise<void> }>;
+      open: boolean;
+      asked: number;
+      onHidden: (asked: number) => void;
       onDismissRequest: () => void;
     }) {
-      React.useImperativeHandle(ref, () => ({
-        hide: () => {
-          mockNative.push("hide");
-          if (!mockUp) return Promise.reject(new Error("No handler registered"));
-          return new Promise<void>((done) => (mockSlid = done));
-        },
-        expand: async () => {
-          mockNative.push("expand");
-        },
-      }));
+      React.useEffect(() => {
+        mockNative.push(open ? "up" : "down");
+        if (!open) mockSlid = () => mockHidden(asked);
+      }, [open, asked]);
       React.useEffect(() => {
         mockDismiss = onDismissRequest;
+        mockHidden = onHidden;
       });
       return <View>{children}</View>;
     },
@@ -212,8 +212,8 @@ function WorkspaceLayout() {
   );
 }
 
-/** Workspace `a` on screen with its Workspaces sheet up. */
-async function openSheet({ id, client }: ReturnType<typeof fakeClient>) {
+/** Workspace `a` on screen. */
+async function openWorkspace({ id, client }: ReturnType<typeof fakeClient>) {
   await renderRouter(
     {
       _layout: {
@@ -239,13 +239,20 @@ async function openSheet({ id, client }: ReturnType<typeof fakeClient>) {
     },
     { initialUrl: `/workspace/${id}/a` },
   );
+}
+
+/** Workspace `a` on screen with its Workspaces sheet up. */
+async function openSheet(machine: ReturnType<typeof fakeClient>) {
+  await openWorkspace(machine);
   await act(async () => sessions.get("a")!.openWorkspaces());
 }
 
 beforeEach(() => {
   sessions.clear();
   mockNative.length = 0;
-  mockUp = true;
+});
+afterEach(() => {
+  jest.useRealTimers();
 });
 
 describe("a switch from the Workspaces sheet", () => {
@@ -255,7 +262,7 @@ describe("a switch from the Workspaces sheet", () => {
     await fireEvent(screen.getByText("b"), "longPress");
     await fireEvent.press(screen.getByText(text.newTab));
 
-    expect(mockNative).toEqual(["hide"]);
+    expect(mockNative).toEqual(["up", "down"]);
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
     expect(machine.client.newTab).toHaveBeenCalledTimes(1);
     expect(machine.client.newTab).toHaveBeenCalledWith(
@@ -267,7 +274,7 @@ describe("a switch from the Workspaces sheet", () => {
 
     // The sheet is the same one, which finishes its slide down.
     await act(async () => mockSlid());
-    expect(mockNative).toEqual(["hide"]);
+    expect(mockNative).toEqual(["up", "down"]);
     expect(machine.client.newTab).toHaveBeenCalledTimes(1);
   });
 
@@ -278,24 +285,47 @@ describe("a switch from the Workspaces sheet", () => {
     // The search's results list the Workspaces after the sheet's own list.
     await fireEvent.press(screen.getAllByText("b").at(-1)!);
 
-    expect(mockNative).toEqual(["cover", "uncover", "hide"]);
+    expect(mockNative).toEqual(["up", "cover", "uncover", "down"]);
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
   });
 });
 
-it("leaves when it is closed before its native view has come up, with no slide to wait for", async () => {
-  const machine = fakeClient();
-  await openSheet(machine);
-  expect(screen.getByText("b")).toBeTruthy();
-  mockUp = false;
+describe("a sheet kept while it is closed", () => {
+  it("is put together closed a moment after its Workspace, and comes up when asked for", async () => {
+    jest.useFakeTimers();
+    const machine = fakeClient();
+    await openWorkspace(machine);
+    expect(mockNative).toEqual([]);
+    expect(screen.queryByText("b")).toBeNull();
 
-  await act(async () => sessions.get("a")!.closeWorkspaces());
+    await act(async () => jest.advanceTimersByTime(1200));
+    expect(mockNative).toEqual(["down"]);
+    expect(screen.getByText("b")).toBeTruthy();
 
-  expect(mockNative).toEqual(["hide"]);
-  expect(screen.queryByText("b")).toBeNull();
-  // Asked for again, it is a new sheet.
-  await act(async () => sessions.get("a")!.openWorkspaces());
-  expect(screen.getByText("b")).toBeTruthy();
+    await act(async () => sessions.get("a")!.openWorkspaces());
+    expect(mockNative).toEqual(["down", "up"]);
+  });
+
+  it("stays as it was once it is down, and starts over a moment later", async () => {
+    jest.useFakeTimers();
+    const machine = fakeClient();
+    await openSheet(machine);
+    await fireEvent(screen.getByText("b"), "longPress");
+    expect(screen.getByText(text.newTab)).toBeTruthy();
+
+    await act(async () => sessions.get("a")!.closeWorkspaces());
+    await act(async () => mockSlid());
+    expect(mockNative).toEqual(["up", "down"]);
+    expect(sessions.get("a")!.sheet).toBe(false);
+    // The row's menu is still open in the sheet put away.
+    expect(screen.getByText(text.newTab)).toBeTruthy();
+
+    await act(async () => jest.advanceTimersByTime(800));
+    expect(screen.getByText("b")).toBeTruthy();
+    expect(screen.queryByText(text.newTab)).toBeNull();
+    // Starting over tells the native sheet nothing.
+    expect(mockNative).toEqual(["up", "down"]);
+  });
 });
 
 describe("a sheet asked for again before it has left", () => {
@@ -303,19 +333,26 @@ describe("a sheet asked for again before it has left", () => {
     const machine = fakeClient();
     await openSheet(machine);
     await fireEvent.press(screen.getByText("b"));
-    expect(mockNative).toEqual(["hide"]);
+    expect(mockNative).toEqual(["up", "down"]);
+    const slidFirst = mockSlid;
 
     await act(async () => sessions.get("b")!.openWorkspaces());
-    expect(mockNative).toEqual(["hide", "expand"]);
-    // The slide down it turned around ends, and the sheet stays.
-    await act(async () => mockSlid());
+    expect(mockNative).toEqual(["up", "down", "up"]);
+    // The slide down it turned around is reported late, and the sheet stays.
+    await act(async () => slidFirst());
     expect(sessions.get("b")!.sheet).toBe(true);
 
     await fireEvent.press(screen.getByText("a"));
-    expect(mockNative).toEqual(["hide", "expand", "hide"]);
+    expect(mockNative).toEqual(["up", "down", "up", "down"]);
     expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+    // The report of the first slide down is not this one's: the sheet is still on its way down,
+    // and takes no second switch.
+    await act(async () => slidFirst());
+    await fireEvent.press(screen.getByText("b"));
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+
     await act(async () => mockSlid());
-    expect(screen.queryByText("b")).toBeNull();
+    expect(sessions.get("a")!.sheet).toBe(false);
   });
 
   it("comes back up once the person has taken it down, asked for before its close renders", async () => {
@@ -326,12 +363,13 @@ describe("a sheet asked for again before it has left", () => {
       sessions.get("a")!.openWorkspaces();
     });
 
-    expect(mockNative).toEqual(["expand"]);
+    // Told again, though it was never told to go down.
+    expect(mockNative).toEqual(["up", "up"]);
     expect(sessions.get("a")!.sheet).toBe(true);
-    // It closes as any sheet does, and is gone.
+    // It closes as any sheet does.
     await act(async () => mockDismiss());
-    expect(mockNative).toEqual(["expand", "hide"]);
+    expect(mockNative).toEqual(["up", "up", "down"]);
     await act(async () => mockSlid());
-    expect(screen.queryByText("b")).toBeNull();
+    expect(sessions.get("a")!.sheet).toBe(false);
   });
 });

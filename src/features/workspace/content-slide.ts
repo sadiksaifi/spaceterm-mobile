@@ -30,8 +30,11 @@ export type SlideMotion =
       kind: "slide";
       direction: SlideDirection;
       size: Size;
-      /** Whether it takes over from a move under way, so it starts at speed, not from rest. */
-      interrupts: boolean;
+      /**
+       * Set as a slide under way turns around: `back` to where it came from, `on` to where it was
+       * going. It goes on from where it is. A slide from rest has none.
+       */
+      heading?: "back" | "on";
     }
   | { kind: "shrink"; size: Size; tile: Rect | null; fit: TileFit };
 
@@ -57,14 +60,21 @@ export type LayerValues = {
   owner: SharedValue<number>;
 };
 
+/** What a move changes the content from and to, by which a later move is known as its way back. */
+export type Between = { from: string; to: string };
+
 export type ContentSlide = {
   /**
    * Runs `apply`, which changes what the content shows, and slides the new content in `direction`
    * over a picture of what showed. With no direction, nothing to take a picture of, or `apply`
    * returning `false` as it changed nothing, the content stays where it is. A move asked after
    * this one that changed the content first leaves `apply` unrun, as it would undo that change.
+   *
+   * A move asked while another's motion is under way waits for that motion's end, so no picture is
+   * taken and no content mounts under a motion. The one exception is the way back of the slide
+   * under way, known by `between`: that slide turns around at once and `apply` runs as it lands.
    */
-  move: (direction: SlideDirection | null, apply: () => boolean | void) => void;
+  move: (direction: SlideDirection | null, apply: () => boolean | void, between?: Between) => void;
   /**
    * Keeps the content as it is: a move asked before this one that has yet to change the content
    * leaves its `apply` unrun, and its picture goes. A move under way goes on.

@@ -20,13 +20,14 @@ import {
   type Rect,
   type Shrink,
   type Size,
+  type Between,
   type Slide,
   type SlideMotion,
   type StageState,
   type ViewHandle,
 } from "./content-slide";
 import { HeaderInset } from "./frame-model";
-import { slideStart } from "./slide";
+import { slideStart, type SlideDirection } from "./slide";
 import { shownTile, shrinkFrame, SHRINK_DIM } from "./zoom-out";
 
 /** A Tab switch slides across the width, quicker than a Workspace switch slides down the height. */
@@ -34,11 +35,13 @@ const TAB_SLIDE = 260;
 const WORKSPACE_SLIDE = 380;
 const FROM_REST = Easing.inOut(Easing.cubic);
 /**
- * A slide that takes over from a move under way starts at speed. From rest, the curve above moves
- * the content by less than a hundredth of its way in its first 35 ms, which after a move that was
- * cut short reads as the content stopping.
+ * A slide turned around starts at speed, from where it is. From rest, the curve above moves the
+ * content by less than a hundredth of its way in its first 35 ms, which after a slide cut short
+ * reads as the content stopping.
  */
-const TAKEN_OVER = Easing.bezier(0.3, 0.15, 0.25, 1);
+const TURNED = Easing.bezier(0.3, 0.15, 0.25, 1);
+/** A slide turned around near either end of its way still takes this long. */
+const TURN_AT_LEAST = 120;
 /**
  * The system's zoom out, measured on iOS 26: a critically damped spring of about 25 rad/s, at rest
  * in about 0.3 s. The tile's Close button then fades in over the picture's last place.
@@ -124,6 +127,26 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   };
   const clear = () => source.current?.clear().catch(() => {}) ?? Promise.resolve();
   /**
+   * Resolves once React has put on screen what was asked of it before the call, and two frames
+   * have passed: content changed just before is in its views by then, and drawn.
+   */
+  const [beat, setBeat] = useState(0);
+  const beats = useRef(0);
+  const [onBeat] = useState(() => new Map<number, () => void>());
+  useEffect(() => {
+    for (const [each, done] of onBeat) {
+      if (each > beat) continue;
+      onBeat.delete(each);
+      requestAnimationFrame(() => requestAnimationFrame(done));
+    }
+  }, [beat, onBeat]);
+  const contentDrawn = () =>
+    new Promise<void>((done) => {
+      const next = (beats.current += 1);
+      onBeat.set(next, done);
+      setBeat(next);
+    });
+  /**
    * The moves asked, by number: the last one asked, the last one that changed the content, the
    * ones still to decide whether they change it, the ones still waiting for their picture or their
    * tile, and the one whose motion is under way, which owns it until its own end. A move changes
@@ -137,6 +160,33 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const [deciding] = useState(() => new Map<number, Promise<void>>());
   const [waiting] = useState(() => new Set<number>());
   const running = useRef<number | null>(null);
+  /**
+   * What waits for the motion under way to end. A picture is taken with no motion under way: the
+   * content a move puts in is mounted on the thread that draws the motion, which would stand
+   * still for as long, part of its way.
+   */
+  const [resting] = useState(() => new Set<() => void>());
+  const atRest = () =>
+    running.current === null ? NOW : new Promise<void>((done) => resting.add(done));
+  const cameToRest = () => {
+    const all = [...resting];
+    resting.clear();
+    all.forEach((each) => each());
+  };
+  /**
+   * The slide under way between two contents the session named, and whether it has turned back
+   * toward the one it left. `landing` is what the move that turned it back waits on: `true` once
+   * the picture is back in its place, `false` as another move takes the motion.
+   */
+  const sliding = useRef<
+    ({ layer: Layer; direction: SlideDirection; size: Size; back: boolean } & Between) | null
+  >(null);
+  const landing = useRef<((home: boolean) => void) | null>(null);
+  const land = (home: boolean) => {
+    const done = landing.current;
+    landing.current = null;
+    done?.(home);
+  };
   /**
    * What a zoom out waits for before it uncovers the canvas: the canvas's screen back on top,
    * counted, and the tile it shrinks into drawn, as the view that said so. It stops waiting as a
@@ -191,6 +241,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     void clear().then(() => {
       if (running.current !== null || waiting.size > 0) return;
       pictured.current = null;
+      sliding.current = null;
       if (moved.current !== null) rest(moved.current);
       moved.current = null;
       setSlide(null);
@@ -220,9 +271,12 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     tellMoving();
     running.current = null;
     pictured.current = null;
+    sliding.current = null;
     void clear();
     if (moved.current !== null) rest(moved.current);
     moved.current = null;
+    land(false);
+    cameToRest();
   };
   /**
    * What a zoom out calls as its picture starts to move, kept until the stage says its motion has
@@ -255,7 +309,39 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       active.value = layer;
     });
     running.current = move;
+    sliding.current = null;
     setSlide({ ...next, move, layer });
+  };
+  /**
+   * Turns the slide under way around for `move`: back toward the content it left, whose picture
+   * comes back into its place, or on again toward the content it brought in. Nothing is copied
+   * and no content changes, so the motion goes on from where it is.
+   */
+  const turn = (move: number, back: boolean) => {
+    const now = sliding.current;
+    if (now === null) return;
+    land(false);
+    tellMoving();
+    sliding.current = { ...now, back };
+    pictured.current = move;
+    running.current = move;
+    const { owner } = layers[now.layer];
+    scheduleOnUI(() => {
+      "worklet";
+      owner.value = move;
+    });
+    const { direction, size, layer } = now;
+    setSlide({ kind: "slide", direction, size, heading: back ? "back" : "on", move, layer });
+  };
+  /**
+   * A slide turned back shows the content it left, which is not the content yet. What is asked
+   * meanwhile is asked of the content as it is, so the slide turns on toward it again for `move`,
+   * and the move that turned it back stays unrun. Says whether it did.
+   */
+  const onAgain = (move: number) => {
+    if (sliding.current?.back !== true || running.current === null) return false;
+    turn(move, false);
+    return true;
   };
 
   /**
@@ -284,28 +370,66 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
 
   const value = {
     slide: {
-      move: (direction, apply) => {
+      move: (direction, apply, between) => {
         const { move, decided } = ask();
-        // The picture shows before `apply` changes the content, natively, so no frame shows the
-        // change before the picture covers it.
-        void (direction === null ? Promise.resolve(null) : take(move)).then(async (taken) => {
+        const now = sliding.current;
+        const wayBack =
+          direction !== null &&
+          between !== undefined &&
+          now !== null &&
+          running.current !== null &&
+          between.from === now.to &&
+          between.to === now.from;
+        // Asked again of a slide on its way back: the move that turned it does the rest.
+        if (wayBack && now.back) {
+          decided(false);
+          settle(move);
+          return;
+        }
+        if (wayBack) {
+          // Back to the content the slide under way is leaving: the slide turns around at once.
+          // The content changes once the picture is back in its place, under it, and the picture
+          // goes once that content is drawn. The move waits meanwhile, so the picture stays.
+          turn(move, true);
+          void new Promise<boolean>((done) => (landing.current = done)).then(async (home) => {
+            // The content, out of sight where the slide left it, comes back under the picture.
+            if (home) rest(now.layer);
+            const changed = home && (await mayApply(move)) && apply() !== false;
+            decided(changed);
+            if (changed) await contentDrawn();
+            if (home) await rested.current[now.layer];
+            settle(move);
+          });
+          return;
+        }
+        if (direction !== null) onAgain(move);
+        void (async () => {
+          if (direction !== null) await atRest();
+          // The picture shows before `apply` changes the content, natively, so no frame shows the
+          // change before the picture covers it. A move a later one has left unrun takes none.
+          const taken = direction === null || applied.current > move ? null : await take(move);
           const changed = (await mayApply(move)) && apply() !== false;
           decided(changed);
           if (changed && direction !== null && taken !== null && !overtaken(move)) {
-            const interrupts = running.current !== null;
-            start(move, taken.layer, { kind: "slide", direction, size: taken.size, interrupts });
+            const { layer, size: shown } = taken;
+            start(move, layer, { kind: "slide", direction, size: shown });
+            if (between !== undefined) {
+              sliding.current = { ...between, layer, direction, size: shown, back: false };
+            }
             return;
           }
           if (changed && taken === null) retire();
           settle(move);
-        });
+        })();
       },
       keep: () => {
         const { move, decided } = ask();
         // Decided at once, as a move that changed the content: every move still to decide stays
         // unrun. The move under way shows what the content is, so it is not retired.
         decided(true);
-        settle(move);
+        // A slide turned back has yet to change the content, which stays: it turns on again.
+        if (onAgain(move)) waiting.delete(move);
+        else settle(move);
       },
       zoomOut: (pane, fit, apply, onMoved) => {
         const { move, decided } = ask();
@@ -318,36 +442,39 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           onMoved?.();
           settle(move);
         };
-        void take(move).then(async (taken) => {
-          // A later move that changed the content has taken the Pane screen's place already.
-          const applies = await mayApply(move);
-          const before = shows.current;
-          if (applies) apply(taken !== null);
-          decided(applies);
-          if (applies && taken === null) retire();
-          if (!applies || taken === null) return leave();
-          // The Pane screen goes at once, natively, a few frames from now. The canvas under it is
-          // then put in the window and its tiles drawn. The picture stays whole over all of that.
-          const ready = await untilCanvasReady(move, pane, before);
-          // A move asked meanwhile has taken its own picture over this one, and owns the stage.
-          if (overtaken(move)) return leave();
-          // The tile is measured where the canvas shows it. A canvas that did not say in time
-          // that it shows its tile is uncovered by a fade, which aims at nothing.
-          let tile = ready ? await place() : null;
-          for (let tries = 0; ready && tile === null && tries < PLACE_TRIES; tries += 1) {
-            await nextFrame();
+        onAgain(move);
+        void atRest()
+          .then(() => take(move))
+          .then(async (taken) => {
+            // A later move that changed the content has taken the Pane screen's place already.
+            const applies = await mayApply(move);
+            const before = shows.current;
+            if (applies) apply(taken !== null);
+            decided(applies);
+            if (applies && taken === null) retire();
+            if (!applies || taken === null) return leave();
+            // The Pane screen goes at once, natively, a few frames from now. The canvas under it is
+            // then put in the window and its tiles drawn. The picture stays whole over all of that.
+            const ready = await untilCanvasReady(move, pane, before);
+            // A move asked meanwhile has taken its own picture over this one, and owns the stage.
             if (overtaken(move)) return leave();
-            tile = await place();
-          }
-          if (overtaken(move)) return leave();
-          const target = shownTile(tile, taken.size);
-          start(
-            move,
-            taken.layer,
-            { kind: "shrink", size: taken.size, tile: target, fit },
-            onMoved,
-          );
-        });
+            // The tile is measured where the canvas shows it. A canvas that did not say in time
+            // that it shows its tile is uncovered by a fade, which aims at nothing.
+            let tile = ready ? await place() : null;
+            for (let tries = 0; ready && tile === null && tries < PLACE_TRIES; tries += 1) {
+              await nextFrame();
+              if (overtaken(move)) return leave();
+              tile = await place();
+            }
+            if (overtaken(move)) return leave();
+            const target = shownTile(tile, taken.size);
+            start(
+              move,
+              taken.layer,
+              { kind: "shrink", size: taken.size, tile: target, fit },
+              onMoved,
+            );
+          });
       },
     } satisfies ContentSlide,
     stage: {
@@ -362,6 +489,9 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         // A move started since has cancelled this one's motion, which may still report its end.
         if (move !== running.current) return;
         running.current = null;
+        cameToRest();
+        // A slide turned back is in its place: the move that turned it goes on from there.
+        if (landing.current !== null) return land(true);
         // A move asked since has its picture up, or soon, and ends what is left.
         if (waiting.size === 0) end();
       },
@@ -442,8 +572,9 @@ function Stage({
               slide.direction === "left" || slide.direction === "right"
                 ? TAB_SLIDE
                 : WORKSPACE_SLIDE,
-            easing: slide.interrupts ? TAKEN_OVER : FROM_REST,
+            easing: FROM_REST,
           };
+    const heading = slide.kind === "slide" ? slide.heading : undefined;
     const done = (finished?: boolean) => {
       "worklet";
       if (finished) scheduleOnRN(onEnd, move);
@@ -456,6 +587,16 @@ function Stage({
       "worklet";
       // A move asked since has put this layer back at rest.
       if (owner.value !== move) return;
+      // A slide turned around goes on from where it is, with no frame between.
+      if (heading !== undefined && motion !== null) {
+        const target = heading === "back" ? 0 : 1;
+        const duration = Math.max(
+          TURN_AT_LEAST,
+          motion.duration * Math.abs(target - progress.value),
+        );
+        progress.value = withTiming(target, { duration, easing: TURNED }, done);
+        return;
+      }
       shape.value = shrink;
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {

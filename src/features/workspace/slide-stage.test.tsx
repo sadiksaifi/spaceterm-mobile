@@ -164,14 +164,17 @@ describe("a slide", () => {
     expect(shown.sliding).toBe(false);
   });
 
-  it("keeps the picture of a move asked as the last slide ends", async () => {
+  it("takes the picture of a move asked during a slide once that slide has ended", async () => {
     await renderStage();
     await act(async () => move("left", () => {}));
     await runNative();
     await frames();
 
-    // The next move's picture is asked for before the slide reports its end.
+    // No picture is taken, and no content changes, under a motion.
     await act(async () => move("right", () => void mockNative.push("apply")));
+    await runNative();
+    expect(mockNative).toEqual(["take"]);
+
     await act(async () => mockEnd(true));
     await runNative();
     expect(mockNative).toEqual(["take", "take", "apply"]);
@@ -190,6 +193,7 @@ describe("a slide", () => {
     expect(shown.sliding).toBe(true);
 
     await act(async () => mockEnd(true));
+    await runNative();
     await runNative();
     expect(shown.sliding).toBe(false);
   });
@@ -263,38 +267,22 @@ describe("a slide", () => {
     expect(shown.sliding).toBe(false);
   });
 
-  it("takes the picture of a move asked during a slide into the layer at rest", async () => {
+  it("takes each next picture into the layer the slide before it did not move", async () => {
     await renderStage();
     await act(async () => move("left", () => {}));
     await runNative();
     await frames();
-    // The first slide is under way in its layer. The next picture goes into the other, and the
-    // one after, once that slide has started, into the first again, back at rest.
+    // Each move is asked while the slide before it is under way, and waits for its end.
     await act(async () => move("right", () => {}));
+    await act(async () => mockEnd(true));
     await runNative();
     await frames();
     await act(async () => move("left", () => {}));
+    await act(async () => mockEnd(true));
     await runNative();
     expect(mockLayers).toEqual([0, 1, 0]);
     expect(mockNative).toEqual(["take", "take", "take"]);
-  });
-
-  it("starts from rest, and at speed where it takes over from a slide under way", async () => {
-    await renderStage();
-    await act(async () => move("left", () => {}));
-    await runNative();
-    await frames();
-    // The second Tab is tapped while the first slide moves, the third once the second has ended.
-    await act(async () => move("right", () => {}));
-    await runNative();
-    await frames();
-    await act(async () => mockEnd(true));
-    await runNative();
-    await act(async () => move("left", () => {}));
-    await runNative();
-    await frames();
-
-    expect(mockCurves).toEqual(["from rest", "at speed", "from rest"]);
+    expect(mockCurves).toEqual(["from rest", "from rest"]);
   });
 
   it("changes the content with nothing over it when the picture cannot be taken", async () => {
@@ -308,19 +296,34 @@ describe("a slide", () => {
     expect(shown.sliding).toBe(false);
   });
 
-  it("ends the slide under way, and takes touch, when the next move's picture cannot be taken", async () => {
+  it("ends the slide under way, and takes touch, as the content changes with no slide", async () => {
     await renderStage();
     await act(async () => move("left", () => {}));
     await runNative();
     await frames();
     expect(shown.sliding).toBe(true);
 
-    // The content changes with nothing over it: the first slide's picture shows what has gone.
-    mockFails = true;
-    await act(async () => move("right", () => void mockNative.push("apply")));
+    // The content changes with nothing over it: the slide's picture shows what has gone.
+    await act(async () => move(null, () => void mockNative.push("apply")));
     await runNative();
     await runNative();
     expect(mockNative).toEqual(["take", "apply", "clear", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("changes the content with nothing over it when a waiting move's picture cannot be taken", async () => {
+    await renderStage();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+
+    mockFails = true;
+    await act(async () => move("right", () => void mockNative.push("apply")));
+    await act(async () => mockEnd(true));
+    await runNative();
+    await runNative();
+    expect(mockNative).toEqual(["take", "apply", "clear"]);
+    expect(mockMotions).toBe(1);
     expect(shown.sliding).toBe(false);
   });
 
@@ -333,6 +336,7 @@ describe("a slide", () => {
     // During the slide, a Tab is picked, and then a Workspace that has gone by its turn.
     await act(async () => move("right", () => void mockNative.push("tab")));
     await act(async () => move("down", () => false));
+    await act(async () => mockEnd(true));
     await runNative();
     expect(mockNative).toEqual(["take", "take", "take", "tab"]);
     expect(shown.sliding).toBe(true);
@@ -351,6 +355,104 @@ describe("a slide", () => {
     await runNative();
     expect(mockNative).toEqual(["take", "clear"]);
     expect(shown.sliding).toBe(false);
+  });
+});
+
+describe("a slide turned around", () => {
+  const AB = { from: "a", to: "b" };
+  const BA = { from: "b", to: "a" };
+  /** The slide from a to b, under way. */
+  const slideToB = async () => {
+    await renderStage();
+    await act(async () => move("left", () => void mockNative.push("b"), AB));
+    await runNative();
+    await frames();
+  };
+
+  it("goes back at once, with no picture taken, and changes the content as it lands", async () => {
+    await slideToB();
+    await act(async () => move("right", () => void mockNative.push("a"), BA));
+    await runNative();
+    // The picture of a, still up, comes back: nothing is copied and nothing mounts on the way.
+    expect(mockNative).toEqual(["take", "b"]);
+    expect(mockCurves).toEqual(["from rest", "at speed"]);
+    expect(shown.sliding).toBe(true);
+
+    await act(async () => mockEnd(true));
+    expect(mockNative).toEqual(["take", "b", "a"]);
+    // The picture stays over the content until it is drawn.
+    expect(shown.sliding).toBe(true);
+    await frames();
+    await runNative();
+    expect(mockNative).toEqual(["take", "b", "a", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("goes on again as the content is kept, and leaves the way back unrun", async () => {
+    await slideToB();
+    await act(async () => move("right", () => void mockNative.push("a"), BA));
+    await act(async () => shown.slide!.keep());
+    expect(mockCurves).toEqual(["from rest", "at speed", "at speed"]);
+
+    await act(async () => mockEnd(true));
+    await frames();
+    await runNative();
+    expect(mockNative).toEqual(["take", "b", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("turns back once, however often its way back is asked", async () => {
+    await slideToB();
+    await act(async () => move("right", () => void mockNative.push("a"), BA));
+    await act(async () => move("right", () => void mockNative.push("again"), BA));
+    expect(mockMotions).toBe(2);
+
+    await act(async () => mockEnd(true));
+    await frames();
+    await runNative();
+    expect(mockNative).toEqual(["take", "b", "a", "clear"]);
+    expect(shown.sliding).toBe(false);
+  });
+
+  it("turns back again from its way on", async () => {
+    await slideToB();
+    await act(async () => move("right", () => void mockNative.push("a"), BA));
+    await act(async () => shown.slide!.keep());
+    await act(async () => move("right", () => void mockNative.push("a again"), BA));
+    expect(mockMotions).toBe(4);
+
+    await act(async () => mockEnd(true));
+    await frames();
+    await runNative();
+    expect(mockNative).toEqual(["take", "b", "a again", "clear"]);
+  });
+
+  // The move was asked of b, which the content still is: the slide shows b before it starts.
+  it("goes on to its content for a move asked elsewhere, which starts from there", async () => {
+    await slideToB();
+    await act(async () => move("right", () => void mockNative.push("a"), BA));
+    await act(async () => move("left", () => void mockNative.push("c"), { from: "b", to: "c" }));
+    await runNative();
+    expect(mockCurves).toEqual(["from rest", "at speed", "at speed"]);
+    expect(mockNative).toEqual(["take", "b"]);
+
+    await act(async () => mockEnd(true));
+    await runNative();
+    await frames();
+    expect(mockNative).toEqual(["take", "b", "take", "c"]);
+    expect(mockCurves).toEqual(["from rest", "at speed", "at speed", "from rest"]);
+    expect(shown.sliding).toBe(true);
+  });
+
+  it("is not the way back once the slide has ended: the move takes its own picture", async () => {
+    await slideToB();
+    await act(async () => mockEnd(true));
+    await runNative();
+    await act(async () => move("right", () => void mockNative.push("a"), BA));
+    await frames();
+    await runNative();
+    expect(mockNative).toEqual(["take", "b", "clear", "take", "a"]);
+    expect(mockCurves).toEqual(["from rest"]);
   });
 });
 
@@ -470,27 +572,43 @@ describe("a zoom out and a Tab switch", () => {
     expect(shown.sliding).toBe(false);
   });
 
-  it("lets a zoom out's fade, ending after a Tab switch took over, leave the slide alone", async () => {
+  it("lets a zoom out's motion end before a Tab switch asked during it takes its picture", async () => {
     await renderStage();
     await zoomOut();
     await runNative();
     await canvasShows();
+    await act(async () => jest.advanceTimersByTime(300));
     for (let each = 0; each < 8; each += 1) await frame();
     await frames();
-    const fadeEnd = mockEnd;
+    expect(mockMotions).toBe(1);
 
-    await act(async () => move("left", () => {}));
+    await act(async () => move("left", () => void mockNative.push("apply")));
     await runNative();
-    await frames();
-    // The fade, which the switch cancelled, reports its end late.
-    await act(async () => fadeEnd(true));
-    await runNative();
-    expect(mockNative).toEqual(["take", "take"]);
-    expect(shown.sliding).toBe(true);
+    expect(mockNative).toEqual(["take"]);
 
     await act(async () => mockEnd(true));
     await runNative();
-    expect(mockNative).toEqual(["take", "take", "clear"]);
+    expect(mockNative).toEqual(["take", "take", "apply"]);
+    expect(shown.sliding).toBe(true);
+
+    await frames();
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take", "apply", "clear"]);
     expect(shown.sliding).toBe(false);
+  });
+
+  it("takes a zoom out's picture once the slide under way has ended", async () => {
+    await renderStage();
+    await act(async () => move("left", () => {}));
+    await runNative();
+    await frames();
+
+    await zoomOut();
+    await runNative();
+    expect(mockNative).toEqual(["take"]);
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(mockNative).toEqual(["take", "take"]);
   });
 });

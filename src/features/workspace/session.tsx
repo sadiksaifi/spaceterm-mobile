@@ -558,7 +558,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       return;
     }
     const order = commands.grid.tabs.map((each) => each.id);
-    slide.move(tabSlide(order, tab?.id ?? null, next.id), () => selectTab(next));
+    slide.move(
+      tabSlide(order, tab?.id ?? null, next.id),
+      () => selectTab(next),
+      tab ? { from: tab.id, to: next.id } : undefined,
+    );
   };
 
   // New Tab, New Worktree, or Remove Worktree from another Workspace's menu, once the Tabs show.

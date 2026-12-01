@@ -177,9 +177,12 @@ let session: WorkspaceSession;
  * no stage: a zoom out then only takes the Pane screen away.
  */
 let staged: { moves: (() => void) | null; waits?: (() => void)[] } | null = null;
+/** What each move was asked between, in order. */
+const stagedBetween: Parameters<ContentSlide["move"]>[2][] = [];
 const stagedSlide: ContentSlide = {
   // With `waits`, each move waits for its picture until the test takes it; `keep` drops them.
-  move: (_direction, apply) => {
+  move: (_direction, apply, between) => {
+    stagedBetween.push(between);
     if (staged?.waits === undefined) apply();
     else staged.waits.push(() => void apply());
   },
@@ -885,6 +888,20 @@ describe("a tap on a pill the bar shows selected", () => {
     expect(pops()).toHaveLength(0);
     expect(session.tab?.id).toBe("t1");
     expect(session.zoomed?.id).toBe("a1");
+  });
+
+  // The stage turns a slide under way around for the switch back, which it knows by the Tabs.
+  it("names the Tabs each switch goes between", async () => {
+    staged = { moves: null };
+    await open(tabs, view);
+    stagedBetween.length = 0;
+    await act(async () => session.switchTab("t2"));
+    await act(async () => session.switchTab("t1"));
+
+    expect(stagedBetween).toEqual([
+      { from: "t1", to: "t2" },
+      { from: "t2", to: "t1" },
+    ]);
   });
 });
 

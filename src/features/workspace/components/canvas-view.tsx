@@ -12,6 +12,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -47,6 +48,15 @@ const GAP_TOP = 8;
 const BOTTOM = 24;
 const MOTION = { duration: 320 };
 
+/**
+ * The size the canvas was last laid out at, and the window's size then. Each Tab's canvas mounts
+ * anew, and hears its size a frame or more after: until then it has no layout and draws no tile,
+ * so a Tab that takes another's place with no slide over it, as after Close Tab, showed an empty
+ * page first. Every canvas fills the same space, so one that mounts starts at the size the last
+ * one had, as long as the window is the size it was, and draws its tiles as it mounts.
+ */
+let lastSize = { window: { width: 0, height: 0 }, viewport: { width: 0, height: 0 } };
+
 export type TileProps = {
   tile: Tile;
   /** The snapshot's height: the tile's, less its name under it. */
@@ -79,7 +89,12 @@ export function CanvasView({
   // On iOS the canvas runs under the header, so the tiles scroll under its glass.
   const header = use(HeaderInset);
   const top = header + GAP_TOP;
-  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const [viewport, setViewport] = useState(() =>
+    lastSize.window.width === windowWidth && lastSize.window.height === windowHeight
+      ? lastSize.viewport
+      : { width: 0, height: 0 },
+  );
   const offset = useRef<Point>({ x: 0, y: 0 });
   const vertical = useRef<ComponentRef<typeof ScrollView>>(null);
   const horizontal = useRef<ComponentRef<typeof ScrollView>>(null);
@@ -230,8 +245,14 @@ export function CanvasView({
         y: axis === "x" ? offset.current.y : y,
       };
     };
-  const onLayout = ({ nativeEvent }: LayoutChangeEvent) =>
-    setViewport({ width: nativeEvent.layout.width, height: nativeEvent.layout.height });
+  const onLayout = ({ nativeEvent }: LayoutChangeEvent) => {
+    const { width, height } = nativeEvent.layout;
+    lastSize = {
+      window: { width: windowWidth, height: windowHeight },
+      viewport: { width, height },
+    };
+    setViewport((now) => (now.width === width && now.height === height ? now : { width, height }));
+  };
 
   // iOS scrolls both ways in one view. Android's scroll views take one axis each.
   return Platform.OS === "ios" ? (

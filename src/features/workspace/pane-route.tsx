@@ -214,12 +214,19 @@ export default function PaneRoute() {
     now.current = session;
   });
   const { width } = useWindowDimensions();
+  // A swipe zooms out the screen it began on. Let go after a Tab or a Workspace picked meanwhile
+  // put another Pane's screen or a canvas in its place, it does nothing to that.
+  const zoomOutOwn = () => {
+    const { view, zoomed, zoomOut } = now.current;
+    const own = navigation.isFocused() && view.kind === "tabs" && zoomed?.id === paneId;
+    if (own && !popped.current) zoomOut();
+  };
   const onSwipe = (event: EdgeSwipeEvent) => {
     // The system's zoom follows the swipe itself, but takes none whose first move is long, as a
     // quick one's is. Let go far enough, a swipe it did not take zooms out as Zoom Out does.
     if (way === "system") {
       const zooms = event.phase === "end" && !event.cancelled && !event.taken;
-      if (zooms && !popped.current && swipeCommits(event, width)) now.current.zoomOut();
+      if (zooms && swipeCommits(event, width)) zoomOutOwn();
       return;
     }
     if (event.phase === "start") {
@@ -230,7 +237,7 @@ export default function PaneRoute() {
         {
           hold: () => held.current?.hold() ?? Promise.resolve(false),
           release: (leaves) => held.current?.finish(!leaves) ?? Promise.resolve(),
-          zoomOut: () => now.current.zoomOut(),
+          zoomOut: zoomOutOwn,
           moved: () => now.current.swipe("moving"),
           back: () => now.current.swipe("back"),
         },

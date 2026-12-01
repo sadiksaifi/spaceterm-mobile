@@ -782,6 +782,36 @@ describe("a zoom out by a swipe from the left edge", () => {
     expect(mockNative).toEqual(["take", "hold", "stay", "take", "apply"]);
   });
 
+  it("comes to nothing when a Tab switch is asked before its picture is up", async () => {
+    await renderStage();
+    const screen = paneScreen();
+    const swipe = await swipeOut(screen);
+    await act(async () => move("left", () => void mockNative.push("apply")));
+    await runNative();
+    await runNative();
+    expect(mockNative).toContain("apply");
+    expect(screen.hold).not.toHaveBeenCalled();
+
+    await act(async () => swipe.end(far));
+    await runNative();
+    expect(screen.zoomOut).not.toHaveBeenCalled();
+  });
+
+  it("comes to nothing when a Tab switch is asked after the screen could not be held", async () => {
+    await renderStage();
+    const screen = paneScreen(false);
+    const swipe = await swipeOut(screen);
+    await runNative();
+    expect(mockNative).toEqual(["take", "hold"]);
+
+    await act(async () => move("left", () => void mockNative.push("apply")));
+    await runNative();
+    expect(mockNative).toContain("apply");
+    await act(async () => swipe.end(far));
+    await runNative();
+    expect(screen.zoomOut).not.toHaveBeenCalled();
+  });
+
   it("takes the end of a swipe once", async () => {
     await renderStage();
     const screen = paneScreen(false);

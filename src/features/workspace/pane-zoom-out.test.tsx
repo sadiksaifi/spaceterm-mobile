@@ -449,10 +449,10 @@ it("waits for a tile that showed before to show again", async () => {
 });
 
 /** The Workspace with the Pane route of `a3` on top of its canvas. */
-const renderOnPane = (machineId: string) =>
+const renderOnPane = (machineId: string, tabs = [tab("t1", "a1", "a3")]) =>
   render(
     <ContentSlideProvider>
-      <MachinesProvider client={fakeClient(machineId, [tab("t1", "a1", "a3")])}>
+      <MachinesProvider client={fakeClient(machineId, tabs)}>
         <SavedViewsProvider>
           <WorkspaceProvider>
             <Probe />
@@ -562,6 +562,27 @@ describe("a swipe from the left edge on a Pane screen a split brought in", () =>
     // The screen left by the pop the swipe held, not by one the Workspace asked for.
     expect(mockNavigation.dispatch).not.toHaveBeenCalled();
     expect(mockNavigation.setParams).not.toHaveBeenCalled();
+  });
+
+  it("does nothing to the Tab picked before its picture was up, once it is let go", async () => {
+    const machineId = `mac-${(machines += 1)}`;
+    for (const name of Object.keys(mockParams)) delete mockParams[name];
+    Object.assign(mockParams, { machineId, workspaceId: "w", paneId: "a3", enter: "right" });
+    await renderOnPane(machineId, [tab("t1", "a1", "a3"), tab("t2", "b1", "b2")]);
+    // The swipe lands, and the other Tab's pill is tapped before the swipe has its picture.
+    await act(async () => {
+      mockEdge.swipe({ phase: "start", x: 6, y: 300, dx: 12, dy: 0 });
+      session.switchTab("t2");
+    });
+    await frames();
+    expect(session.tab?.id).toBe("t2");
+    expect(mockEdge.asked).toEqual([]);
+
+    expect(session.backHeld).toBe(false);
+    await swipe({ phase: "end", dx: 300, dy: 0, vx: 0, vy: 0, cancelled: false, taken: true });
+    await frames();
+    // No Zoom Out was asked of the Workspace, which would hold Back.
+    expect(session.backHeld).toBe(false);
   });
 
   it.each([

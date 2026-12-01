@@ -424,12 +424,16 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     let lifted: boolean | null = null;
     let lift = (_zooms: boolean) => {};
     const end = new Promise<boolean>((done) => (lift = done));
-    /** The swipe moves nothing: let go far enough, it zooms out as Zoom Out does. */
+    /**
+     * The swipe moves nothing: let go far enough, it zooms out as Zoom Out does. A move asked
+     * since the swipe began, as a Tab switch, has taken the Pane screen's place or will: the swipe
+     * then comes to nothing, and what shows in its place stays.
+     */
     const plain = () => {
       decided(false);
       settle(move);
       void end.then((zooms) => {
-        if (zooms) screen.zoomOut();
+        if (zooms && asked.current === move) screen.zoomOut();
       });
     };
     /** The Pane screen shows again as it was, and the swipe comes to nothing. */

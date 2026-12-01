@@ -241,6 +241,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     sheetAsked.current = open;
     setSheet(open);
   };
+  // Whether the sheet was asked for while the person was taking it down: the system says so only
+  // once it is gone, so the sheet is still up and asked for until then. It comes up again once
+  // the system has said both, two frames on: the sheet's view takes a change back to open only
+  // after it has taken the one to closed.
+  const sheetAgain = useRef(false);
+  const reopenSheet = () => {
+    if (!sheetAgain.current || sheetUp.current || sheetAsked.current) return;
+    sheetAgain.current = false;
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (!sheetUp.current) showSheet(true);
+      }),
+    );
+  };
   // What opens once the sheet has gone down: a screen that would open under the sheet, which is a
   // window of its own, and stay there. It opens over the Workspace that asked for it only.
   const afterSheet = useRef<{ key: string; open: () => void } | null>(null);
@@ -705,6 +719,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     openWorkspaces: () => {
       readSheetAhead();
       setPicking(null);
+      // The button shows again around a sheet on its way down, which the person took there.
+      if (sheetUp.current && sheetAsked.current) {
+        sheetAgain.current = true;
+        return;
+      }
       // Opened again on its way down, it is a new sheet, which takes a switch of its own, and
       // nothing opens in its place.
       switched.current = false;
@@ -722,8 +741,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const after = afterSheet.current;
       afterSheet.current = null;
       if (after?.key === key) after.open();
+      reopenSheet();
     },
-    closeWorkspaces: () => showSheet(false),
+    closeWorkspaces: () => {
+      showSheet(false);
+      reopenSheet();
+    },
     pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),
     canSplit,
     split: (source, side) => {

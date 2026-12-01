@@ -1122,3 +1122,49 @@ describe("New Worktree from the Workspace's own row", () => {
     expect(mockRouter.navigate).toHaveBeenCalledWith(toForm);
   });
 });
+
+// The bar shows again around a sheet the person has let go of on its way down. The system reports
+// that sheet gone, and then its close, while it was still asked for.
+describe("the Workspaces button, tapped as the person takes the sheet down", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: {} };
+  const frames = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+  it("brings the sheet up again once the first has gone", async () => {
+    await open(tabs, view);
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.openWorkspaces());
+    expect(session.sheet).toBe(true);
+
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    expect(session.sheet).toBe(false);
+    await frames();
+    expect(session.sheet).toBe(true);
+  });
+
+  it("leaves a sheet down that was not asked for again", async () => {
+    await open(tabs, view);
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await frames();
+
+    expect(session.sheet).toBe(false);
+  });
+
+  it("brings the sheet up once, and takes a switch from it", async () => {
+    await open(tabs, view);
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await frames();
+    // The second sheet goes down as any other, and stays down.
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await frames();
+
+    expect(session.sheet).toBe(false);
+  });
+});

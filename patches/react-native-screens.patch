@@ -109,7 +109,7 @@ index dfe947a9d1e694a2fc0f8ae0b4d047c949110aaa..13ef3683c473c5e45edde6f502d85301
  
      override fun getName(): String = NAME
 diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
-index 5da11964f5932cb44e1131c44a2480803c0a62b5..70d801d670bb61f092335f39b442d01258d0c449 100644
+index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16d196a975 100644
 --- a/ios/RNSScreenStack.mm
 +++ b/ios/RNSScreenStack.mm
 @@ -261,6 +261,15 @@ @implementation RNSScreenStackView {
@@ -164,15 +164,16 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..70d801d670bb61f092335f39b442d012
          [_controller setViewControllers:controllers animated:previousTop.view.window != nil];
        } else {
          // last top controller is no longer on stack
-@@ -738,6 +755,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -738,6 +755,8 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
  #endif // !TARGET_OS_TV
  
          [_controller setViewControllers:newControllers animated:NO];
++        [self leaveByOwnAnimation:previousTop];
 +        [self noteMove:previousTop in:NO];
          [_controller popViewControllerAnimated:YES];
        }
      } else if (![_controller.viewControllers containsObject:top]) {
-@@ -748,6 +766,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -748,6 +767,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
        [newControllers removeLastObject];
  
        [_controller setViewControllers:newControllers animated:NO];
@@ -180,10 +181,26 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..70d801d670bb61f092335f39b442d012
        [_controller pushViewController:top animated:YES];
      } else {
        // don't really know what this case could be, but may need to handle it
-@@ -760,6 +779,51 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -760,6 +780,67 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    }
  }
  
++/// Takes from `controller`, about to be popped, the zoom it prefers, when its screen's animation is one of this
++/// stack's own. UIKit asks for no animator when it zooms, so a screen told to leave at once, or to fade, after it
++/// zoomed in would zoom out all the same.
++- (void)leaveByOwnAnimation:(UIViewController *)controller
++{
++  if (![controller isKindOfClass:[RNSScreen class]]) {
++    return;
++  }
++  if (@available(iOS 18.0, *)) {
++    RNSScreenView *screen = ((RNSScreen *)controller).screenView;
++    if (screen != nil && [RNSScreenStackAnimator isCustomAnimation:screen.stackAnimation]) {
++      controller.preferredTransition = nil;
++    }
++  }
++}
++
 +/// Notes the animated transition under way, or nil when the controllers change without one.
 +- (void)noteTransition:(id<UIViewControllerTransitionCoordinator>)coordinator
 +{
@@ -232,7 +249,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..70d801d670bb61f092335f39b442d012
  - (void)updateContainer
  {
    NSMutableArray<UIViewController *> *pushControllers = [NSMutableArray new];
-@@ -848,15 +912,21 @@ - (void)layoutSubviews
+@@ -848,15 +929,21 @@ - (void)layoutSubviews
    }
    BOOL shouldCancelDismiss = [self shouldCancelDismissFromView:(RNSScreenView *)fromVC.view
                                                          toView:(RNSScreenView *)toVC.view];

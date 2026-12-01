@@ -40,8 +40,10 @@ export const text = {
  * live has its own screen, empty or not.
  */
 export function sessionText(session: PaneSession): string | null {
-  if (session === "not-started") return cased("Session Not Started", "Session not started");
-  return session === "ended" ? cased("Session Ended", "Session ended") : null;
+  if (session === "not-started") {
+    return cased("Terminal Session Not Started", "Terminal Session not started");
+  }
+  return session === "ended" ? cased("Terminal Session Ended", "Terminal Session ended") : null;
 }
 
 /**

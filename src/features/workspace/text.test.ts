@@ -21,15 +21,15 @@ describe("sessionText", () => {
   });
 
   it("says where a Terminal Session with no screen is, and nothing for a live one", () => {
-    expect(sessionText("not-started")).toBe("Session not started");
-    expect(sessionText("ended")).toBe("Session ended");
+    expect(sessionText("not-started")).toBe("Terminal Session not started");
+    expect(sessionText("ended")).toBe("Terminal Session ended");
     expect(sessionText("live")).toBeNull();
   });
 
   it("uses title case on iOS", () => {
     vi.stubEnv("EXPO_OS", "ios");
-    expect(sessionText("not-started")).toBe("Session Not Started");
-    expect(sessionText("ended")).toBe("Session Ended");
+    expect(sessionText("not-started")).toBe("Terminal Session Not Started");
+    expect(sessionText("ended")).toBe("Terminal Session Ended");
   });
 });
 

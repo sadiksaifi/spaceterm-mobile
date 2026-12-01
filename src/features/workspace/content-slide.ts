@@ -96,8 +96,16 @@ export type ContentSlide = {
    * A move asked while another's motion is under way waits for that motion's end, so no picture is
    * taken and no content mounts under a motion. The one exception is the way back of the slide
    * under way, known by `between`: that slide turns around at once and `apply` runs as it lands.
+   *
+   * `onMoving` is told once a change `apply` made shows: as the slide starts on screen, some
+   * frames after `apply`, or at once with no slide.
    */
-  move: (direction: SlideDirection | null, apply: () => boolean | void, between?: Between) => void;
+  move: (
+    direction: SlideDirection | null,
+    apply: () => boolean | void,
+    between?: Between,
+    onMoving?: () => void,
+  ) => void;
   /**
    * Keeps the content as it is: a move asked before this one that has yet to change the content
    * leaves its `apply` unrun, and its picture goes. A move under way goes on.
@@ -193,7 +201,9 @@ export const SlideContext = createContext<{
   tileDrawn: (pane: string, tile: string, shows: boolean) => void;
 }>({
   slide: {
-    move: (_direction, apply) => void apply(),
+    move: (_direction, apply, _between, onMoving) => {
+      if (apply() !== false) onMoving?.();
+    },
     keep: () => {},
     zoomOut: (_pane, _fit, apply, moved) => {
       apply(false);

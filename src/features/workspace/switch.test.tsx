@@ -23,6 +23,7 @@ import type {
 import { pruneCommands } from "./command-store";
 import type { ContentSlide } from "./content-slide";
 import { takeAction } from "./entry";
+import { headerText } from "./frame-model";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
 import type { SavedViews } from "./saved-view-store";
@@ -219,9 +220,12 @@ let slides: (string | null)[] = [];
  * the picture covers it, a moment after the switch is asked.
  */
 let held: (() => void)[] | null = null;
+/** What the last switch asked to be told as its content starts to slide in. */
+let slideStarts: (() => void) | undefined;
 const mockSlide: ContentSlide = {
-  move: (direction, apply) => {
+  move: (direction, apply, _between, onMoving) => {
     slides.push(direction);
+    slideStarts = onMoving;
     if (held === null) apply();
     else held.push(() => void apply());
   },
@@ -586,6 +590,19 @@ describe("a switch from the Workspaces sheet", () => {
     await open(machine.client, `/workspace/${machine.id}/a`);
     await act(async () => sessions.get("a")!.openWorkspaces());
   };
+
+  it("keeps the header of the Workspace left until the next one starts to slide in", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+    const left = headerText(sessions.get("a")!);
+    await switchTo("a", "b");
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    expect(headerText(sessions.get("b")!)).toEqual(left);
+
+    await act(async () => slideStarts?.());
+    expect(headerText(sessions.get("b")!)).not.toEqual(left);
+    expect(headerText(sessions.get("b")!).title).toBe(sessions.get("b")!.view.workspace.name);
+  });
 
   it("shows the next Workspace at once in the same layout, as the sheet goes down", async () => {
     const machine = fakeClient();

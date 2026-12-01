@@ -504,7 +504,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
 
   const value = {
     slide: {
-      move: (direction, apply, between) => {
+      move: (direction, apply, between, onMoving) => {
         const { move, decided } = ask();
         const now = sliding.current;
         const wayBack =
@@ -530,6 +530,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
             if (home) rest(now.layer);
             const changed = home && (await mayApply(move)) && apply() !== false;
             decided(changed);
+            if (changed) onMoving?.();
             if (changed) await contentDrawn();
             if (home) await rested.current[now.layer];
             settle(move);
@@ -546,12 +547,13 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           decided(changed);
           if (changed && direction !== null && taken !== null && !overtaken(move)) {
             const { layer, size: shown } = taken;
-            start(move, layer, { kind: "slide", direction, size: shown });
+            start(move, layer, { kind: "slide", direction, size: shown }, onMoving);
             if (between !== undefined) {
               sliding.current = { ...between, layer, direction, size: shown, back: false };
             }
             return;
           }
+          if (changed) onMoving?.();
           if (changed && taken === null) retire();
           settle(move);
         })();

@@ -33,13 +33,18 @@ export type HeaderText = { title: string; subtitle: string | null };
  * The Workspace over its Machine on the canvas, with the Machine's state while it is not
  * connected; the Pane over its Workspace on a Pane screen; and the split asked for, with what to
  * do next, while it waits for a Pane. A Workspace its Machine has yet to list has no name, so the
- * Machine is named over its state.
+ * Machine is named over its state. A Workspace picked in the Workspaces sheet is named once its
+ * content starts in: until then the header says what it said, `headerLeft`.
  */
 export function headerText({
   view,
   named,
   picking,
-}: Pick<WorkspaceSession, "view" | "named" | "picking">): HeaderText {
+  headerLeft = null,
+}: Pick<WorkspaceSession, "view" | "named" | "picking"> & {
+  headerLeft?: HeaderText | null;
+}): HeaderText {
+  if (headerLeft !== null) return headerLeft;
   if (picking !== null) {
     return {
       title: picking === "right" ? text.splitRight : text.splitDown,

@@ -29,6 +29,7 @@ import type { Pane, SplitSide, Tab, Workspace, Worktree } from "@/shared/machine
 
 import { askAction, takeAction, type WorkspaceAction } from "./entry";
 import { useContentSlide, useShrinking } from "./content-slide";
+import { headerText, type HeaderText } from "./frame-model";
 import { gridView, type WorktreeChoice } from "./grid";
 import { readGridState, useGridState } from "./grid-store";
 import { killState, staleKill } from "./kill-state";
@@ -96,6 +97,8 @@ export type WorkspaceSession = {
    * Machine is not connected.
    */
   named: Pane | null;
+  /** What the header keeps saying while a Workspace picked in the sheet has yet to slide in. */
+  headerLeft: HeaderText | null;
   /**
    * Whether Back and the swipe back do nothing: from a tap that zooms in or out until a moment
    * after that zoom has ended. A second tap on Zoom Out then never leaves the Workspace by the
@@ -295,6 +298,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     showSheet(false);
   };
   const slide = useContentSlide();
+  // What the header said as another Workspace took this one's place, which it says until that
+  // Workspace's content starts to slide in. The picture of this one stands still until then, some
+  // hundred milliseconds, under a header that would name the next one already.
+  const [headerLeft, setHeaderLeft] = useState<HeaderText | null>(null);
+  const headerNow = useRef<HeaderText | null>(null);
+  useEffect(() => {
+    if (headerLeft === null) return;
+    const timer = setTimeout(() => setHeaderLeft(null), MOVE_FOR);
+    return () => clearTimeout(timer);
+  }, [headerLeft]);
   const switchNow = (
     { machineId: nextMachine, workspace: { id: nextId } }: WorkspaceRow,
     action?: WorkspaceAction,
@@ -330,7 +343,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       showSheet(false);
     }
     const order = rows.map((each) => each.key);
-    slide.move(workspaceSlide(order, key, next.key), () => switchNow(next, action));
+    slide.move(
+      workspaceSlide(order, key, next.key),
+      () => {
+        // Set first, in the render the next Workspace comes in by.
+        setHeaderLeft(headerNow.current);
+        const changed = switchNow(next, action);
+        if (!changed) setHeaderLeft(null);
+        return changed;
+      },
+      undefined,
+      () => setHeaderLeft(null),
+    );
   };
   const alerts = useRowAlerts(
     {
@@ -736,6 +760,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // The Machine's state covers a Pane screen too, so the header names the Workspace then.
+  const named =
+    !connected || swiping
+      ? null
+      : (leavingPane ?? (wanted !== null && wanted.id === arriving?.id ? arriving.over : wanted));
+  const pickingSide = zoomed ? null : (picking?.side ?? null);
+  useEffect(() => {
+    if (view.kind !== "gone") {
+      headerNow.current = headerText({ view, named, picking: pickingSide });
+    }
+  });
   if (view.kind === "gone" || row === null) return null;
 
   // As the Workspaces sheet opens, it reads the screens of each other Workspace's shown Tab, so
@@ -777,15 +812,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     tab,
     only,
     zoomed: connected ? wanted : null,
-    // The Machine's state covers a Pane screen too, so the header names the Workspace then.
-    named:
-      !connected || swiping
-        ? null
-        : (leavingPane ?? (wanted !== null && wanted.id === arriving?.id ? arriving.over : wanted)),
+    named,
+    headerLeft,
     backHeld,
     ahead: connected && showing == null ? wanted : null,
     settled,
-    picking: zoomed ? null : (picking?.side ?? null),
+    picking: pickingSide,
     sheet,
     openWorkspaces: () => {
       readSheetAhead();

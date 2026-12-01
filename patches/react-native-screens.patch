@@ -1,3 +1,113 @@
+diff --git a/android/src/fabric/java/com/swmansion/rnscreens/NativeProxy.kt b/android/src/fabric/java/com/swmansion/rnscreens/NativeProxy.kt
+index 2f29874425956850371b9d6ef96a7666ca5eb366..cb73954a2af645e115213eaaa6060f8786ffab36 100644
+--- a/android/src/fabric/java/com/swmansion/rnscreens/NativeProxy.kt
++++ b/android/src/fabric/java/com/swmansion/rnscreens/NativeProxy.kt
+@@ -3,10 +3,15 @@ package com.swmansion.rnscreens
+ import android.util.Log
+ import com.facebook.jni.HybridData
+ import com.facebook.proguard.annotations.DoNotStrip
++import com.facebook.react.bridge.UIManager
++import com.facebook.react.bridge.UIManagerListener
++import com.facebook.react.common.annotations.UnstableReactNativeAPI
+ import com.facebook.react.fabric.FabricUIManager
+ import java.lang.ref.WeakReference
+ import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.ConcurrentLinkedQueue
+ 
++@OptIn(UnstableReactNativeAPI::class)
+ class NativeProxy {
+     @DoNotStrip
+     @Suppress("unused")
+@@ -43,6 +48,35 @@ class NativeProxy {
+         fun clearMapOnInvalidate() {
+             viewsMap.clear()
+         }
++
++        // The screens a pulled transaction removes, until their removal transitions have started.
++        // Written on the thread that pulls the transaction, drained on the UI thread.
++        private val removedScreens = ConcurrentLinkedQueue<WeakReference<Screen>>()
++
++        /**
++         * Starts the removal transitions of the screens a pulled transaction removes, as the UI
++         * thread is about to mount. A transaction removes a screen's descendants before the screen
++         * itself, and they stay drawn through the transition only if it started before that. The
++         * `post` in `notifyScreenRemoved` alone can run after the mount, which blanks the screen
++         * on its way out.
++         */
++        val mountListener: UIManagerListener =
++            object : UIManagerListener {
++                override fun willMountItems(uiManager: UIManager) {
++                    while (true) {
++                        val screen = removedScreens.poll() ?: return
++                        screen.get()?.startRemovalTransition()
++                    }
++                }
++
++                override fun willDispatchViewUpdates(uiManager: UIManager) = Unit
++
++                override fun didMountItems(uiManager: UIManager) = Unit
++
++                override fun didDispatchMountItems(uiManager: UIManager) = Unit
++
++                override fun didScheduleMountItems(uiManager: UIManager) = Unit
++            }
+     }
+ 
+     // Called from native. Currently this method is called from MountingCoordinator thread,
+@@ -68,6 +102,7 @@ class NativeProxy {
+             // To prevent `Screen.isBeingRemoved` from being read as false during teardown,
+             // we must set this flag synchronously here.
+             screen.markAsBeingRemoved()
++            removedScreens.add(weakScreeRef)
+             val isScheduled =
+                 screen.post {
+                     screen.startRemovalTransition()
+diff --git a/android/src/main/java/com/swmansion/rnscreens/ScreensModule.kt b/android/src/main/java/com/swmansion/rnscreens/ScreensModule.kt
+index dfe947a9d1e694a2fc0f8ae0b4d047c949110aaa..13ef3683c473c5e45edde6f502d85301a774cf97 100644
+--- a/android/src/main/java/com/swmansion/rnscreens/ScreensModule.kt
++++ b/android/src/main/java/com/swmansion/rnscreens/ScreensModule.kt
+@@ -5,6 +5,7 @@ import com.facebook.proguard.annotations.DoNotStrip
+ import com.facebook.react.bridge.LifecycleEventListener
+ import com.facebook.react.bridge.ReactApplicationContext
+ import com.facebook.react.bridge.UiThreadUtil
++import com.facebook.react.common.annotations.UnstableReactNativeAPI
+ import com.facebook.react.fabric.FabricUIManager
+ import com.facebook.react.module.annotations.ReactModule
+ import com.facebook.react.uimanager.UIManagerHelper
+@@ -12,6 +13,7 @@ import com.facebook.react.uimanager.common.UIManagerType
+ import com.swmansion.rnscreens.events.ScreenTransitionProgressEvent
+ import java.util.concurrent.atomic.AtomicBoolean
+ 
++@OptIn(UnstableReactNativeAPI::class)
+ @ReactModule(name = ScreensModule.NAME)
+ class ScreensModule(
+     private val reactContext: ReactApplicationContext,
+@@ -20,6 +22,7 @@ class ScreensModule(
+     private var topScreenId: Int = -1
+     private val isActiveTransition = AtomicBoolean(false)
+     private var proxy: NativeProxy? = null
++    private var fabricUIManager: FabricUIManager? = null
+ 
+     init {
+         try {
+@@ -43,6 +46,8 @@ class ScreensModule(
+         super.invalidate()
+         proxy?.invalidateNative()
+         proxy = null
++        fabricUIManager?.removeUIManagerEventListener(NativeProxy.mountListener)
++        fabricUIManager = null
+         reactContext.removeLifecycleEventListener(this)
+         nativeUninstall()
+     }
+@@ -64,6 +69,8 @@ class ScreensModule(
+         proxy?.apply {
+             nativeAddMutationsListener(uiManager as FabricUIManager)
+         }
++        fabricUIManager = uiManager as FabricUIManager
++        uiManager.addUIManagerEventListener(NativeProxy.mountListener)
+     }
+ 
+     override fun getName(): String = NAME
 diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
 index 5da11964f5932cb44e1131c44a2480803c0a62b5..70d801d670bb61f092335f39b442d01258d0c449 100644
 --- a/ios/RNSScreenStack.mm

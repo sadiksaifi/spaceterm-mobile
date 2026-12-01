@@ -1,16 +1,13 @@
 diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
-index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08d45eff33 100644
+index 5da11964f5932cb44e1131c44a2480803c0a62b5..70d801d670bb61f092335f39b442d01258d0c449 100644
 --- a/ios/RNSScreenStack.mm
 +++ b/ios/RNSScreenStack.mm
-@@ -261,6 +261,18 @@ @implementation RNSScreenStackView {
+@@ -261,6 +261,15 @@ @implementation RNSScreenStackView {
    RNSPercentDrivenInteractiveTransition *_interactionController;
    __weak RNSScreenStackManager *_manager;
    BOOL _updateScheduled;
-+  // Which scheduled update may run: a timer or completion left from an earlier one finds a newer value.
-+  NSUInteger _updateGeneration;
-+  // The animated transition under way, when it started, and whether a gesture has driven it.
++  // The animated transition under way, and whether a gesture has driven it.
 +  __weak id<UIViewControllerTransitionCoordinator> _shownCoordinator;
-+  CFTimeInterval _shownStart;
 +  BOOL _shownInteractive;
 +  // The controller this stack pushed or popped last with animation, and whether it pushed it.
 +  __weak UIViewController *_moved;
@@ -21,7 +18,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08
  }
  
  - (instancetype)initWithFrame:(CGRect)frame
-@@ -330,6 +342,7 @@ - (void)navigationController:(UINavigationController *)navigationController
+@@ -330,6 +339,7 @@ - (void)navigationController:(UINavigationController *)navigationController
        willShowViewController:(UIViewController *)viewController
                      animated:(BOOL)animated
  {
@@ -29,47 +26,27 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08
    if (![viewController.view isKindOfClass:[RNSScreenView class]] ||
        static_cast<RNSScreenView *>(viewController.view).isInvalidated) {
      // if the screen was already deleted by React, its config was already removed
-@@ -680,17 +693,35 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -680,11 +690,17 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    // When the transition is ongoing the property won't be updated immediatly. We therefore avoid
    // making any updated when transition is ongoing and schedule updates for when the transition
    // is complete.
 -  if (_controller.transitionCoordinator != nil) {
 +  //
-+  // A zoom transition is the exception once it has settled: UIKit reports its end about 0.8 s after
-+  // it starts, while it draws no visible change after about 0.5 s. A push or pop asked in that time
-+  // starts at once, and UIKit ends the settled zoom as the controllers change, as it does for any
-+  // transition the stack is set during.
++  // A zoom from a tap is the exception: UIKit takes a push or pop during it, ends it as the controllers
++  // change, as it does for any transition the stack is set during, and starts the next from where the zoom
++  // is on screen. Held until the zoom's end, which UIKit reports about 0.8 s after it starts, a tap in that
++  // time would act late, and the tap after it would land on what the first has not yet put on screen.
 +  id<UIViewControllerTransitionCoordinator> coordinator = _controller.transitionCoordinator;
-+  NSTimeInterval settlesIn = [self zoomSettlesIn:coordinator];
-+  if (coordinator != nil && !(settlesIn <= 0)) {
++  if (coordinator != nil && ![self zoomsFromTap:coordinator]) {
      if (!_updateScheduled) {
        _updateScheduled = YES;
-+      NSUInteger generation = ++_updateGeneration;
        __weak RNSScreenStackView *weakSelf = self;
 -      [_controller.transitionCoordinator
-+      void (^update)(void) = ^{
-+        RNSScreenStackView *strongSelf = weakSelf;
-+        if (strongSelf == nil || !strongSelf->_updateScheduled || strongSelf->_updateGeneration != generation) {
-+          return;
-+        }
-+        strongSelf->_updateScheduled = NO;
-+        [strongSelf updateContainer];
-+      };
-+      if (settlesIn > 0) {
-+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(settlesIn * NSEC_PER_SEC)), dispatch_get_main_queue(), update);
-+      }
 +      [coordinator
            animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
              // do nothing here, we only want to be notified when transition is complete
            }
-           completion:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
--            self->_updateScheduled = NO;
--            [weakSelf updateContainer];
-+            update();
-           }];
-     }
-     return;
-@@ -721,6 +752,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -721,6 +737,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
          // _UIParallaxDimmingView instead). At the moment of RN 0.74 we can't queue the unmounts for such situation
          // either, so we need to turn off animations, when the view is not yet mounted, but it will appear after the
          // transition of previous replacement.
@@ -77,7 +54,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08
          [_controller setViewControllers:controllers animated:previousTop.view.window != nil];
        } else {
          // last top controller is no longer on stack
-@@ -738,6 +770,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -738,6 +755,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
  #endif // !TARGET_OS_TV
  
          [_controller setViewControllers:newControllers animated:NO];
@@ -85,7 +62,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08
          [_controller popViewControllerAnimated:YES];
        }
      } else if (![_controller.viewControllers containsObject:top]) {
-@@ -748,6 +781,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -748,6 +766,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
        [newControllers removeLastObject];
  
        [_controller setViewControllers:newControllers animated:NO];
@@ -93,7 +70,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08
        [_controller pushViewController:top animated:YES];
      } else {
        // don't really know what this case could be, but may need to handle it
-@@ -760,6 +794,58 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -760,6 +779,51 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    }
  }
  
@@ -101,7 +78,6 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08
 +- (void)noteTransition:(id<UIViewControllerTransitionCoordinator>)coordinator
 +{
 +  _shownCoordinator = coordinator;
-+  _shownStart = CACurrentMediaTime();
 +  _shownInteractive = coordinator.initiallyInteractive;
 +  if (coordinator == nil) {
 +    return;
@@ -123,36 +99,30 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08
 +  _movedIn = pushed;
 +}
 +
-+/// How long until the zoom transition under way has settled on screen, 0 or less once it has, or NAN
-+/// when the transition under way is not this stack's zoom from a tap, or a gesture has driven it.
-+- (NSTimeInterval)zoomSettlesIn:(id<UIViewControllerTransitionCoordinator>)coordinator
++/// Whether the transition under way is this stack's zoom from a tap, which no gesture has driven.
++- (BOOL)zoomsFromTap:(id<UIViewControllerTransitionCoordinator>)coordinator
 +{
 +  if (coordinator == nil || coordinator != _shownCoordinator || _shownInteractive || coordinator.isInteractive ||
 +      coordinator.initiallyInteractive) {
-+    return NAN;
++    return NO;
 +  }
 +  UIViewController *from = [coordinator viewControllerForKey:UITransitionContextFromViewControllerKey];
 +  UIViewController *to = [coordinator viewControllerForKey:UITransitionContextToViewControllerKey];
 +  // UIKit zooms by the preference of the controller that moves: the pushed one, or the popped one.
 +  UIViewController *moved = _movedIn ? to : from;
 +  if (moved == nil || moved != _moved || (from == _customFrom && to == _customTo)) {
-+    return NAN;
++    return NO;
 +  }
 +  if (@available(iOS 18.0, *)) {
-+    if (moved.preferredTransition == nil) {
-+      return NAN;
-+    }
-+    // Measured on iOS 27: the zoom's last change of 10 or more gray levels, 0.47 s after it starts.
-+    static const NSTimeInterval kZoomSettled = 0.5;
-+    return _shownStart + kZoomSettled - CACurrentMediaTime();
++    return moved.preferredTransition != nil;
 +  }
-+  return NAN;
++  return NO;
 +}
 +
  - (void)updateContainer
  {
    NSMutableArray<UIViewController *> *pushControllers = [NSMutableArray new];
-@@ -848,15 +934,21 @@ - (void)layoutSubviews
+@@ -848,15 +912,21 @@ - (void)layoutSubviews
    }
    BOOL shouldCancelDismiss = [self shouldCancelDismissFromView:(RNSScreenView *)fromVC.view
                                                          toView:(RNSScreenView *)toVC.view];
@@ -176,3 +146,120 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..255bedb9e5107995da8c5b54fde89c08
  }
  
  - (void)cancelTouchesInParent
+diff --git a/ios/RNSScreenStackHeaderConfig.mm b/ios/RNSScreenStackHeaderConfig.mm
+index 12f2272070030a771ca521140d99a3cfc854bf5f..d34cf6bc62d9e37d3ac128d19050535c32f5ab2e 100644
+--- a/ios/RNSScreenStackHeaderConfig.mm
++++ b/ios/RNSScreenStackHeaderConfig.mm
+@@ -63,6 +63,8 @@ @implementation RNSScreenStackHeaderConfig {
+   /// Consumed & reset in `mountingTransactionDidMount:withSurfaceTelemetry:`.
+   bool _needsViewControllerUpdateInCurrentTransaction;
+   RCTImageLoader *_imageLoader;
++  // The bar button items made from `headerLeftBarButtonItems` and `headerRightBarButtonItems`, by their config.
++  NSDictionary<NSDictionary *, UIBarButtonItem *> *_madeBarButtonItems;
+ }
+ 
+ - (instancetype)initWithFrame:(CGRect)frame
+@@ -676,8 +678,10 @@ + (void)updateViewController:(UIViewController *)vc
+   navitem.leftItemsSupplementBackButton = config.backButtonInCustomView;
+ #endif
+   navitem.titleView = nil;
+-  navitem.leftBarButtonItems = nil;
+-  navitem.rightBarButtonItems = nil;
++  // The bar's items stay while this update leaves them as they are: an item made or set again loses the touch
++  // on it, and an update comes for any change of the header, the title under a finger on a button too.
++  NSMutableArray<UIBarButtonItem *> *leftItems = [NSMutableArray new];
++  NSMutableArray<UIBarButtonItem *> *rightItems = [NSMutableArray new];
+ 
+ #if !TARGET_OS_TV
+   // We want to set navitem.searchController to nil only if we are sure
+@@ -690,17 +694,11 @@ + (void)updateViewController:(UIViewController *)vc
+     // `- [RNSScreenStackHeaderConfig replaceNavigationBarViewsWithSnapshotOfSubview:]` method.
+     switch (subview.type) {
+       case RNSScreenStackHeaderSubviewTypeLeft: {
+-        NSArray<UIBarButtonItem *> *currentItems = navitem.leftBarButtonItems ?: @[];
+-        NSMutableArray<UIBarButtonItem *> *mutableItems = [currentItems mutableCopy];
+-        [mutableItems addObject:[subview getUIBarButtonItem]];
+-        navitem.leftBarButtonItems = mutableItems;
++        [leftItems addObject:[subview getUIBarButtonItem]];
+         break;
+       }
+       case RNSScreenStackHeaderSubviewTypeRight: {
+-        NSArray<UIBarButtonItem *> *currentItems = navitem.rightBarButtonItems ?: @[];
+-        NSMutableArray<UIBarButtonItem *> *mutableItems = [currentItems mutableCopy];
+-        [mutableItems addObject:[subview getUIBarButtonItem]];
+-        navitem.rightBarButtonItems = mutableItems;
++        [rightItems addObject:[subview getUIBarButtonItem]];
+         break;
+       }
+       case RNSScreenStackHeaderSubviewTypeCenter:
+@@ -765,10 +763,20 @@ + (void)updateViewController:(UIViewController *)vc
+   // This assignment should be done after `navitem.titleView = ...` assignment (iOS 16.0 bug).
+   // See: https://github.com/software-mansion/react-native-screens/issues/1570 (comments)
+   navitem.title = config.title;
+-  navitem.leftBarButtonItems = [config barButtonItemsFromConfigs:config.headerLeftBarButtonItems
+-                                                withCurrentItems:navitem.leftBarButtonItems];
+-  navitem.rightBarButtonItems = [config barButtonItemsFromConfigs:config.headerRightBarButtonItems
+-                                                 withCurrentItems:navitem.rightBarButtonItems];
++  NSMutableDictionary<NSDictionary *, UIBarButtonItem *> *made = [NSMutableDictionary new];
++  NSArray<UIBarButtonItem *> *left = [config barButtonItemsFromConfigs:config.headerLeftBarButtonItems
++                                                      withCurrentItems:leftItems
++                                                                  made:made];
++  NSArray<UIBarButtonItem *> *right = [config barButtonItemsFromConfigs:config.headerRightBarButtonItems
++                                                       withCurrentItems:rightItems
++                                                                   made:made];
++  config->_madeBarButtonItems = made;
++  if (![left isEqualToArray:navitem.leftBarButtonItems ?: @[]]) {
++    navitem.leftBarButtonItems = left.count > 0 ? left : nil;
++  }
++  if (![right isEqualToArray:navitem.rightBarButtonItems ?: @[]]) {
++    navitem.rightBarButtonItems = right.count > 0 ? right : nil;
++  }
+ 
+   // Setting navigation bar visibility is split to mitigate iOS 26 bug with bar button items
+   // (setting nav bar visibility should be done after `navitem.*BarButtonItems`).
+@@ -899,8 +907,11 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+   }
+ }
+ 
++/// The items of one side of the bar: `currentItems`, with an item for each of `dicts` at its index. An item made
++/// before from the same config is used again. Each item used is put in `made` by its config.
+ - (NSArray<UIBarButtonItem *> *)barButtonItemsFromConfigs:(NSArray<NSDictionary<NSString *, id> *> *)dicts
+                                          withCurrentItems:(NSArray<UIBarButtonItem *> *)currentItems
++                                                     made:(NSMutableDictionary<NSDictionary *, UIBarButtonItem *> *)made
+ {
+   if (dicts.count == 0) {
+     return currentItems;
+@@ -909,7 +920,16 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+   [items addObjectsFromArray:currentItems];
+   for (NSUInteger i = 0; i < dicts.count; i++) {
+     NSDictionary *dict = dicts[i];
+-    if (dict[@"buttonId"] || dict[@"menu"]) {
++    UIBarButtonItem *kept = made[dict] == nil ? _madeBarButtonItems[dict] : nil;
++    if (kept != nil) {
++      made[dict] = kept;
++      NSNumber *index = dict[@"index"];
++      if (index.integerValue < items.count) {
++        [items insertObject:kept atIndex:index.integerValue];
++      } else {
++        [items addObject:kept];
++      }
++    } else if (dict[@"buttonId"] || dict[@"menu"]) {
+       RNSBarButtonItem *item = [[RNSBarButtonItem alloc] initWithConfig:dict
+           action:^(NSString *buttonId) {
+             auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
+@@ -930,6 +950,7 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+             }
+           }
+           imageLoader:_imageLoader];
++      made[dict] = item;
+       NSNumber *index = dict[@"index"];
+       if (index.integerValue < items.count) {
+         [items insertObject:item atIndex:index.integerValue];
+@@ -942,6 +963,7 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+                                                                             action:nil];
+       NSNumber *spacingValue = dict[@"spacing"];
+       item.width = [spacingValue doubleValue];
++      made[dict] = item;
+       NSNumber *index = dict[@"index"];
+       if (index.integerValue < items.count) {
+         [items insertObject:item atIndex:index.integerValue];

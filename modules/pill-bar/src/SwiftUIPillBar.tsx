@@ -22,6 +22,11 @@ type NativeButton = Omit<BarButton, "onPress">;
 
 export type PillBarProps = CommonViewModifierProps & {
   pills: readonly Pill[];
+  /**
+   * What the pills are of. Those of another row come in placed, not moving from this row's, and
+   * the buttons stay, so a touch on one lasts through the change.
+   */
+  row?: string;
   selected: string;
   leading?: BarButton;
   trailing?: BarButton;
@@ -36,6 +41,7 @@ export type PillBarProps = CommonViewModifierProps & {
 
 type NativeProps = CommonViewModifierProps & {
   pills: readonly Pill[];
+  row?: string;
   selected: string;
   leading?: NativeButton;
   trailing?: NativeButton;

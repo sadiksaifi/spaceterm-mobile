@@ -18,6 +18,8 @@ struct BarButton: Record {
 
 final class PillBarProps: UIBaseViewProps {
   @Field var pills: [Pill] = []
+  /** What the pills are of. Those of another row come in placed, not moving from this row's. */
+  @Field var row: String = ""
   @Field var selected: String = ""
   @Field var leading: BarButton?
   @Field var trailing: BarButton?
@@ -141,7 +143,8 @@ struct PillBarView: ExpoSwiftUI.View {
           .offset(x: held ? -(Self.height + Self.gap) : 0)
           .opacity(held ? 0 : 1)
       }
-      capsule
+      // The buttons stay as the row changes, so a touch on one lasts through the change.
+      capsule.id(props.row)
       if let trailing = props.trailing {
         button(trailing) { props.onTrailing() }
           .frame(width: held ? 0 : Self.height + Self.gap, alignment: .trailing)
@@ -150,6 +153,14 @@ struct PillBarView: ExpoSwiftUI.View {
       }
     }
     .animation(Self.motion, value: held)
+    .onChange(of: props.pills.map(\.key)) { _, keys in
+      frames = frames.filter { keys.contains($0.key) }
+      naturals = naturals.filter { keys.contains($0.key) }
+    }
+    .onChange(of: props.row) {
+      picked = nil
+      position = ScrollPosition(idType: String.self)
+    }
     .frame(maxWidth: .infinity)
     .frame(height: Self.height)
     .padding(.horizontal, props.side)
@@ -229,10 +240,6 @@ struct PillBarView: ExpoSwiftUI.View {
           push()
           try? await Task.sleep(for: .milliseconds(16))
         }
-      }
-      .onChange(of: props.pills.map(\.key)) { _, keys in
-        frames = frames.filter { keys.contains($0.key) }
-        naturals = naturals.filter { keys.contains($0.key) }
       }
       // Centered as far as the ends allow, also when the lens lifts over the pill it came from.
       .onChange(of: lifts) {

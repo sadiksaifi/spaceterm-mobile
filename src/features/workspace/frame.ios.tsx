@@ -186,9 +186,10 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         >
           {alertsView(!sheet)(
             <VStack modifiers={[frame({ maxWidth: FILL, maxHeight: FILL, alignment: "bottom" })]}>
-              {/* Another Workspace's pills come in placed, not moving from this one's. */}
+              {/* Another Workspace's pills come in placed, not moving from this one's. The bar
+                  stays, or a tap on Workspaces under way as the Workspace changes is lost. */}
               <PillBar
-                key={row.key}
+                row={row.key}
                 pills={commands.grid.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
                 selected={session.tab?.id ?? ""}
                 leading={{

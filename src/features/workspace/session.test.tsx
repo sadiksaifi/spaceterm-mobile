@@ -888,6 +888,29 @@ describe("a tap on a pill the bar shows selected", () => {
   });
 });
 
+describe("a Pane whose close is under way", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1")];
+
+  it("is not split, from its screen or from the canvas", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
+    await act(async () => session.commands.closePane(session.tab!, pane("a1")));
+    expect(session.canSplit(pane("a1"))).toBe(false);
+    expect(session.canSplit(pane("a2"))).toBe(true);
+
+    await act(async () => session.split(pane("a1"), "right"));
+    expect(machine.client.newPane).not.toHaveBeenCalled();
+  });
+
+  it("is not split while its Tab closes", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} }, "");
+    await act(async () => session.commands.closeTab(session.tab!));
+    expect(session.canSplit(pane("a2"))).toBe(false);
+
+    await act(async () => session.split(pane("a2"), "down"));
+    expect(machine.client.newPane).not.toHaveBeenCalled();
+  });
+});
+
 describe("a Pane screen told to leave", () => {
   const tabs = [tab("t1", "a1", "a2")];
   const pops = () =>

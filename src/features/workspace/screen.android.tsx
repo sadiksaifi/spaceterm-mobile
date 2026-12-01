@@ -104,11 +104,12 @@ function Tile({
   const terminal = useTerminalColors();
   const [held, setHeld] = useState(false);
   const closing = commands.closing(pane.id);
-  const half = picking === null ? null : splitHalf(picking, tile.width, snapshotHeight);
+  const splits = session.canSplit(pane);
+  const half = picking === null || !splits ? null : splitHalf(picking, tile.width, snapshotHeight);
   const item = (label: string, onPress: () => void) => (
     <DropdownMenuItem
       key={label}
-      enabled={!closing}
+      enabled={splits}
       modifiers={[defaultMinSize({ minWidth: MENU_WIDTH })]}
       onClick={() => {
         setHeld(false);

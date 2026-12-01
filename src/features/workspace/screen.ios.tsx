@@ -193,6 +193,7 @@ function Tile({
   const { tab, commands, picking } = session;
   const header = use(HeaderInset);
   const closing = commands.closing(pane.id);
+  const splits = session.canSplit(pane);
   const [touch, setTouch] = useState<"none" | "down" | "up">("none");
   // A tap zooms after the touch ends, and the Pane screen counts as on top a little later.
   useEffect(() => {
@@ -222,10 +223,11 @@ function Tile({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={pane.name}
+        disabled={!splits}
         onPress={() => session.split(pane, picking)}
       >
         {snapshot}
-        <SplitOverlay side={picking} width={tile.width} height={snapshotHeight} />
+        {splits && <SplitOverlay side={picking} width={tile.width} height={snapshotHeight} />}
       </Pressable>
     ) : (
       <Link href={session.paneHref(pane)} asChild>
@@ -245,14 +247,14 @@ function Tile({
         <Link.Menu>
           <Link.MenuAction
             icon="rectangle.split.2x1"
-            disabled={closing}
+            disabled={!splits}
             onPress={() => session.split(pane, "right")}
           >
             {text.splitRight}
           </Link.MenuAction>
           <Link.MenuAction
             icon="rectangle.split.1x2"
-            disabled={closing}
+            disabled={!splits}
             onPress={() => session.split(pane, "down")}
           >
             {text.splitDown}

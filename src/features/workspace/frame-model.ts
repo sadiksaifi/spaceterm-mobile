@@ -56,9 +56,9 @@ export type MoreMenu = {
 };
 
 /**
- * Split Right and Split Down split the Pane on screen. On a canvas of several Panes they ask for
- * the Pane to split first. Every action needs the Machine, and none acts on a Tab or Pane whose
- * close is under way.
+ * Split Right and Split Down split the Pane on screen, while it can be split. On a canvas of
+ * several Panes they ask for the Pane to split first. Every action needs the Machine, and none
+ * acts on a Tab or Pane whose close is under way.
  */
 export function moreMenu({
   view,
@@ -66,20 +66,24 @@ export function moreMenu({
   only,
   zoomed,
   commands,
+  canSplit,
   split,
   pickSplit,
 }: Pick<
   WorkspaceSession,
-  "view" | "tab" | "only" | "zoomed" | "commands" | "split" | "pickSplit"
+  "view" | "tab" | "only" | "zoomed" | "commands" | "canSplit" | "split" | "pickSplit"
 >): MoreMenu {
   const usable = view.kind === "tabs" && tab !== null && !commands.closing(tab.id);
   const source = zoomed ?? only;
   const splitTo = (side: "right" | "down"): Control => ({
-    onPress: !usable
-      ? undefined
-      : source !== null
-        ? () => split(source, side)
-        : () => pickSplit(side),
+    onPress:
+      source !== null
+        ? canSplit(source)
+          ? () => split(source, side)
+          : undefined
+        : usable
+          ? () => pickSplit(side)
+          : undefined,
   });
   return {
     splitRight: splitTo("right"),

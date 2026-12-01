@@ -49,6 +49,7 @@ function session(
     named: zoomed,
     picking: null,
     commands,
+    canSplit: vi.fn(() => view.kind === "tabs"),
     split: vi.fn(),
     pickSplit: vi.fn(),
   } satisfies Partial<WorkspaceSession>;
@@ -119,6 +120,17 @@ describe("moreMenu", () => {
 
     expect(shown.split).toHaveBeenCalledWith(listed.panes[1], "right");
     expect(shown.commands.closePane).toHaveBeenCalledWith(listed, listed.panes[1]);
+  });
+
+  it("offers no split of a Pane that cannot be split, on its screen or as a Tab's only Pane", () => {
+    const listed = tab("a", "b");
+    for (const shown of [session(listed, listed.panes[1]), session(tab("a"))]) {
+      shown.canSplit.mockReturnValue(false);
+      const menu = moreMenu(shown);
+
+      expect([menu.splitRight.onPress, menu.splitDown.onPress]).toEqual([undefined, undefined]);
+      expect(menu.closeTab.onPress).toBeDefined();
+    }
   });
 
   it("offers nothing while the Machine is not connected", () => {

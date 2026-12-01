@@ -122,8 +122,13 @@ export type WorkspaceSession = {
   picking: SplitSide | null;
   pickSplit: (side: SplitSide | null) => void;
   /**
-   * Splits `source`. From a Pane screen, or a Tab of one Pane, the new Pane's screen comes in from
-   * that side; on the canvas the canvas stays.
+   * Whether `source` can be split now: the Machine is connected, and no close of the Pane or of
+   * the shown Tab is under way. Every control that splits is off without it.
+   */
+  canSplit: (source: Pane) => boolean;
+  /**
+   * Splits `source`, if it can be split. From a Pane screen, or a Tab of one Pane, the new Pane's
+   * screen comes in from that side; on the canvas the canvas stays.
    */
   split: (source: Pane, side: SplitSide) => void;
   /**
@@ -660,6 +665,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           views.get(other.machineId, other.workspace.id).tab,
         ).worktrees;
 
+  const canSplit = (source: Pane) =>
+    connected && tab !== null && !commands.closing(tab.id) && !commands.closing(source.id);
+
   const zoomOut = () => {
     setPicking(null);
     setHeld(null);
@@ -712,9 +720,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     closeWorkspaces: () => showSheet(false),
     pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),
+    canSplit,
     split: (source, side) => {
       setPicking(null);
-      if (tab !== null) commands.newPane(tab, source, side);
+      if (tab !== null && canSplit(source)) commands.newPane(tab, source, side);
     },
     switchTab,
     reselectTab: (id) => {

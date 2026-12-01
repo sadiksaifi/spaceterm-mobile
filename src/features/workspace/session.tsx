@@ -57,6 +57,8 @@ export type ShownPane = {
   id: string;
   pane: Pane | null;
   zooms: boolean;
+  /** Whether the screen slides in from the side its Pane split to. */
+  slides: boolean;
   out: "system" | "stage";
   leave: (animated: boolean) => void;
 };
@@ -384,10 +386,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const release = (request: number) => setHeld((now) => (now?.request === request ? null : now));
   // The Pane whose screen has come all the way in.
   const [settled, setSettled] = useState<string | null>(null);
-  // The Pane whose screen grows out of its tile and has yet to start. The system can start a zoom
-  // some time after it is asked, as while the zoom before it settles, and the header names the
-  // Pane once its screen moves.
-  const [arriving, setArriving] = useState<string | null>(null);
+  // The Pane whose screen comes in by a move of its own that has yet to start: it grows out of its
+  // tile, or slides in from the side it split to. The system can start either some time after it
+  // is asked: a zoom while the zoom before it settles, and on Android any push once the screen
+  // has drawn, some hundred milliseconds on. The header names the Pane once its screen moves,
+  // and until then what the screen comes in `over`: the Pane it split from, or the Workspace.
+  const [arriving, setArriving] = useState<{ id: string; over: Pane | null } | null>(null);
   useEffect(() => {
     if (arriving === null) return;
     const timer = setTimeout(() => setArriving(null), MOVE_FOR);
@@ -777,7 +781,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     named:
       !connected || swiping
         ? null
-        : (leavingPane ?? (wanted !== null && wanted.id !== arriving ? wanted : null)),
+        : (leavingPane ?? (wanted !== null && wanted.id === arriving?.id ? arriving.over : wanted)),
     backHeld,
     ahead: connected && showing == null ? wanted : null,
     settled,
@@ -847,15 +851,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
-      // A screen that grows out of its tile over the canvas is named once it moves. Any other is
-      // named at once, as it comes in with the Tab or under a picture.
-      if (left?.id !== next.id) setArriving(next.zooms && left === null ? next.id : null);
+      // A screen that grows out of its tile over the canvas, or slides in from a split's side over
+      // what showed, is named once it moves. Any other is named at once, as it comes in with the
+      // Workspace or the Tab, or under a picture.
+      if (left?.id !== next.id) {
+        const moves = left === null ? next.zooms || next.slides : left !== undefined && next.slides;
+        setArriving(moves ? { id: next.id, over: left?.pane ?? null } : null);
+      }
       adopt(next.id);
     },
-    paneMoving: (id) => setArriving((now) => (now === id ? null : now)),
+    paneMoving: (id) => setArriving((now) => (now?.id === id ? null : now)),
     paneIn: (id) => {
       setHeld(null);
-      setArriving((now) => (now === id ? null : now));
+      setArriving((now) => (now?.id === id ? null : now));
       if (showingNow.current?.id === id) setSettled(id);
     },
     paneMoved: () => setLeaving((now) => (now?.by === "stage" ? null : now)),

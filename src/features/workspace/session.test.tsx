@@ -1066,6 +1066,43 @@ describe("a Pane screen that grows out of its tile", () => {
   });
 });
 
+describe("a Pane screen that slides in from the side its Pane split to", () => {
+  // The mocked route is one a tile opened, whose start is reported two frames on.
+  const starts = async () => {
+    await act(async () =>
+      mockTransitionStart.forEach((each) => each({ data: { closing: false } })),
+    );
+    await settle();
+  };
+
+  it("leaves the Pane it split from in the header until it moves", async () => {
+    const machine = await open([tab("t1", "a1", "a2")], { tab: "t1", zoom: { t1: "a1" } });
+    expect(session.named?.id).toBe("a1");
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    // The new Pane's screen takes the place of the one it split from, and has yet to slide in.
+    Object.assign(mockParams, { paneId: "a3", enter: "right" });
+    await machine.rerender();
+    expect(session.zoomed?.id).toBe("a3");
+    expect(session.named?.id).toBe("a1");
+
+    await starts();
+    expect(session.named?.id).toBe("a3");
+  });
+
+  it("leaves the Workspace in the header until it moves, over the canvas of a Tab of one Pane", async () => {
+    const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+    await act(async () => session.onShow(null));
+    await act(async () => machine.publish([tab("t1", "a1", "a2")]));
+    Object.assign(mockParams, { paneId: "a2", enter: "down" });
+    await machine.rerender();
+    expect(session.zoomed?.id).toBe("a2");
+    expect(session.named).toBeNull();
+
+    await starts();
+    expect(session.named?.id).toBe("a2");
+  });
+});
+
 describe("Back, where Zoom Out was", () => {
   const tabs = [tab("t1", "a1", "a2")];
 

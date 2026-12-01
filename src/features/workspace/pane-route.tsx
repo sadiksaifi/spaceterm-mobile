@@ -147,6 +147,7 @@ export default function PaneRoute() {
       id: paneId,
       pane: listed ?? last ?? null,
       zooms: enter === undefined,
+      slides: enter === "right" || enter === "down",
       out: way === "shrink" ? "stage" : "system",
       leave,
     }),

@@ -28,6 +28,13 @@ type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
  * by the patched expo-router. Unpatched, the zoom leaves by a drag down, a pinch, or a swipe right
  * from anywhere on the screen.
  */
+/**
+ * How long after its start a Split Down's screen is some way up: the header names its Pane then.
+ * As it starts, the screen is a strip of the page's own color at the bottom, and what showed is
+ * whole and still under a header that would name the new Pane. From recordings of the system's
+ * slide, where what showed first changed 248 ms after the header on iOS and 131 ms on Android.
+ */
+const HALF_UP = process.env.EXPO_OS === "ios" ? 250 : 130;
 const EDGE_ONLY = { unstable_dismissalBoundsRect: { fromLeftEdge: EDGE_SWIPE } };
 
 /**
@@ -162,6 +169,9 @@ export default function PaneRoute() {
   // The system's zoom dims the canvas as it starts and shows the tile's first growth two or three
   // frames on: named as it starts, the Pane would be in the header before anything grew.
   const grows = process.env.EXPO_OS === "ios" && opensFromTile(route);
+  // A screen that comes up from below covers what showed from the bottom, and moves nothing
+  // else: over a page in its own color, nothing shows of it until it is some way up.
+  const rising = useRef<ReturnType<typeof setTimeout>>(undefined);
   // The system zooms such a screen out by a swipe from the left edge too, with no word to the
   // Workspace but the screen starting out unasked. The view around the screen says, as the
   // finger lifts, whether the swipe was let go short; the stack says so once the screen is back.
@@ -180,6 +190,7 @@ export default function PaneRoute() {
         return;
       }
       if (grows) requestAnimationFrame(() => requestAnimationFrame(moving));
+      else if (enter === "down") rising.current = setTimeout(moving, HALF_UP);
       else moving();
     });
     const ends = navigation.addListener("transitionEnd", (event) => {
@@ -192,8 +203,9 @@ export default function PaneRoute() {
       starts();
       ends();
       cancels();
+      clearTimeout(rising.current);
     };
-  }, [navigation, grows]);
+  }, [navigation, grows, enter]);
 
   // A screen the stage's picture takes away has no zoom of the system's to swipe out by. Its
   // swipe moves a picture of it the same way, over the canvas put under the screen meanwhile.

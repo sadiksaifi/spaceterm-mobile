@@ -637,6 +637,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     tab?.panes.map((pane) => pane.id) ?? [],
     connected && focused,
     workspace.tabs.flatMap((each) => each.panes.map((pane) => pane.id)),
+    tab?.panes.map((pane) => `${pane.name}/${pane.revision ?? ""}`).join("\n"),
   );
 
   // Kill Workspace, or the Machine leaving, ends the Workspace: Home shows without it. A

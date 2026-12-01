@@ -277,7 +277,9 @@ export function createNativeClient(
     },
     panePreviews: async (machineId, panes) => {
       const screens = await native.panePreviews(machineId, [...panes]).catch(() => []);
-      return Object.fromEntries(screens.map(({ pane, rows }) => [pane, { rows }]));
+      return Object.fromEntries(
+        screens.map(({ pane, session, rows }) => [pane, { session, rows }]),
+      );
     },
     worktreeContext: (machineId, repository) => native.worktreeContext(machineId, repository.root),
     worktreeLocation: ({ template, home, root }, branch) =>

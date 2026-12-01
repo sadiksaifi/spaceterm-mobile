@@ -60,8 +60,15 @@ export type Tab = {
   revision?: string;
 };
 
+/**
+ * Where a Pane's Terminal Session is. A new Pane has none until a device shows its terminal, which
+ * this app does not yet.
+ */
+export type PaneSession = "live" | "not-started" | "ended";
+
 /** A Pane's last screen, top-left first, cropped to what the Machine sends. */
 export type PaneScreen = {
+  session: PaneSession;
   /** A row with no runs is blank. */
   rows: readonly (readonly ScreenRun[])[];
 };

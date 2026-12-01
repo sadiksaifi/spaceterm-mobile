@@ -640,6 +640,7 @@ function promptScreen(workspace: Workspace, pane: Pane): PaneScreen {
   const prompt = [run(`${workspace.directory} `, 4)];
   if (workspace.branch !== undefined) prompt.push(run(workspace.branch, 5));
   return {
+    session: "live",
     rows: [prompt, [run("❯ ", 2), run(pane.name)], [], prompt, [run("❯ ", 2)]],
   };
 }

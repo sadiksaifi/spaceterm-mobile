@@ -1,18 +1,28 @@
 import { Box, Text } from "@expo/ui/jetpack-compose";
-import { background, clip, fillMaxSize, Shapes } from "@expo/ui/jetpack-compose/modifiers";
+import {
+  align,
+  alpha,
+  background,
+  clip,
+  fillMaxSize,
+  padding,
+  Shapes,
+} from "@expo/ui/jetpack-compose/modifiers";
 
 import { absolutePadding, hiddenFromAccessibility } from "@/modules/compose-modifiers";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 
-import { runColors, SNAPSHOT_TEXT, type SnapshotText } from "../../snapshot";
+import { runColors, SNAPSHOT_TEXT, STATE_TEXT, type SnapshotText } from "../../snapshot";
+import { sessionText } from "../../text";
 
 /** U+200E, which starts a paragraph left to right and draws nothing. */
 const LEFT_TO_RIGHT = "‎";
 
 /**
  * A Pane's last screen from the top-left, cropped where its frame ends, `scale` times the size
- * the mockups draw a tile's. TalkBack reads its text, unless `hidden`.
+ * the mockups draw a tile's. A Pane with no screen says where its Terminal Session is instead, in
+ * the middle. TalkBack reads its text, unless `hidden`.
  */
 export function PaneSnapshot({
   screen,
@@ -58,6 +68,7 @@ export function PaneSnapshot({
       }),
       LEFT_TO_RIGHT,
     ]) ?? [];
+  const state = screen !== undefined && lines.length === 0 ? sessionText(screen.session) : null;
   return (
     <Box
       modifiers={[
@@ -85,6 +96,19 @@ export function PaneSnapshot({
           ]}
         >
           {lines}
+        </Text>
+      )}
+      {state !== null && (
+        <Text
+          color={terminal.foreground}
+          style={{ textAlign: "center", fontSize: text.size * scale * STATE_TEXT.scale }}
+          modifiers={[
+            align("center"),
+            alpha(STATE_TEXT.opacity),
+            padding(text.horizontal * scale, 0, text.horizontal * scale, 0),
+          ]}
+        >
+          {state}
         </Text>
       )}
     </Box>

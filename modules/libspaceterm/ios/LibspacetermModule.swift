@@ -374,7 +374,19 @@ private func tab(_ tab: TabSummary) -> [String: Any] {
 }
 
 private func paneScreen(_ screen: PaneScreen) -> [String: Any] {
-  ["pane": screen.pane, "rows": screen.rows.map { $0.map(screenRun) }]
+  [
+    "pane": screen.pane,
+    "session": paneSession(screen.session),
+    "rows": screen.rows.map { $0.map(screenRun) },
+  ]
+}
+
+private func paneSession(_ session: PaneSession) -> String {
+  switch session {
+  case .live: "live"
+  case .notStarted: "not-started"
+  case .ended: "ended"
+  }
 }
 
 private func screenRun(_ run: ScreenRun) -> [String: Any] {

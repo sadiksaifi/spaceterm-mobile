@@ -6,15 +6,19 @@ import type { MachineClient, MachinesSnapshot, PaneScreen } from "@/shared/machi
 /** How long a card's screen stands before it is read again. */
 export const PREVIEW_EVERY = 2000;
 /**
- * A shown Pane with nothing on its screen yet, as a new Pane's shell starting, is read again this
- * soon, for up to `FRESH_FOR` after its Tab's Panes change: its first text shows within a read.
+ * A shown Pane whose Terminal Session is live with nothing on its screen yet, as a shell starting,
+ * is read again this soon, for up to `FRESH_FOR` after a read starts over: its first text shows
+ * within a read. A Session not started shows nothing until a device starts it, which the Machine's
+ * list tells: see `told`.
  */
 export const FRESH_EVERY = 250;
 export const FRESH_FOR = 5000;
 
-/** Whether a screen has any text on it. */
-const written = (screen: PaneScreen | undefined) =>
-  screen?.rows.some((row) => row.some((run) => run.text.trim() !== "")) ?? false;
+/** Whether a read left the screen out, or its live Session has no text on it yet. */
+const awaited = (screen: PaneScreen | undefined) =>
+  screen === undefined ||
+  (screen.session === "live" &&
+    !screen.rows.some((row) => row.some((run) => run.text.trim() !== "")));
 
 export type Screens = Readonly<Record<string, PaneScreen>>;
 
@@ -72,9 +76,11 @@ export async function readAhead(
 /**
  * The last screens of the Workspace's `listed` Panes, by Pane, so a Tab shows its Panes' screens
  * at once when it comes back. While `reading` and the app is in front, the shown Tab's `panes` are
- * read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a new Pane
- * does; the first read also reads every listed Pane with no screen yet,
- * so a Tab shown for the first time has its screens too. A Pane keeps its screen while a read
+ * read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a starting
+ * shell does; the first read also reads every listed Pane with no screen yet, so a Tab shown for
+ * the first time has its screens too. The reads start over at once when the shown Panes change,
+ * or `told`, what the Machine's list says of them: a Terminal Session that starts, or a command
+ * in it, changes the list before the next read is due. A Pane keeps its screen while a read
  * leaves it out, as one that did not arrive in time, and until it is no longer listed. Until its
  * first read, a Pane shows the screen last read of it anywhere, as by `readAhead`.
  */
@@ -84,6 +90,7 @@ export function usePanePreviews(
   panes: readonly string[],
   reading: boolean,
   listed: readonly string[] = panes,
+  told = "",
 ): Screens {
   const [screens, setScreens] = useState<Screens>(NONE);
   const [inFront, setInFront] = useState(AppState.currentState !== "background");
@@ -130,7 +137,7 @@ export function usePanePreviews(
         if (stopped) return;
         remember(machineId, answer, new Set(listedNow()));
         apply(answer);
-        const fresh = Date.now() - since < FRESH_FOR && ids.some((id) => !written(answer[id]));
+        const fresh = Date.now() - since < FRESH_FOR && ids.some((id) => awaited(answer[id]));
         timer = setTimeout(() => read(false), fresh ? FRESH_EVERY : PREVIEW_EVERY);
       });
     };
@@ -139,7 +146,7 @@ export function usePanePreviews(
       stopped = true;
       clearTimeout(timer);
     };
-  }, [panePreviews, machineId, wanted, reading, inFront]);
+  }, [panePreviews, machineId, wanted, told, reading, inFront]);
 
   // A Pane no longer listed lets go of its screen.
   return useMemo(() => {

@@ -1,4 +1,4 @@
-import type { WorktreeRemovalFailure } from "@/shared/machines/model";
+import type { PaneSession, WorktreeRemovalFailure } from "@/shared/machines/model";
 import { cased } from "@/shared/text";
 
 import type { RemovalAlert } from "./use-remove-worktree";
@@ -34,6 +34,15 @@ export const text = {
   /** What screen readers say for the checked Workspace in the sheet. */
   current: "Current",
 };
+
+/**
+ * What a Pane with no screen says in its place: where its Terminal Session is. A Session that is
+ * live has its own screen, empty or not.
+ */
+export function sessionText(session: PaneSession): string | null {
+  if (session === "not-started") return cased("Session Not Started", "Session not started");
+  return session === "ended" ? cased("Session Ended", "Session ended") : null;
+}
 
 /**
  * The alert that asks before a close, on both platforms. It names the Tab or Pane, as Home's

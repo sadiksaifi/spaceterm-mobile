@@ -35,7 +35,8 @@ const listing = (machineId: string, panes: string[]): MachinesSnapshot =>
     ],
   }) as unknown as MachinesSnapshot;
 
-const screen = (text: string): PaneScreen => ({
+const screen = (text: string, session: PaneScreen["session"] = "live"): PaneScreen => ({
+  session,
   rows: [
     [
       {
@@ -123,6 +124,38 @@ describe("Pane previews", () => {
       jest.advanceTimersByTime(PREVIEW_EVERY - 1);
     });
     expect(panePreviews).toHaveBeenCalledTimes(4);
+  });
+
+  it("reads a Pane with no Terminal Session at the usual pace, and at once when its list changes", async () => {
+    const none: PaneScreen = { session: "not-started", rows: [] };
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: none })
+      .mockResolvedValueOnce({ a: screen("  ") })
+      .mockResolvedValue({ a: screen("$ ") });
+    const { result, rerender } = await renderHook(
+      ({ told }: { told: string }) =>
+        usePanePreviews({ panePreviews }, "mac", ["a"], true, ["a"], told),
+      { initialProps: { told: "Terminal" } },
+    );
+    await act(async () => {});
+    expect(result.current.a).toEqual(none);
+    // Nothing starts its Session: no read soon.
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY * 4);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(1);
+
+    // The Machine lists it by its shell's name: its Session started.
+    await rerender({ told: "zsh" });
+    await act(async () => {});
+    expect(panePreviews).toHaveBeenCalledTimes(2);
+    // Live and blank, as a shell starting: read again soon.
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(3);
+    expect(result.current.a).toEqual(screen("$ "));
   });
 
   it("stops reading a blank screen soon once the Panes have stood a while", async () => {

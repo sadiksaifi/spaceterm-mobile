@@ -21,6 +21,12 @@ export const TILE_TEXT: SnapshotText = {
 export const PANE_TEXT_SCALE = 1.5;
 
 /**
+ * A Pane's Session state, drawn where its screen would be, this many times its text's size, and
+ * this faint: the app's words, not the terminal's.
+ */
+export const STATE_TEXT = { scale: 1.6, opacity: 0.55 };
+
+/**
  * How `run` is colored on the Terminal Theme's `colors`. A platform that draws no `backgrounds`
  * colors a filled run's text with its fill, so a highlight stays visible on the card.
  */

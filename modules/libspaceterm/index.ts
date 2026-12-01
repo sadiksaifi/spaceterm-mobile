@@ -50,8 +50,15 @@ export type NativeWorkspace = {
   fixedTabOrder: boolean;
 };
 
-/** A Pane's last screen, top-left first. A row with no runs is blank. */
-export type NativePaneScreen = { pane: string; rows: NativeScreenRun[][] };
+/**
+ * A Pane's last screen, top-left first, with where its Terminal Session is. A row with no runs is
+ * blank.
+ */
+export type NativePaneScreen = {
+  pane: string;
+  session: "live" | "not-started" | "ended";
+  rows: NativeScreenRun[][];
+};
 
 /**
  * Consecutive cells drawn alike. A color is `#rrggbb` or a 256-color palette index; `null` is the

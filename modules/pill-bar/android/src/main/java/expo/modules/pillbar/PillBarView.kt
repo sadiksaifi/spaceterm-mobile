@@ -249,15 +249,21 @@ private fun Pills(
       val lensMiddle = remember { Animatable(0f) }
       val lensWidth = remember { Animatable(0f) }
       var placed by remember { mutableStateOf(false) }
+      /** The pill the indicator rests on. */
+      val rested = remember { object { var key: String? = null } }
       val held by animateFloatAsState(if (drag == null) 0f else 1f, motion.fastSpatialSpec())
 
       // At rest, the indicator springs to the resting pill and the row centers it, as far as its
       // ends allow. A rename that changes the widths moves them the same way, and so does a new
-      // order that moves the resting pill among pills as wide as it.
+      // order that moves the resting pill among pills as wide as it. An indicator whose pill is
+      // gone has no place to come from: it is put on the resting pill in the frame the new row
+      // shows, not left where no pill is, or on another pill, on its way there.
       LaunchedEffect(resting, restingIndex, widths, viewport, drag == null) {
         if (drag != null || pills.isEmpty() || viewport <= 0f) return@LaunchedEffect
         val index = restingIndex
-        if (!placed) {
+        val gone = rested.key != null && pills.none { it.key == rested.key }
+        rested.key = pills[index].key
+        if (!placed || gone) {
           scroll.snapTo(centered(index))
           lensMiddle.snapTo(middleOf(index))
           lensWidth.snapTo(widths[index])

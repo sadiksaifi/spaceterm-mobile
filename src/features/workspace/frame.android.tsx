@@ -301,8 +301,11 @@ function MoreMenu({ session }: { session: WorkspaceSession }) {
     </DropdownMenuItem>
   );
   return (
+    // The menu opens and closes at the press, natively: `expanded` reaches it a frame or more
+    // later, and a press on an item in that time would find no menu.
     <DropdownMenu
       expanded={expanded}
+      followsPress
       onDismissRequest={() => setExpanded(false)}
       color={material.surfaceContainerHigh}
       cornerRadius={MENU_CORNER}

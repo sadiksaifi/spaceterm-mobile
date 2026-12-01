@@ -804,6 +804,27 @@ describe("Back, where Zoom Out was", () => {
     }
   });
 
+  // The system starts a zoom out once the zoom in before it has settled. A tap on a tile
+  // meanwhile finds the Pane screen, and the tap after it comes where Zoom Out would be.
+  it("is held as much longer as the zoom out started late", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
+      await act(async () => session.zoomOut());
+      await act(async () => jest.advanceTimersByTime(400));
+      await act(async () => session.onShow(null));
+      await act(async () => session.canvasBack());
+      await act(async () => session.canvasIn());
+
+      await act(async () => jest.advanceTimersByTime(700));
+      expect(mockBack.held).toBe(true);
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(mockBack.held).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("is held while a Pane screen has yet to start out of its tile", async () => {
     const machine = await open(tabs, { tab: "t1", zoom: {} });
     await act(async () => session.onShow(null));

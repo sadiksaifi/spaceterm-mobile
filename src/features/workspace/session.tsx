@@ -362,6 +362,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setJustOut(true);
     zoomed.leave(true);
   };
+  // How late the last zoom out started: how long its Pane screen stayed put once told to leave.
+  // The system starts a zoom out only once the zoom in before it has settled.
+  const outLate = useRef(0);
+  const waitingOut = leaving !== null && !leaving.moving;
+  useEffect(() => {
+    if (!waitingOut) return;
+    const asked = performance.now();
+    outLate.current = 0;
+    return () => {
+      outLate.current = performance.now() - asked;
+    };
+  }, [waitingOut]);
   useEffect(() => {
     if (held?.sent !== true) return;
     const timer = setTimeout(() => release(held.request), ARRIVE_FOR);
@@ -588,12 +600,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const gone = view.kind === "gone";
   // Back does nothing while a Pane screen is on its way in or out, and for a moment after it is
   // out. The header shows Back as the screen starts out, where Zoom Out was, and a second tap
-  // meant for Zoom Out would leave the Workspace.
+  // meant for Zoom Out would leave the Workspace. A zoom out that started late leaves the person
+  // as far ahead of the screen: a tap on a tile meanwhile found the Pane screen still up, and the
+  // tap after it comes where Zoom Out would be. Back stays held that much longer.
   const shrinking = useShrinking();
   const zoomingOut = leaving !== null || shrinking;
   useEffect(() => {
     if (zoomingOut || !justOut) return;
-    const timer = setTimeout(() => setJustOut(false), BACK_AFTER);
+    const timer = setTimeout(() => setJustOut(false), BACK_AFTER + outLate.current);
     return () => clearTimeout(timer);
   }, [zoomingOut, justOut]);
   const backHeld = !gone && (arriving !== null || zoomingOut || justOut);

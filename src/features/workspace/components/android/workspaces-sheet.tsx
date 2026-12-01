@@ -83,9 +83,9 @@ export function WorkspacesSheet({
   const search = useRef<SearchBarRef>(null);
   const searching = useRef(false);
   const gone = useEffectEvent(() => session.sheetGone());
-  // Whether the sheet is down, or on its way there, and still here. Off the screen it takes no
-  // touch, so the bar under it can ask for it again before it has left. It then comes back up,
-  // as a sheet that went and was opened again.
+  // Whether the sheet is down, or on its way there, and still here. On its way it takes no touch
+  // above it, and off the screen none at all, so the bar under it can ask for it again before it
+  // has left. It then comes back up, as a sheet that went and was opened again.
   const down = useRef(false);
   // The times the person took the sheet down, which the system says once it is down. Counted, so
   // the effect runs for a sheet asked for again before its close has rendered.

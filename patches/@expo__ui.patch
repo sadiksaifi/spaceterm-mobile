@@ -1,5 +1,5 @@
 diff --git a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..b6aaf1158fb4567beb7c79605cc8fe7650ede7a1 100644
+index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..861b29437bc412ff4cf23517fd0da064038a1769 100644
 --- a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 @@ -2,22 +2,38 @@
@@ -49,33 +49,47 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..b6aaf1158fb4567beb7c79605cc8fe76
    val properties: ModalBottomSheetPropertiesRecord = ModalBottomSheetPropertiesRecord(),
    val modifiers: ModifierList = emptyList()
  ) : ComposeProps
-@@ -94,6 +111,110 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -94,6 +111,124 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
++/** The sheet's top in `view` while the sheet is on its way out, and `null` while it stays. */
++private fun SheetState.leavingTop(): Float? {
++  if (targetValue != SheetValue.Hidden) return null
++  return try {
++    requireOffset()
++  } catch (_: IllegalStateException) {
++    null
++  }
++}
++
 +/**
 + * Whether the sheet has left the screen on its way out. Hidden, its top is at the bottom of its
 + * window. The slide spends its last third on the last pixel there.
 + */
-+private fun SheetState.hasLeft(view: View): Boolean {
-+  val offset = try {
-+    requireOffset()
-+  } catch (_: IllegalStateException) {
-+    return false
-+  }
-+  return targetValue == SheetValue.Hidden && offset >= view.height - 1f
++private fun SheetState.hasLeft(view: View): Boolean = leavingTop()?.let { it >= view.height - 1f } ?: false
++
++/**
++ * Whether a touch at `y` on the screen is past the sheet: above the top of a sheet on its way out,
++ * or anywhere once it has left. With no finger on it, such a sheet only goes on down.
++ */
++private fun SheetState.isPast(y: Float, view: View): Boolean {
++  val top = leavingTop() ?: return false
++  return hasLeft(view) || y < IntArray(2).also(view::getLocationOnScreen)[1] + top
 +}
 +
 +/**
 + * The sheet's dialog window covers the screen until the sheet leaves the composition. That is
 + * some hundred milliseconds after the sheet has left the screen: its slide settles, then JS hears
 + * of it and removes the view. A touch that starts in that time is for the screen under the
-+ * window, which shows nothing.
++ * window, which shows nothing. So is a touch above a sheet still sliding out: the screen shows
++ * there again, and the sheet's last pixels take a third of the slide to go.
 + *
-+ * A window flag has the system send such a touch to the activity's window. The flag takes frames
-+ * to reach the system, so a touch that still comes here meanwhile goes on to the activity by
-+ * hand, as the keys above do. A window that goes cancels its touches, and the system drops the
-+ * rest of them: one passed on that is still down then ends as lifted, so a tap acts.
++ * A window flag has the system send a touch to the activity's window once the sheet has left.
++ * The flag takes frames to reach the system, so a touch that still comes here meanwhile, or
++ * comes above a sheet sliding out, goes on to the activity by hand, as the keys above do. A
++ * window that goes cancels its touches, and the system drops the rest of them: one passed on
++ * that is still down then ends as lifted, so a tap acts.
 + */
 +@Composable
 +private fun PassTouchesOnceOffScreen(sheetState: SheetState, activity: Activity?) {
@@ -127,7 +141,7 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..b6aaf1158fb4567beb7c79605cc8fe76
 +    catcher.viewTreeObserver.addOnWindowAttachListener(attachment)
 +    catcher.setOnTouchListener { _, event ->
 +      val action = event.actionMasked
-+      if (action == MotionEvent.ACTION_DOWN && !sheetState.hasLeft(view)) {
++      if (action == MotionEvent.ACTION_DOWN && !sheetState.isPast(event.rawY, view)) {
 +        return@setOnTouchListener false
 +      }
 +      if (action == MotionEvent.ACTION_CANCEL && going) {
@@ -160,7 +174,7 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..b6aaf1158fb4567beb7c79605cc8fe76
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -161,6 +282,15 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -161,6 +296,15 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      contentColor = resolvedContentColor,
      scrimColor = resolvedScrimColor,
      sheetGesturesEnabled = props.sheetGesturesEnabled,
@@ -176,7 +190,7 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..b6aaf1158fb4567beb7c79605cc8fe76
      dragHandle = when {
        dragHandleSlotView != null -> {
          { with(UIComposableScope()) { with(dragHandleSlotView) { Content() } } }
-@@ -177,6 +307,7 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -177,6 +321,7 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
    ) {
      ForwardKeyEventsToActivity(appContext.currentActivity)
@@ -185,10 +199,10 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..b6aaf1158fb4567beb7c79605cc8fe76
    }
  
 diff --git a/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt b/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt
-index 292a3a8ec1671a6abb12273a3c2e555f3381ee2d..be3e91ce6b1a44bec2ef0ce9922f78881a1490d0 100644
+index 292a3a8ec1671a6abb12273a3c2e555f3381ee2d..f6c5c68a95d0e63d59dc2ac87cf1c688d47a1283 100644
 --- a/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt
 +++ b/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt
-@@ -1,10 +1,37 @@
+@@ -1,10 +1,38 @@
  package expo.modules.ui.menu
  
 +import android.app.Activity
@@ -209,6 +223,7 @@ index 292a3a8ec1671a6abb12273a3c2e555f3381ee2d..be3e91ce6b1a44bec2ef0ce9922f7888
 +import androidx.compose.runtime.CompositionLocalProvider
 +import androidx.compose.runtime.DisposableEffect
 +import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.SideEffect
 +import androidx.compose.runtime.compositionLocalOf
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableStateOf
@@ -226,7 +241,7 @@ index 292a3a8ec1671a6abb12273a3c2e555f3381ee2d..be3e91ce6b1a44bec2ef0ce9922f7888
  import androidx.compose.ui.unit.dp
  import androidx.compose.ui.window.PopupProperties
  import expo.modules.kotlin.views.FunctionalComposableScope
-@@ -14,37 +41,252 @@ import expo.modules.ui.composeOrNull
+@@ -14,37 +42,257 @@ import expo.modules.ui.composeOrNull
  import expo.modules.ui.findChildSlotView
  import expo.modules.ui.isSlotView
  
@@ -318,6 +333,7 @@ index 292a3a8ec1671a6abb12273a3c2e555f3381ee2d..be3e91ce6b1a44bec2ef0ce9922f7888
 +
 +  /** The menu closes. A touch kept for a menu that never stood goes with it. */
 +  fun end() {
++    if (!open) return
 +    open = false
 +    menu = null
 +    kept.forEach(MotionEvent::recycle)
@@ -362,14 +378,18 @@ index 292a3a8ec1671a6abb12273a3c2e555f3381ee2d..be3e91ce6b1a44bec2ef0ce9922f7888
 +  // Whether the menu stands: open, in its place and at its size.
 +  var stands by remember { mutableStateOf(false) }
 +  if (early != null) {
-+    DisposableEffect(early, expanded) {
-+      if (expanded) early.start()
-+      onDispose {
-+        if (expanded) {
-+          early.end()
-+          stands = false
-+        }
++    // After every composition, and not as `expanded` changes: a press starts the keeping ahead of
++    // the composition, and JS may have closed the menu again by then, with no change to see.
++    SideEffect {
++      if (expanded) {
++        early.start()
++      } else {
++        early.end()
++        stands = false
 +      }
++    }
++    DisposableEffect(early) {
++      onDispose { early.end() }
 +    }
 +  }
 +  // The trigger's own click still goes to JS: this only sees the press, on its way down to it.

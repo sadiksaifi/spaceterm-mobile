@@ -194,6 +194,8 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                 leading={{
                   systemImage: "rectangle.stack",
                   label: text.workspaces,
+                  // The sheet covers the button most of its way down, where a tap brings it back.
+                  underSheet: true,
                   onPress: session.openWorkspaces,
                 }}
                 trailing={{

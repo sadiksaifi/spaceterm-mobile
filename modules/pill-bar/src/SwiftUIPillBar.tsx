@@ -10,6 +10,11 @@ export type BarButton = {
   systemImage: string;
   label: string;
   disabled?: boolean;
+  /**
+   * Whether a tap on its place counts while a sheet on its way down still covers it. The system
+   * gives that tap to the sheet, which acts on none.
+   */
+  underSheet?: boolean;
   onPress: () => void;
 };
 
@@ -74,6 +79,6 @@ export function PillBar({
 }
 
 /** The button without its callback, which the native view cannot take. */
-function native({ systemImage, label, disabled }: BarButton): NativeButton {
-  return { systemImage, label, disabled };
+function native({ systemImage, label, disabled, underSheet }: BarButton): NativeButton {
+  return { systemImage, label, disabled, underSheet };
 }

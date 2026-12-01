@@ -12,6 +12,8 @@ struct BarButton: Record {
   @Field var systemImage: String = ""
   @Field var label: String = ""
   @Field var disabled: Bool = false
+  /** Whether a tap on its place counts while a sheet on its way down still covers it. */
+  @Field var underSheet: Bool = false
 }
 
 final class PillBarProps: UIBaseViewProps {
@@ -166,6 +168,9 @@ struct PillBarView: ExpoSwiftUI.View {
       .buttonBorderShape(.circle)
       .disabled(button.disabled)
       .frame(width: Self.height, height: Self.height)
+      .background {
+        if button.underSheet && !button.disabled { TapUnderSheet() }
+      }
   }
 
   private var capsule: some View {

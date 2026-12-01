@@ -4,7 +4,7 @@ import { background, frame } from "@expo/ui/swift-ui/modifiers";
 import { use } from "react";
 import { StyleSheet, View } from "react-native";
 
-import type { Pane } from "@/shared/machines/model";
+import type { Pane, PaneScreen as Screen } from "@/shared/machines/model";
 
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { BarInset, HeaderInset } from "./frame-model";
@@ -18,7 +18,15 @@ import { useTerminalColors } from "./terminal";
  * between the bars. The zoom from a tile grows
  * the tile into this snapshot's top-left corner: see `zoomAlignment`.
  */
-export default function PaneScreen({ session, pane }: { session: WorkspaceSession; pane: Pane }) {
+export default function PaneScreen({
+  session,
+  pane,
+  kept,
+}: {
+  session: WorkspaceSession;
+  pane: Pane;
+  kept?: Screen;
+}) {
   const terminal = useTerminalColors();
   const inset = use(BarInset);
   const header = use(HeaderInset);
@@ -36,7 +44,7 @@ export default function PaneScreen({ session, pane }: { session: WorkspaceSessio
           modifiers={[frame({ maxWidth: FILL, maxHeight: FILL }), background(terminal.background)]}
         >
           <PaneSnapshot
-            screen={session.screens[pane.id]}
+            screen={session.screens[pane.id] ?? kept}
             terminal={terminal}
             scale={PANE_TEXT_SCALE}
             text={TILE_TEXT}

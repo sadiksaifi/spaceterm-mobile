@@ -497,6 +497,21 @@ it("gives no Pane screen a gesture that takes it away, however it came in", asyn
   for (const each of screens) expect(each.props.gestureEnabled).toBe(false);
 });
 
+// Nothing covers that change, so the canvas shown in the screen's place would show before the
+// fade, and the Pane again in it.
+it("keeps a closed Pane's screen on its way out, never the canvas in its place", async () => {
+  const machine = fakeClient();
+  await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+  mockDrawn.length = 0;
+  await act(async () => machine.publish("connected", [tab("ta", "a2", "a3")]));
+
+  expect(mockDrawn.filter((each) => each.startsWith("canvas"))).toEqual([]);
+  expect(mockDrawn.at(-1)).toBe("pane a1 under undefined");
+
+  await nextFrame();
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+});
+
 describe("a Workspace left zoomed into a Pane", () => {
   /** Leaves Workspace `id` of Machine `machine` zoomed into its Tab's second Pane. */
   const leaveZoomed = (machine: string, id: string) =>

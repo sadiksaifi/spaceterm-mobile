@@ -40,9 +40,16 @@ export default function PaneRoute() {
   const focused = useIsFocused();
   const { tabs } = session.view.workspace;
   const listed = tabs.flatMap((tab) => tab.panes).find((pane) => pane.id === paneId);
-  // The Pane as shown last, which stays on screen on its way out.
+  // The Pane as shown last, with its screen, which stay on screen on its way out, and the
+  // Workspace that listed it.
   const [last, setLast] = useState(listed);
   if (listed !== undefined && listed !== last) setLast(listed);
+  const read = session.screens[paneId];
+  const [lastRead, setLastRead] = useState(read);
+  if (read !== undefined && read !== lastRead) setLastRead(read);
+  const here = `${session.machineId}/${session.workspaceId}`;
+  const [home, setHome] = useState(listed === undefined ? null : here);
+  if (listed !== undefined && home !== here) setHome(here);
   // Read as the Workspace takes the screen away, in an effect of its own, which runs after this.
   const isSliding = useSliding();
   const sliding = useRef(false);
@@ -156,13 +163,19 @@ export default function PaneRoute() {
   // Told to leave, as another Tab or Workspace is selected, it shows what it leaves for already:
   // the Pane that one is zoomed into, whose screen takes this one's place, or the canvas under it.
   // Its way out then does not show, nor does the time iOS holds it while the Workspaces sheet goes
-  // down.
+  // down. A screen whose Pane closed keeps that Pane's last screen instead, and fades with it:
+  // nothing covers the change, and the canvas shown here would show before the fade and not in it.
+  // Off the top, on its way out, the screen keeps showing what it showed on top.
   const { zoomed, view } = session;
-  const leaving = focused && view.kind === "tabs" && zoomed?.id !== paneId;
+  const closed = listed === undefined && home === here;
+  const leaves = view.kind === "tabs" && zoomed?.id !== paneId && !closed;
+  const [left, setLeft] = useState(false);
+  if (focused && left !== leaves) setLeft(leaves);
+  const leaving = focused ? leaves : left;
   if (leaving && zoomed !== null) return <PaneScreen session={session} pane={zoomed} />;
   if (leaving) return <CanvasScreen session={session} />;
   if (last === undefined) return null;
-  return <PaneScreen session={session} pane={last} />;
+  return <PaneScreen session={session} pane={last} kept={lastRead} />;
 }
 
 /** A Pane screen comes in and leaves as its link says: see `paneTransition`. */

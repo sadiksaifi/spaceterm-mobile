@@ -3,7 +3,7 @@ import { fillMaxSize } from "@expo/ui/jetpack-compose/modifiers";
 import { use } from "react";
 import { StyleSheet, View } from "react-native";
 
-import type { Pane } from "@/shared/machines/model";
+import type { Pane, PaneScreen as Screen } from "@/shared/machines/model";
 import { ScreenHost } from "@/shared/ui/android/screen-host";
 
 import { PaneSnapshot } from "./components/android/pane-snapshot";
@@ -16,14 +16,26 @@ import { useTerminalColors } from "./terminal";
 const SCALE = 2;
 
 /** The Pane's last screen, larger, on the whole page under the top app bar, in the terminal's background. */
-export default function PaneScreen({ session, pane }: { session: WorkspaceSession; pane: Pane }) {
+export default function PaneScreen({
+  session,
+  pane,
+  kept,
+}: {
+  session: WorkspaceSession;
+  pane: Pane;
+  kept?: Screen;
+}) {
   const terminal = useTerminalColors();
   const inset = use(BarInset);
   return (
     <View style={[styles.fill, { paddingBottom: inset, backgroundColor: terminal.background }]}>
       <ScreenHost>
         <Box modifiers={[fillMaxSize()]}>
-          <PaneSnapshot screen={session.screens[pane.id]} terminal={terminal} scale={SCALE} />
+          <PaneSnapshot
+            screen={session.screens[pane.id] ?? kept}
+            terminal={terminal}
+            scale={SCALE}
+          />
         </Box>
       </ScreenHost>
     </View>

@@ -30,16 +30,24 @@ const awaited = (screen: PaneScreen | undefined) => screen === undefined || blan
  * lasts `FRESH_FOR` from the first read that found the Session live and empty, by one clock a
  * Pane, which only text or another state of the Session ends: past it, a Session that is live
  * and writes nothing shows its empty screen.
+ *
+ * Reads answer out of order: one read ahead can take seconds, and answer after a later read of
+ * the shown Tab. `asked` says where the read stands among all asked. One asked before a read
+ * already taken says nothing: it shows no screen, `undefined`, and leaves the clock as it is.
  */
-function settled(key: string, read: PaneScreen, shown: PaneScreen | undefined, now: number) {
-  if (!blank(read)) {
-    emptySince.delete(key);
-    return read;
-  }
-  if (shown === undefined || shown.session === "live") return read;
-  const since = emptySince.get(key) ?? now;
-  emptySince.set(key, since);
-  return now - since < FRESH_FOR ? shown : read;
+function settled(
+  key: string,
+  read: PaneScreen,
+  shown: PaneScreen | undefined,
+  asked: number,
+  now: number,
+) {
+  const mark = marks.get(key);
+  if (mark !== undefined && mark.asked > asked) return undefined;
+  const holds = blank(read) && shown !== undefined && shown.session !== "live";
+  const emptySince = holds ? (mark?.emptySince ?? now) : null;
+  marks.set(key, { asked, emptySince });
+  return emptySince !== null && now - emptySince < FRESH_FOR ? shown : read;
 }
 
 export type Screens = Readonly<Record<string, PaneScreen>>;
@@ -52,12 +60,33 @@ const NONE: Screens = {};
  * It holds only Panes a paired Machine lists: see `pruneScreens`.
  */
 const lastRead = new Map<string, PaneScreen>();
-/** When each Pane's Session was first read live and empty, while the Pane says what it said. */
-const emptySince = new Map<string, number>();
+/**
+ * The last read taken of each Pane, as it was `asked` among all reads, with when the Pane's
+ * Session was first read live and empty while the Pane says what it said. Kept together, so a
+ * read that answers late can neither show its screen nor start the clock again.
+ */
+const marks = new Map<string, { asked: number; emptySince: number | null }>();
+let asks = 0;
+/** Where a read about to be sent stands among all asked. */
+const ask = () => (asks += 1);
 const at = (machineId: string, pane: string) => `${machineId}/${pane}`;
 /** Whether the Pane still says what it said before its Session started. */
 const holds = (machineId: string, pane: string, now: number) =>
-  now - (emptySince.get(at(machineId, pane)) ?? -Infinity) < FRESH_FOR;
+  now - (marks.get(at(machineId, pane))?.emptySince ?? -Infinity) < FRESH_FOR;
+/** What each Pane in `read`, asked as `asked`, shows after `shownOf` it: see `settled`. */
+const settle = (
+  machineId: string,
+  read: Screens,
+  shownOf: (id: string) => PaneScreen | undefined,
+  asked: number,
+  now: number,
+): Screens =>
+  Object.fromEntries(
+    Object.entries(read).flatMap(([id, screen]) => {
+      const shows = settled(at(machineId, id), screen, shownOf(id), asked, now);
+      return shows === undefined ? [] : [[id, shows]];
+    }),
+  );
 
 /** Keeps the screens in `answer` of Panes in `listed`. */
 const remember = (machineId: string, answer: Screens, listed: ReadonlySet<string>) =>
@@ -84,8 +113,8 @@ export function pruneScreens(snapshot: MachinesSnapshot) {
   for (const each of lastRead.keys()) {
     if (!listed.has(each)) lastRead.delete(each);
   }
-  for (const each of emptySince.keys()) {
-    if (!listed.has(each)) emptySince.delete(each);
+  for (const each of marks.keys()) {
+    if (!listed.has(each)) marks.delete(each);
   }
 }
 
@@ -99,14 +128,10 @@ export async function readAhead(
   panes: readonly string[],
 ) {
   if (panes.length === 0) return;
+  const asked = ask();
   const read = await client.panePreviews(machineId, panes).catch(() => NONE);
-  const now = Date.now();
-  const answer = Object.fromEntries(
-    Object.entries(read).map(([id, screen]) => {
-      const key = at(machineId, id);
-      return [id, settled(key, screen, lastRead.get(key), now)];
-    }),
-  );
+  const shownOf = (id: string) => lastRead.get(at(machineId, id));
+  const answer = settle(machineId, read, shownOf, asked, Date.now());
   remember(machineId, answer, listedBy(client.getSnapshot(), machineId));
 }
 
@@ -173,15 +198,11 @@ export function usePanePreviews(
       under.current = under.current.then(async () => {
         if (stopped) return;
         const more = first ? missing(ids) : [];
+        const asked = ask();
         const read = await panePreviews(machineId, [...ids, ...more]).catch(() => NONE);
         if (stopped) return;
         const now = Date.now();
-        const answer = Object.fromEntries(
-          Object.entries(read).map(([id, screen]) => [
-            id,
-            settled(at(machineId, id), screen, shownNow(id), now),
-          ]),
-        );
+        const answer = settle(machineId, read, shownNow, asked, now);
         remember(machineId, answer, new Set(listedNow()));
         apply(answer);
         // A Pane that still says what it said is read soon for as long as it does.

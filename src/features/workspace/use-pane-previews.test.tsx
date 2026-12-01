@@ -300,6 +300,45 @@ describe("Pane previews", () => {
     expect(result.current.x).toEqual(screen(""));
   });
 
+  it("lets a read ahead that answers late neither show its screen nor start the clock again", async () => {
+    const ended: PaneScreen = { session: "ended", rows: [] };
+    const getSnapshot = () => listing("late-ahead", ["x"]);
+    const first = jest.fn<MachineClient["panePreviews"]>().mockResolvedValue({ x: ended });
+    await act(async () => readAhead({ panePreviews: first, getSnapshot }, "late-ahead", ["x"]));
+    // The sheet reads the Workspace ahead again, before the Session starts again: it answers late.
+    let answerLate: (screens: Record<string, PaneScreen>) => void = () => {};
+    const slow = jest.fn<MachineClient["panePreviews"]>(
+      () => new Promise((resolve) => (answerLate = resolve)),
+    );
+    const late = readAhead({ panePreviews: slow, getSnapshot }, "late-ahead", ["x"]);
+
+    // The Workspace shows, and its own reads find the Session live and empty.
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>().mockResolvedValue({
+      x: screen(""),
+    });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "late-ahead", ["x"], true),
+    );
+    await act(async () => {});
+    expect(result.current.x).toEqual(ended);
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY * 5);
+    });
+    await act(async () => {
+      answerLate({ x: ended });
+      await late;
+    });
+    // The time is up from the first empty read, whatever the late answer said.
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_FOR - FRESH_EVERY * 5 - 1);
+    });
+    expect(result.current.x).toEqual(ended);
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY + 1);
+    });
+    expect(result.current.x).toEqual(screen(""));
+  });
+
   it.each([
     ["a Pane its Machine no longer lists", listing("closed", ["y"])],
     ["a Machine no longer paired", { starting: false, machines: [] }],

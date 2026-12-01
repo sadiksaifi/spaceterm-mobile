@@ -147,9 +147,14 @@ export default function PaneRoute() {
   // starts, and the canvas draws under it once it is in.
   const moving = useEffectEvent(() => session.paneMoving(paneId));
   const shownIn = useEffectEvent(() => session.paneIn(paneId));
+  // The system's zoom dims the canvas as it starts and shows the tile's first growth two or three
+  // frames on: named as it starts, the Pane would be in the header before anything grew.
+  const grows = process.env.EXPO_OS === "ios" && opensFromTile(route);
   useEffect(() => {
     const starts = navigation.addListener("transitionStart", (event) => {
-      if (!event.data.closing) moving();
+      if (event.data.closing) return;
+      if (grows) requestAnimationFrame(() => requestAnimationFrame(moving));
+      else moving();
     });
     const ends = navigation.addListener("transitionEnd", (event) => {
       if (!event.data.closing) shownIn();
@@ -158,7 +163,7 @@ export default function PaneRoute() {
       starts();
       ends();
     };
-  }, [navigation]);
+  }, [navigation, grows]);
 
   // Told to leave, as another Tab or Workspace is selected, it shows what it leaves for already:
   // the Pane that one is zoomed into, whose screen takes this one's place, or the canvas under it.

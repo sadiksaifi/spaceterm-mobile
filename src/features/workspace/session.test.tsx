@@ -745,10 +745,16 @@ describe("Zoom Out by the stage's picture", () => {
 
 describe("a Pane screen that grows out of its tile", () => {
   const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
-  const start = () =>
-    act(async () => mockTransitionStart.forEach((each) => each({ data: { closing: false } })));
+  // The system shows the tile's first growth two frames after its zoom starts.
+  const start = async () => {
+    await act(async () =>
+      mockTransitionStart.forEach((each) => each({ data: { closing: false } })),
+    );
+    expect(session.named).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  };
 
-  it("is named in the header once it starts to move, not as it is asked for", async () => {
+  it("is named in the header once its growth shows, not as it is asked for", async () => {
     const machine = await open(tabs, { tab: "t1", zoom: {} });
     await act(async () => session.onShow(null));
     // The tile is tapped: its Pane screen is the route on top at once.
@@ -849,6 +855,7 @@ describe("Back, where Zoom Out was", () => {
     await act(async () =>
       mockTransitionStart.forEach((each) => each({ data: { closing: false } })),
     );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(mockBack.held).toBe(false);
   });
 });

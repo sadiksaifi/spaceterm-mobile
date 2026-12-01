@@ -81,7 +81,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       <Stack.Screen
         options={{
           title: header.title,
-          headerBackVisible: named === null,
+          headerBackVisible: named === null && !session.backHeld,
           gestureEnabled: named === null && session.zoomed === null && !session.backHeld,
         }}
       />

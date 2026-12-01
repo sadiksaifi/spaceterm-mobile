@@ -60,7 +60,7 @@ const MENU_WIDTH = 196;
 
 /** How long the Workspace stands before its sheet is put together, closed: see `WorkspacesSheet`. */
 const WARM_AFTER = 1200;
-/** How long a closed sheet keeps what it showed, for a sheet asked for again at once. */
+/** How long a sheet that has left the screen keeps what it showed, for one asked for again at once. */
 const FRESH_AFTER = 800;
 
 /**
@@ -143,17 +143,23 @@ export function WorkspacesSheet({
   }, [open, told.up]);
   // Once the native sheet has left the screen, it takes a switch to another Workspace again: the
   // first one asked of it ran as it started down.
+  // The close the native sheet last said it has left the screen for.
+  const [left, setLeft] = useState(-1);
   const hidden = (asked: number) => {
-    if (asked !== told.asked || !down.current) return;
+    if (asked !== told.asked) return;
+    setLeft(asked);
+    if (!down.current) return;
     down.current = false;
     gone();
   };
 
-  // A sheet that was up starts over a moment after it closed: its search, its scroll and its rows
-  // as swiped. Not at once, when the screen it uncovers is on its own way in.
+  // A sheet that was up starts over a moment after it has left the screen: its search, its scroll
+  // and its rows as swiped. Not at once, when the screen it uncovers is on its own way in, and
+  // not from the close asked of it, which a slow slide would outlast, starting over in sight.
   const [fresh, setFresh] = useState(0);
+  const away = !told.up && left === told.asked;
   useEffect(() => {
-    if (told.up) return;
+    if (!away) return;
     const timer = setTimeout(() => {
       if (!used.current) return;
       used.current = false;
@@ -161,7 +167,7 @@ export function WorkspacesSheet({
       setFresh((count) => count + 1);
     }, FRESH_AFTER);
     return () => clearTimeout(timer);
-  }, [told.up]);
+  }, [away]);
 
   if (!warm) return null;
   return (

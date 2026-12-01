@@ -326,6 +326,24 @@ describe("a sheet kept while it is closed", () => {
     // Starting over tells the native sheet nothing.
     expect(mockNative).toEqual(["up", "down"]);
   });
+
+  it("starts over only once it has left the screen, however long its slide takes", async () => {
+    jest.useFakeTimers();
+    const machine = fakeClient();
+    await openSheet(machine);
+    await fireEvent(screen.getByText("b"), "longPress");
+
+    await act(async () => sessions.get("a")!.closeWorkspaces());
+    // Still sliding out, well past the moment a sheet that has left waits.
+    await act(async () => jest.advanceTimersByTime(3000));
+    expect(screen.getByText(text.newTab)).toBeTruthy();
+
+    await act(async () => mockSlid());
+    await act(async () => jest.advanceTimersByTime(799));
+    expect(screen.getByText(text.newTab)).toBeTruthy();
+    await act(async () => jest.advanceTimersByTime(1));
+    expect(screen.queryByText(text.newTab)).toBeNull();
+  });
 });
 
 describe("a sheet asked for again before it has left", () => {

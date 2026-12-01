@@ -29,6 +29,7 @@ jest.mock("../../pane-screen", () => ({ __esModule: true, default: () => null })
 type MockProps = { children?: ReactNode };
 const mockNative: string[] = [];
 let mockSlid = () => {};
+let mockDismiss = () => {};
 let mockOpenSearch = () => {};
 
 jest.mock("@expo/ui/jetpack-compose", () => {
@@ -80,14 +81,24 @@ jest.mock("@expo/ui/jetpack-compose", () => {
     ),
     ModalBottomSheet: function MockSheet({
       ref,
+      onDismissRequest,
       children,
-    }: MockProps & { ref: import("react").Ref<{ hide: () => Promise<void> }> }) {
+    }: MockProps & {
+      ref: import("react").Ref<{ hide: () => Promise<void>; expand: () => Promise<void> }>;
+      onDismissRequest: () => void;
+    }) {
       React.useImperativeHandle(ref, () => ({
         hide: () => {
           mockNative.push("hide");
           return new Promise<void>((done) => (mockSlid = done));
         },
+        expand: async () => {
+          mockNative.push("expand");
+        },
       }));
+      React.useEffect(() => {
+        mockDismiss = onDismissRequest;
+      });
       return <View>{children}</View>;
     },
     useMaterialColors: () => new Proxy({}, { get: () => "#000" }),
@@ -265,5 +276,43 @@ describe("a switch from the Workspaces sheet", () => {
 
     expect(mockNative).toEqual(["cover", "uncover", "hide"]);
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+  });
+});
+
+describe("a sheet asked for again before it has left", () => {
+  it("comes back up on its way down, and takes a switch of its own", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+    await fireEvent.press(screen.getByText("b"));
+    expect(mockNative).toEqual(["hide"]);
+
+    await act(async () => sessions.get("b")!.openWorkspaces());
+    expect(mockNative).toEqual(["hide", "expand"]);
+    // The slide down it turned around ends, and the sheet stays.
+    await act(async () => mockSlid());
+    expect(sessions.get("b")!.sheet).toBe(true);
+
+    await fireEvent.press(screen.getByText("a"));
+    expect(mockNative).toEqual(["hide", "expand", "hide"]);
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+    await act(async () => mockSlid());
+    expect(screen.queryByText("b")).toBeNull();
+  });
+
+  it("comes back up once the person has taken it down, asked for before its close renders", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+    await act(async () => {
+      mockDismiss();
+      sessions.get("a")!.openWorkspaces();
+    });
+
+    expect(mockNative).toEqual(["expand"]);
+    expect(sessions.get("a")!.sheet).toBe(true);
+    // It closes as any sheet does, and is gone.
+    await act(async () => mockDismiss());
+    expect(mockNative).toEqual(["expand", "hide"]);
+    await act(async () => mockSlid());
+    expect(screen.queryByText("b")).toBeNull();
   });
 });

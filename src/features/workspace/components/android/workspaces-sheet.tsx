@@ -83,8 +83,28 @@ export function WorkspacesSheet({
   const search = useRef<SearchBarRef>(null);
   const searching = useRef(false);
   const gone = useEffectEvent(() => session.sheetGone());
+  // Whether the sheet is down, or on its way there, and still here. Off the screen it takes no
+  // touch, so the bar under it can ask for it again before it has left. It then comes back up,
+  // as a sheet that went and was opened again.
+  const down = useRef(false);
+  // The times the person took the sheet down, which the system says once it is down. Counted, so
+  // the effect runs for a sheet asked for again before its close has rendered.
+  const [dismissals, setDismissals] = useState(0);
+  const dismissed = () => {
+    down.current = true;
+    setDismissals((count) => count + 1);
+    onClose();
+  };
   useEffect(() => {
-    if (open || !shown) return;
+    if (!shown) return;
+    if (open) {
+      if (!down.current) return;
+      down.current = false;
+      gone();
+      void sheet.current?.expand();
+      return;
+    }
+    down.current = true;
     let mounted = true;
     const close = async () => {
       // The full-screen search is a window over the sheet, which would stay up, keyboard and
@@ -100,13 +120,14 @@ export function WorkspacesSheet({
     };
     void close().then(() => {
       if (!mounted) return;
+      down.current = false;
       setShown(false);
       gone();
     });
     return () => {
       mounted = false;
     };
-  }, [open, shown]);
+  }, [open, shown, dismissals]);
   if (!shown) return null;
   return (
     <SheetContent
@@ -115,6 +136,7 @@ export function WorkspacesSheet({
       onSearching={(on) => (searching.current = on)}
       closing={!open}
       onClose={onClose}
+      onDismissed={dismissed}
       snackbar={snackbar}
     />
   );
@@ -126,6 +148,7 @@ function SheetContent({
   onSearching,
   closing,
   onClose,
+  onDismissed,
   snackbar,
 }: {
   sheet: RefObject<ModalBottomSheetRef | null>;
@@ -133,7 +156,10 @@ function SheetContent({
   onSearching: (searching: boolean) => void;
   /** The sheet is sliding down, and takes no Back, drag or tap outside. */
   closing: boolean;
+  /** A row or a button closes the sheet, which is still up. */
   onClose: () => void;
+  /** Back, a drag or a tap outside took the sheet down. */
+  onDismissed: () => void;
   snackbar: ReactNode;
 }) {
   const session = useWorkspace();
@@ -179,7 +205,7 @@ function SheetContent({
   return (
     <ModalBottomSheet
       ref={sheet}
-      onDismissRequest={onClose}
+      onDismissRequest={onDismissed}
       sheetGesturesEnabled={!closing}
       properties={{ shouldDismissOnBackPress: !closing, shouldDismissOnClickOutside: !closing }}
       containerColor={material.surfaceContainerLow}

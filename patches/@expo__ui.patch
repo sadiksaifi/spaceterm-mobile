@@ -1,8 +1,8 @@
 diff --git a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..6b5b2f1c89e19b17590fb0cf1772df9003ef1fb4 100644
+index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..b6aaf1158fb4567beb7c79605cc8fe7650ede7a1 100644
 --- a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-@@ -2,6 +2,12 @@
+@@ -2,22 +2,38 @@
  
  package expo.modules.ui
  
@@ -15,7 +15,33 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..6b5b2f1c89e19b17590fb0cf1772df90
  import android.app.Activity
  import android.app.Dialog
  import android.content.Context
-@@ -49,6 +55,7 @@ data class ModalBottomSheetViewProps(
+ import android.graphics.Color
+ import android.view.KeyEvent
++import android.view.MotionEvent
++import android.view.View
++import android.view.ViewGroup
++import android.view.ViewTreeObserver
++import android.view.WindowManager
+ import android.view.inputmethod.InputMethodManager
+ import androidx.compose.material3.BottomSheetDefaults
+ import androidx.compose.material3.ExperimentalMaterial3Api
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.ModalBottomSheet
+ import androidx.compose.material3.ModalBottomSheetProperties
++import androidx.compose.material3.SheetState
++import androidx.compose.material3.SheetValue
+ import androidx.compose.material3.contentColorFor
+ import androidx.compose.material3.rememberModalBottomSheetState
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.DisposableEffect
+ import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.derivedStateOf
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.ui.graphics.Color as ComposeColor
+ import androidx.compose.ui.graphics.luminance
+@@ -49,6 +65,7 @@ data class ModalBottomSheetViewProps(
    val scrimColor: Color? = null,
    val showDragHandle: Boolean = true,
    val sheetGesturesEnabled: Boolean = true,
@@ -23,7 +49,118 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..6b5b2f1c89e19b17590fb0cf1772df90
    val properties: ModalBottomSheetPropertiesRecord = ModalBottomSheetPropertiesRecord(),
    val modifiers: ModifierList = emptyList()
  ) : ComposeProps
-@@ -161,6 +168,15 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -94,6 +111,110 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+   }
+ }
+ 
++/**
++ * Whether the sheet has left the screen on its way out. Hidden, its top is at the bottom of its
++ * window. The slide spends its last third on the last pixel there.
++ */
++private fun SheetState.hasLeft(view: View): Boolean {
++  val offset = try {
++    requireOffset()
++  } catch (_: IllegalStateException) {
++    return false
++  }
++  return targetValue == SheetValue.Hidden && offset >= view.height - 1f
++}
++
++/**
++ * The sheet's dialog window covers the screen until the sheet leaves the composition. That is
++ * some hundred milliseconds after the sheet has left the screen: its slide settles, then JS hears
++ * of it and removes the view. A touch that starts in that time is for the screen under the
++ * window, which shows nothing.
++ *
++ * A window flag has the system send such a touch to the activity's window. The flag takes frames
++ * to reach the system, so a touch that still comes here meanwhile goes on to the activity by
++ * hand, as the keys above do. A window that goes cancels its touches, and the system drops the
++ * rest of them: one passed on that is still down then ends as lifted, so a tap acts.
++ */
++@Composable
++private fun PassTouchesOnceOffScreen(sheetState: SheetState, activity: Activity?) {
++  val view = LocalView.current
++  val window = (view.parent as? DialogWindowProvider)?.window
++  if (window == null || activity == null) {
++    return
++  }
++
++  val left by remember(sheetState, view) { derivedStateOf { sheetState.hasLeft(view) } }
++  LaunchedEffect(window, left) {
++    if (left) {
++      window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
++    } else {
++      window.clearFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
++    }
++  }
++
++  DisposableEffect(window, activity, sheetState, view) {
++    // Over the sheet's views, which Material raises, so it is asked first. It takes a whole touch
++    // or none of it.
++    val catcher = View(window.context)
++    catcher.elevation = ((view.parent as? View)?.elevation ?: 0f) + 1f
++    catcher.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
++    var passed: MotionEvent? = null
++    fun pass(event: MotionEvent, action: Int = event.action) {
++      val from = IntArray(2).also(catcher::getLocationOnScreen)
++      val to = IntArray(2).also(activity.window.decorView::getLocationOnScreen)
++      val copy = MotionEvent.obtain(event)
++      copy.action = action
++      copy.offsetLocation((from[0] - to[0]).toFloat(), (from[1] - to[1]).toFloat())
++      activity.dispatchTouchEvent(copy)
++      copy.recycle()
++    }
++    fun lift() {
++      val last = passed ?: return
++      passed = null
++      pass(last, if (last.pointerCount == 1) MotionEvent.ACTION_UP else MotionEvent.ACTION_CANCEL)
++      last.recycle()
++    }
++    var going = false
++    val attachment = object : ViewTreeObserver.OnWindowAttachListener {
++      override fun onWindowAttached() = Unit
++
++      override fun onWindowDetached() {
++        going = true
++      }
++    }
++    catcher.viewTreeObserver.addOnWindowAttachListener(attachment)
++    catcher.setOnTouchListener { _, event ->
++      val action = event.actionMasked
++      if (action == MotionEvent.ACTION_DOWN && !sheetState.hasLeft(view)) {
++        return@setOnTouchListener false
++      }
++      if (action == MotionEvent.ACTION_CANCEL && going) {
++        lift()
++        return@setOnTouchListener true
++      }
++      pass(event)
++      passed?.recycle()
++      passed = if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
++        null
++      } else {
++        MotionEvent.obtain(event)
++      }
++      true
++    }
++    window.addContentView(
++      catcher,
++      ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
++    )
++    onDispose {
++      lift()
++      catcher.setOnTouchListener(null)
++      catcher.viewTreeObserver.removeOnWindowAttachListener(attachment)
++      // Not at once: this may run as the window detaches its views, which it is counting.
++      catcher.post { (catcher.parent as? ViewGroup)?.removeView(catcher) }
++    }
++  }
++}
++
+ @Composable
+ fun FunctionalComposableScope.ModalBottomSheetContent(
+   props: ModalBottomSheetViewProps,
+@@ -161,6 +282,15 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      contentColor = resolvedContentColor,
      scrimColor = resolvedScrimColor,
      sheetGesturesEnabled = props.sheetGesturesEnabled,
@@ -39,6 +176,14 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..6b5b2f1c89e19b17590fb0cf1772df90
      dragHandle = when {
        dragHandleSlotView != null -> {
          { with(UIComposableScope()) { with(dragHandleSlotView) { Content() } } }
+@@ -177,6 +307,7 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+     modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
+   ) {
+     ForwardKeyEventsToActivity(appContext.currentActivity)
++    PassTouchesOnceOffScreen(sheetState, appContext.currentActivity)
+     Children(UIComposableScope(), filter = { !isSlotView(it) })
+   }
+ 
 diff --git a/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt b/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt
 index 292a3a8ec1671a6abb12273a3c2e555f3381ee2d..19863acc7793b1eba84459d270c094ec29bdfcd4 100644
 --- a/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt

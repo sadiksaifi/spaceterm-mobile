@@ -250,19 +250,26 @@ private fun Pills(
       val lensWidth = remember { Animatable(0f) }
       var placed by remember { mutableStateOf(false) }
       /** The pill the indicator rests on. */
-      val rested = remember { object { var key: String? = null } }
+      var rested by remember { mutableStateOf<String?>(null) }
       val held by animateFloatAsState(if (drag == null) 0f else 1f, motion.fastSpatialSpec())
+      // Whether the indicator has no place to come from: before its first frame, and once its own
+      // pill is gone. The effect below then puts it on the resting pill, but only after the frame
+      // that shows the row. That frame draws it there already, and the row scrolled to it.
+      val unplaced = pills.isNotEmpty() && (!placed || (rested != null && pills.none { it.key == rested }))
+      val scrolled = { if (unplaced) centered(restingIndex) else scroll.value }
+      val lensAt = { if (unplaced) middleOf(restingIndex) else lensMiddle.value }
+      val lensWide = { if (unplaced) widths[restingIndex] else lensWidth.value }
 
       // At rest, the indicator springs to the resting pill and the row centers it, as far as its
       // ends allow. A rename that changes the widths moves them the same way, and so does a new
-      // order that moves the resting pill among pills as wide as it. An indicator whose pill is
-      // gone has no place to come from: it is put on the resting pill in the frame the new row
-      // shows, not left where no pill is, or on another pill, on its way there.
+      // order that moves the resting pill among pills as wide as it. An indicator with no place to
+      // come from is put on the resting pill, not left where no pill is, or on another pill, on
+      // its way there.
       LaunchedEffect(resting, restingIndex, widths, viewport, drag == null) {
         if (drag != null || pills.isEmpty() || viewport <= 0f) return@LaunchedEffect
         val index = restingIndex
-        val gone = rested.key != null && pills.none { it.key == rested.key }
-        rested.key = pills[index].key
+        val gone = rested != null && pills.none { it.key == rested }
+        rested = pills[index].key
         if (!placed || gone) {
           scroll.snapTo(centered(index))
           lensMiddle.snapTo(middleOf(index))
@@ -395,8 +402,10 @@ private fun Pills(
           .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
           .drawWithContent {
             drawContent()
-            val left = if (rtl) total - scroll.value - size.width > 0.5f else scroll.value > 0.5f
-            val right = if (rtl) scroll.value > 0.5f else total - scroll.value - size.width > 0.5f
+            val start = scrolled() > 0.5f
+            val end = total - scrolled() - size.width > 0.5f
+            val left = if (rtl) end else start
+            val right = if (rtl) start else end
             if (left) {
               drawRect(
                 Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), endX = px.fade),
@@ -415,15 +424,15 @@ private fun Pills(
             }
           }
           .drawBehind {
-            if (!placed) return@drawBehind
+            if (pills.isEmpty() || viewport <= 0f) return@drawBehind
             val grow = held * px.grow
-            val width = lensWidth.value + 2 * grow
+            val width = lensWide() + 2 * grow
             val height = size.height - 2 * (px.inset - grow)
             drawRoundRect(
               color = colors.primaryContainer,
               // Kept inside the capsule, so a grown indicator at either end shows whole.
               topLeft = Offset(
-                leftOf(lensMiddle.value - scroll.value - width / 2, width)
+                leftOf(lensAt() - scrolled() - width / 2, width)
                   .coerceIn(0f, (size.width - width).coerceAtLeast(0f)),
                 px.inset - grow
               ),
@@ -441,7 +450,7 @@ private fun Pills(
           Box(
             Modifier
               .absoluteOffset {
-                val start = starts.getOrElse(index) { 0f } - scroll.value
+                val start = starts.getOrElse(index) { 0f } - scrolled()
                 IntOffset(leftOf(start, widths.getOrElse(index) { 0f }).roundToInt(), 0)
               }
               .width(with(density) { widths.getOrElse(index) { 0f }.toDp() })

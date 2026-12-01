@@ -223,9 +223,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // the sheet goes down. A sheet takes one switch, the first asked of it.
   const sheetUp = useRef(false);
   const switched = useRef(false);
-  // Whether the sheet is asked for as of the last event: it can be opened again on its way down.
+  // Whether the sheet is asked for as of the last event.
   const sheetAsked = useRef(false);
+  // Whether the sheet was closed from here and asked for again on its way down: the system
+  // reports that sheet gone, and then brings it back up. A sheet the person takes down is reported
+  // gone while it is still asked for, before its close, and stays gone.
+  const sheetBack = useRef(false);
   const showSheet = (open: boolean) => {
+    sheetBack.current = open && (sheetBack.current || (sheetUp.current && !sheetAsked.current));
+    if (open) sheetUp.current = true;
     sheetAsked.current = open;
     setSheet(open);
   };
@@ -667,7 +673,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     openWorkspaces: () => {
       readSheetAhead();
       setPicking(null);
-      sheetUp.current = true;
       // Opened again on its way down, it is a new sheet, which takes a switch of its own, and
       // nothing opens in its place.
       switched.current = false;
@@ -675,9 +680,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       showSheet(true);
     },
     sheetGone: () => {
-      // The system reports a sheet gone that was opened again on its way down, and then brings it
-      // back up: that sheet is still up.
-      if (sheetAsked.current) return;
+      // The sheet the system brings back up is still up.
+      if (sheetBack.current) {
+        sheetBack.current = false;
+        return;
+      }
       sheetUp.current = false;
       switched.current = false;
       const open = afterSheet.current;

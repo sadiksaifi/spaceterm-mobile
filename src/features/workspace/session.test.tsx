@@ -355,6 +355,19 @@ describe("a split from a Pane screen", () => {
     expect(mockRouter.push).not.toHaveBeenCalled();
   });
 
+  // The system reports a sheet the person took down gone, and only then its close.
+  it("follows the new Pane once the person has taken the Workspaces sheet down", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+
+    expect(mockRouter.replace).toHaveBeenCalledWith(toPane("a3"));
+  });
+
   it("stays under the Machine's state", async () => {
     const machine = await open(tabs, view);
     await act(async () => session.split(pane("a1"), "right"));

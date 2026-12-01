@@ -8,12 +8,21 @@ const systems = ["ios", "android"] as const;
 
 describe("Zoom Out", () => {
   it("zooms a Pane screen from its tile back into it the system's way", () => {
-    for (const os of systems) expect(zoomOutWay(undefined, os)).toBe("system");
+    for (const os of systems) expect(zoomOutWay(undefined, os, true)).toBe("system");
+  });
+
+  // The system zooms back only into the tile it zoomed from. A link from outside the app has none.
+  it("shrinks a Pane screen a link from outside opened into its tile on iOS", () => {
+    expect(zoomOutWay(undefined, "ios", false)).toBe("shrink");
+    expect(paneTransition(undefined, "zoom", "ios").animation).toBe("none");
+    expect(zoomOutWay(undefined, "android", false)).toBe("system");
   });
 
   it.each(ways)("never goes back the way a Pane screen came in %s", (enter) => {
-    expect(zoomOutWay(enter, "ios")).toBe("shrink");
-    expect(zoomOutWay(enter, "android")).toBe("back");
+    for (const fromTile of [true, false]) {
+      expect(zoomOutWay(enter, "ios", fromTile)).toBe("shrink");
+      expect(zoomOutWay(enter, "android", fromTile)).toBe("back");
+    }
     // On iOS the picture shrinks as the screen goes at once; Android goes back as from a tile.
     expect(paneTransition(enter, "zoom", "ios").animation).toBe("none");
     expect(paneTransition(enter, "zoom", "android").animation).toBe(

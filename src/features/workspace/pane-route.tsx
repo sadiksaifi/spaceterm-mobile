@@ -15,6 +15,19 @@ import { paneTransition, zoomOutWay, type PaneLeaving } from "./zoom-out";
 type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
 
 /**
+ * Whether `route` is one a tile's link opened, which the system zooms out of the tile and back
+ * into it. expo-router marks that route with the zoom's source and the route's own key, and turns
+ * the system's zoom on for a route so marked only. A link from outside the app has neither.
+ */
+function opensFromTile(route: { key: string; params?: object }): boolean {
+  const params = (route.params ?? {}) as Record<string, unknown>;
+  return (
+    typeof params.__internal_expo_router_zoom_transition_source_id === "string" &&
+    params.__internal_expo_router_zoom_transition_screen_id === route.key
+  );
+}
+
+/**
  * A Pane's screen, zoomed in from its tile. It reports itself to the Workspace as it comes on
  * top, with the way to take this screen, by its key, back to the canvas. The Workspace decides
  * when: once its Pane closes, or its Tab is left with one Pane, or at once for a Pane already gone.
@@ -76,7 +89,11 @@ export default function PaneRoute() {
   }, [leavingAs]);
   // What moves the screen away tells the Workspace so: the system's transition, which the
   // canvas's screen reports, or the stage's picture, over a pop that shows nothing.
-  const way = zoomOutWay(enter, process.env.EXPO_OS === "android" ? "android" : "ios");
+  const way = zoomOutWay(
+    enter,
+    process.env.EXPO_OS === "android" ? "android" : "ios",
+    opensFromTile(route),
+  );
   const zoomOut = () => {
     if (way === "system") pop();
     if (way === "back") popAs("zoom");

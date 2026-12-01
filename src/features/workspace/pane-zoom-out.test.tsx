@@ -388,3 +388,62 @@ it("waits for a tile that showed before to show again", async () => {
   }
   expect(slide).toMatchObject({ kind: "shrink", tile: { x: 16, y: 120 } });
 });
+
+/** The Workspace with the Pane route of `a3` on top of its canvas. */
+const renderOnPane = (machineId: string) =>
+  render(
+    <ContentSlideProvider>
+      <MachinesProvider client={fakeClient(machineId, [tab("t1", "a1", "a3")])}>
+        <SavedViewsProvider>
+          <WorkspaceProvider>
+            <Probe />
+            <SlideStage>
+              <Canvas />
+              <PaneRoute />
+            </SlideStage>
+          </WorkspaceProvider>
+        </SavedViewsProvider>
+      </MachinesProvider>
+    </ContentSlideProvider>,
+  );
+
+// The system zooms a screen back only into the tile it zoomed it from. A link from outside the
+// app opens the Pane's screen with no tile behind it.
+it("shrinks a Pane screen a link from outside the app opened into its tile", async () => {
+  const machineId = `mac-${(machines += 1)}`;
+  for (const name of Object.keys(mockParams)) delete mockParams[name];
+  Object.assign(mockParams, { machineId, workspaceId: "w", paneId: "a3" });
+  await renderOnPane(machineId);
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } },
+  });
+  await act(async () => session.zoomOut());
+  await act(async () => canvasShown());
+  await act(async () => mockAppears.forEach((appear) => appear()));
+  for (let frame = 0; frame < 4; frame += 1) {
+    await act(async () => jest.advanceTimersByTime(16));
+  }
+
+  expect(mockNavigation.setParams).toHaveBeenCalledWith({ leaving: "zoom" });
+  expect(slide).toMatchObject({ kind: "shrink", tile: { x: 16, y: 120 } });
+});
+
+it("leaves a Pane screen a tile opened to the system's zoom", async () => {
+  const machineId = `mac-${(machines += 1)}`;
+  for (const name of Object.keys(mockParams)) delete mockParams[name];
+  Object.assign(mockParams, {
+    machineId,
+    workspaceId: "w",
+    paneId: "a3",
+    // As expo-router marks the route a tile's link opened: the zoom's source, and the route's key.
+    __internal_expo_router_zoom_transition_source_id: "tile",
+    __internal_expo_router_zoom_transition_screen_id: "pane-route",
+  });
+  await renderOnPane(machineId);
+  await act(async () => session.zoomOut());
+
+  expect(mockNavigation.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "POP" }));
+  expect(mockNavigation.setParams).not.toHaveBeenCalled();
+  expect(slide).toBeNull();
+});

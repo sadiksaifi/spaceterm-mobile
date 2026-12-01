@@ -11,16 +11,21 @@ export type PaneLeaving = "fade" | "none" | "zoom";
 type Os = "ios" | "android";
 
 /**
- * How Zoom Out takes a Pane screen that came in `enter` (`undefined`: zoomed from its tile) back
- * to its canvas, so it reads as one however the screen came in:
+ * How Zoom Out takes a Pane screen that came in `enter` back to its canvas, so it reads as one
+ * however the screen came in. `enter` is `undefined` for a screen a link opened: a tile's, which
+ * zooms it from the tile, `fromTile`, or one from outside the app.
  * - `system`: the system zooms it back into the tile it came from.
- * - `shrink`: on iOS another way in leaves no tile to zoom back into, so a picture of the page
- *   shrinks into it as the screen goes at once.
+ * - `shrink`: on iOS any other way in leaves the system no tile to zoom back into, so a picture
+ *   of the page shrinks into it as the screen goes at once.
  * - `back`: Android goes back as from a screen that came from its tile.
  */
-export function zoomOutWay(enter: PaneEnter | undefined, os: Os): "system" | "shrink" | "back" {
-  if (enter === undefined) return "system";
-  return os === "ios" ? "shrink" : "back";
+export function zoomOutWay(
+  enter: PaneEnter | undefined,
+  os: Os,
+  fromTile: boolean,
+): "system" | "shrink" | "back" {
+  if (os === "android") return enter === undefined ? "system" : "back";
+  return enter === undefined && fromTile ? "system" : "shrink";
 }
 
 /**

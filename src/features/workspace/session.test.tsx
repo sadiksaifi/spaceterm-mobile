@@ -70,10 +70,14 @@ const mockNavigation = {
   },
 };
 const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), navigate: jest.fn() };
-const mockParams: { machineId: string; workspaceId: string; paneId: string; enter?: string } = {
+// The Pane route as a tile's link opens it: expo-router marks it with the zoom's source and the
+// route's own key.
+const mockParams: Record<string, string> = {
   machineId: "",
   workspaceId: "w",
   paneId: "",
+  __internal_expo_router_zoom_transition_source_id: "tile",
+  __internal_expo_router_zoom_transition_screen_id: "pane-route",
 };
 let mockStored: string | null = null;
 

@@ -605,16 +605,23 @@ describe("a switch from the Workspaces sheet", () => {
     expect(machine.client.panePreviews).toHaveBeenCalledWith(machine.id, ["b1", "b2", "c1", "c2"]);
   });
 
-  it("shows the next Workspace's canvas over the Pane screen it leaves, never that Pane", async () => {
+  it("shows the next Workspace's canvas in the Pane screen it leaves, never that Pane", async () => {
     const machine = fakeClient();
     await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
     await act(async () => sessions.get("a")!.openWorkspaces());
     mockDrawn.length = 0;
     await switchTo("a", "b");
 
-    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+    // The Pane screen stays while the sheet goes down: the system would not take it away before,
+    // and would show a picture of it from before it drew the canvas.
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b/pane/a1`);
     const switched = mockDrawn.indexOf("canvas tb under undefined");
     expect(switched).toBeGreaterThanOrEqual(0);
+    expect(mockDrawn.slice(switched).filter((each) => each.startsWith("pane a1"))).toEqual([]);
+
+    await act(async () => sessions.get("b")!.sheetGone());
+    await nextFrame();
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
     expect(mockDrawn.slice(switched).filter((each) => each.startsWith("pane a1"))).toEqual([]);
   });
 

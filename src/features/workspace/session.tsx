@@ -235,10 +235,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // reports that sheet gone, and then brings it back up. A sheet the person takes down is reported
   // gone while it is still asked for, before its close, and stays gone.
   const sheetBack = useRef(false);
+  // Whether the sheet is on its way down: closed from here, and not yet reported gone.
+  const [sheetGoing, setSheetGoing] = useState(false);
   const showSheet = (open: boolean) => {
     sheetBack.current = open && (sheetBack.current || (sheetUp.current && !sheetAsked.current));
     if (open) sheetUp.current = true;
     sheetAsked.current = open;
+    setSheetGoing(!open && sheetUp.current);
     setSheet(open);
   };
   // Whether the sheet was asked for while the person was taking it down: the system says so only
@@ -543,6 +546,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     const step = zoomStep(showing, wanted, heading.current);
     if (step.kind === "stay") return;
+    // iOS takes no screen off the stack until a sheet on its way down is gone. A Pane screen React
+    // has removed stands there meanwhile as the picture the system took of it, which can be from
+    // before it drew what it leaves for. It stays, and shows that, until the sheet is gone.
+    if (HELD_UNDER_SHEET && sheetGoing && step.kind !== "push") return;
     heading.current = wanted?.id ?? null;
     // The screen on top shows the Pane already, so the new screen fades in over it and its late
     // first frame does not show.
@@ -551,7 +558,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     // No transition says where the canvas came from, so the Pane screen fades out over it.
     else zoomed?.leave(false);
   });
-  useEffect(() => follow(), [showing, wanted?.id, connected, focused]);
+  useEffect(() => follow(), [showing, wanted?.id, connected, focused, sheetGoing]);
 
   const selectTab = (next: Tab) => {
     setPicking(null);
@@ -731,6 +738,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       showSheet(true);
     },
     sheetGone: () => {
+      setSheetGoing(false);
       // The sheet the system brings back up is still up.
       if (sheetBack.current) {
         sheetBack.current = false;
@@ -835,6 +843,12 @@ const ARRIVE_FOR = 3000;
 const MOVE_FOR = 800;
 /** How long Back stays held once a Pane screen is out: the second tap of a double tap comes sooner. */
 const BACK_AFTER = 350;
+/**
+ * Whether the system holds a change to the stack while the Workspaces sheet goes down. iOS presents
+ * the sheet over the stack and takes no screen off it until the sheet's own transition has ended.
+ * Android's sheet is a window of its own.
+ */
+const HELD_UNDER_SHEET = process.env.EXPO_OS === "ios";
 
 /** Stands in while the Workspace is gone, until the layout leaves. */
 const EMPTY: Workspace = {

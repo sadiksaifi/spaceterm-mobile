@@ -602,6 +602,20 @@ describe("a switch from the Workspaces sheet", () => {
     expect(screen).toHavePathname("/");
   });
 
+  it("takes the sheet away on Android's Back pressed before the sheet's window takes it", async () => {
+    const machine = fakeClient();
+    await openSheet(machine);
+
+    await act(async () => expect(pressBack()).toBe(true));
+
+    expect(sessions.get("a")!.sheet).toBe(false);
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+    // With the sheet gone, Back leaves the Workspace again.
+    await act(async () => sessions.get("a")!.sheetGone());
+    await act(async () => void pressBack());
+    expect(screen).toHavePathname("/");
+  });
+
   it("reads the screens of each other Workspace's shown Tab as it opens", async () => {
     const machine = fakeClient();
     await openSheet(machine);

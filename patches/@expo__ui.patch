@@ -192,10 +192,10 @@ index 2a4ce000d3ac0d08d57eab9a8bd1490758b68e27..ece7c1b05fdbb9317f6e45d7cc80c673
     * True while this view passes down an `ACTION_CANCEL` that came from its React Native parent,
     * not from a Compose gesture detector. React Native already owns that gesture: the usual cause is
 diff --git a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..861b29437bc412ff4cf23517fd0da064038a1769 100644
+index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..c28d629b3ef9438f438b3bc55fe6aeee84b4b412 100644
 --- a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 +++ b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
-@@ -2,22 +2,38 @@
+@@ -2,23 +2,40 @@
  
  package expo.modules.ui
  
@@ -232,9 +232,19 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..861b29437bc412ff4cf23517fd0da064
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.remember
  import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.rememberUpdatedState
  import androidx.compose.ui.graphics.Color as ComposeColor
  import androidx.compose.ui.graphics.luminance
-@@ -49,6 +65,7 @@ data class ModalBottomSheetViewProps(
+ import androidx.compose.ui.graphics.takeOrElse
+@@ -31,6 +48,7 @@ import expo.modules.kotlin.views.AsyncFunctionHandle
+ import expo.modules.kotlin.views.ComposeProps
+ import expo.modules.kotlin.views.FunctionalComposableScope
+ import expo.modules.kotlin.views.OptimizedComposeProps
++import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+ import kotlin.coroutines.cancellation.CancellationException
+ 
+@@ -49,6 +67,7 @@ data class ModalBottomSheetViewProps(
    val scrimColor: Color? = null,
    val showDragHandle: Boolean = true,
    val sheetGesturesEnabled: Boolean = true,
@@ -242,7 +252,36 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..861b29437bc412ff4cf23517fd0da064
    val properties: ModalBottomSheetPropertiesRecord = ModalBottomSheetPropertiesRecord(),
    val modifiers: ModifierList = emptyList()
  ) : ComposeProps
-@@ -94,6 +111,124 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
+@@ -72,18 +91,26 @@ private fun Activity.isAcceptingText(): Boolean {
+  * into a reload and only skips it when `Activity.getCurrentFocus()` is an EditText. That focus
+  * belongs to the activity window, so it never sees a TextInput in the sheet's own dialog window.
+  * Without this check, typing "rr" in a sheet TextInput reloads the app.
++ *
++ * Back stays with the sheet. Material takes it from a sheet that shows, and counts a sheet as
++ * showing once it is half way up. The window has the keys some frames before the sheet starts
++ * up, and Material drops a Back pressed from then until the sheet shows: the sheet comes up and
++ * stays. `onBack` is asked first, and takes that Back.
+  */
+ @Composable
+-private fun ForwardKeyEventsToActivity(activity: Activity?) {
++private fun ForwardKeyEventsToActivity(activity: Activity?, onBack: () -> Boolean) {
+   val dialog = (LocalView.current.parent as? DialogWindowProvider)?.window?.callback as? Dialog
+   if (dialog == null || activity == null) {
+     return
+   }
+ 
++  val back by rememberUpdatedState(onBack)
+   DisposableEffect(dialog, activity) {
+     dialog.setOnKeyListener { _, keyCode, event ->
++      if (keyCode == KeyEvent.KEYCODE_BACK) {
++        return@setOnKeyListener event.action == KeyEvent.ACTION_UP && !event.isCanceled && back()
++      }
+       val isForwardable = event.action == KeyEvent.ACTION_UP &&
+-        keyCode != KeyEvent.KEYCODE_BACK &&
+         keyCode != KeyEvent.KEYCODE_ESCAPE &&
+         !activity.isAcceptingText()
+       isForwardable && activity.onKeyUp(keyCode, event)
+@@ -94,6 +121,124 @@ private fun ForwardKeyEventsToActivity(activity: Activity?) {
    }
  }
  
@@ -367,7 +406,7 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..861b29437bc412ff4cf23517fd0da064
  @Composable
  fun FunctionalComposableScope.ModalBottomSheetContent(
    props: ModalBottomSheetViewProps,
-@@ -161,6 +296,15 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -161,6 +306,15 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
      contentColor = resolvedContentColor,
      scrimColor = resolvedScrimColor,
      sheetGesturesEnabled = props.sheetGesturesEnabled,
@@ -383,10 +422,23 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..861b29437bc412ff4cf23517fd0da064
      dragHandle = when {
        dragHandleSlotView != null -> {
          { with(UIComposableScope()) { with(dragHandleSlotView) { Content() } } }
-@@ -177,6 +321,7 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+@@ -176,7 +330,19 @@ fun FunctionalComposableScope.ModalBottomSheetContent(
+     ),
      modifier = ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
    ) {
-     ForwardKeyEventsToActivity(appContext.currentActivity)
+-    ForwardKeyEventsToActivity(appContext.currentActivity)
++    ForwardKeyEventsToActivity(appContext.currentActivity) {
++      // A sheet not showing yet goes down from where it is, as Material takes one that shows down.
++      val early = props.properties.shouldDismissOnBackPress && !sheetState.isVisible
++      if (early) {
++        scope.launch { sheetState.hide() }.invokeOnCompletion {
++          if (!sheetState.isVisible) {
++            onDismissRequest()
++          }
++        }
++      }
++      early
++    }
 +    PassTouchesOnceOffScreen(sheetState, appContext.currentActivity)
      Children(UIComposableScope(), filter = { !isSlotView(it) })
    }

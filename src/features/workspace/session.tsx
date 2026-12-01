@@ -675,6 +675,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => subscription.remove();
   }, [covered, navigation]);
 
+  // Android shows the Workspaces sheet in a window of its own, which takes Back some frames after
+  // the sheet is asked for. Back pressed before then comes here. It takes the sheet away, and the
+  // Workspace under it stays. A listener added after the Pane screen's own is asked before it.
+  const closeWorkspaces = () => {
+    showSheet(false);
+    reopenSheet();
+  };
+  const backFromSheet = useEffectEvent(closeWorkspaces);
+  useEffect(() => {
+    if (!sheet) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      backFromSheet();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [sheet]);
+
   if (view.kind === "gone" || row === null) return null;
 
   // As the Workspaces sheet opens, it reads the screens of each other Workspace's shown Tab, so
@@ -761,10 +778,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (after?.key === key) after.open();
       reopenSheet();
     },
-    closeWorkspaces: () => {
-      showSheet(false);
-      reopenSheet();
-    },
+    closeWorkspaces,
     pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),
     canSplit,
     split: (source, side) => {

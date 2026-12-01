@@ -30,6 +30,8 @@ type MockProps = { children?: ReactNode };
 const mockNative: string[] = [];
 let mockSlid = () => {};
 let mockDismiss = () => {};
+// Whether the sheet's native view has come up. Before that it has no hide() to call.
+let mockUp = true;
 let mockOpenSearch = () => {};
 
 jest.mock("@expo/ui/jetpack-compose", () => {
@@ -90,6 +92,7 @@ jest.mock("@expo/ui/jetpack-compose", () => {
       React.useImperativeHandle(ref, () => ({
         hide: () => {
           mockNative.push("hide");
+          if (!mockUp) return Promise.reject(new Error("No handler registered"));
           return new Promise<void>((done) => (mockSlid = done));
         },
         expand: async () => {
@@ -242,6 +245,7 @@ async function openSheet({ id, client }: ReturnType<typeof fakeClient>) {
 beforeEach(() => {
   sessions.clear();
   mockNative.length = 0;
+  mockUp = true;
 });
 
 describe("a switch from the Workspaces sheet", () => {
@@ -277,6 +281,21 @@ describe("a switch from the Workspaces sheet", () => {
     expect(mockNative).toEqual(["cover", "uncover", "hide"]);
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
   });
+});
+
+it("leaves when it is closed before its native view has come up, with no slide to wait for", async () => {
+  const machine = fakeClient();
+  await openSheet(machine);
+  expect(screen.getByText("b")).toBeTruthy();
+  mockUp = false;
+
+  await act(async () => sessions.get("a")!.closeWorkspaces());
+
+  expect(mockNative).toEqual(["hide"]);
+  expect(screen.queryByText("b")).toBeNull();
+  // Asked for again, it is a new sheet.
+  await act(async () => sessions.get("a")!.openWorkspaces());
+  expect(screen.getByText("b")).toBeTruthy();
 });
 
 describe("a sheet asked for again before it has left", () => {

@@ -115,8 +115,10 @@ export function WorkspacesSheet({
         await search.current?.uncover();
       }
       // hide() resolves also when Back, a drag or a tap outside cuts the slide short, so those
-      // are off while the sheet closes.
-      await sheet.current?.hide();
+      // are off while the sheet closes. It fails for a sheet closed before its view has come up,
+      // as by Back pressed right after the sheet was asked for. That sheet has no slide to wait
+      // for, and leaves as the others do.
+      await sheet.current?.hide().catch(() => {});
     };
     void close().then(() => {
       if (!mounted) return;

@@ -101,6 +101,7 @@ jest.mock("./slide-stage", () => {
           stage: null,
           tiles: null,
           canvasShown: () => {},
+          canvasComing: () => {},
           tileDrawn: () => {},
         }}
       >
@@ -230,6 +231,7 @@ const mockSlide: ContentSlide = {
     apply(false);
     moved?.();
   },
+  swipeOut: () => ({ drag: () => {}, end: () => {} }),
 };
 
 function MockProbe() {
@@ -480,8 +482,10 @@ it.each([
   },
 );
 
-// Zoom Out is the only way back to the canvas on iOS: no swipe back, drag down or pinch.
-it("gives no Pane screen a gesture that takes it away, however it came in", async () => {
+// The stack's own swipe back would take a Pane screen away by the animation it came in with, and
+// the zoom's drag down and pinch are blocked for a screen whose gestures are off. The swipe from
+// the left edge is the Workspace's own: see `EDGE_SWIPE`.
+it("keeps the stack's own gestures off every Pane screen, however it came in", async () => {
   const machine = fakeClient();
   await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
   await act(async () => {

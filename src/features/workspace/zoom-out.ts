@@ -1,6 +1,6 @@
 import type { NativeStackNavigationOptions } from "expo-router";
 
-import type { Rect, Size } from "./content-slide";
+import type { Hold, Rect, Size } from "./content-slide";
 import type { PaneEnter } from "./session";
 
 /**
@@ -33,9 +33,10 @@ export function zoomOutWay(
  * a screen that shows it already, or at once. One that comes in faded or at once shows what the
  * canvas under it showed, so on Android the canvas stays drawn under it: shown again, a screen
  * the system had put away draws a few frames late. Zooming out, it never goes the way it came in
- * backward. On iOS no gesture takes it away, however it came in: not the swipe back from the
- * edge, nor the zoom's own drag down or pinch, which expo-router blocks for a screen whose
- * gestures are off. It leaves by Zoom Out, a reselect of its Tab, or when the Workspace says.
+ * backward. On iOS the stack's own gestures are off for it, however it came in: its swipe back
+ * would take the screen away by the animation it came in with, and expo-router blocks the zoom's
+ * drag down and pinch for a screen whose gestures are off. The one gesture that takes it away is
+ * the swipe right from the left edge, which zooms it out as Zoom Out does: see `EDGE_SWIPE`.
  */
 export function paneTransition(
   enter: PaneEnter | undefined,
@@ -67,6 +68,52 @@ export function paneTransition(
 }
 
 /**
+ * How far from the screen's left edge, in points, a touch may land and still zoom a Pane screen out
+ * as it swipes right. iOS does not publish the width of its own edge swipe, which a touch has to
+ * start in the bezel for. No other touch on a Pane screen leaves it, so the terminal inside keeps
+ * every drag, pinch and swipe that lands further in.
+ */
+export const EDGE_SWIPE = 20;
+
+/**
+ * The page of a Pane screen left as it is: where a swipe that has not moved holds it, and where
+ * Zoom Out shrinks it from.
+ */
+export const UNHELD: Hold = { x: 0, y: 0, scale: 1 };
+
+/** How much smaller the page is once a swipe has crossed the stage, as the system's zoom has it. */
+const SWIPE_SHRINK = 0.65;
+
+/**
+ * Where a swipe that landed at `start` and has moved `moved` holds a page of `size`: smaller the
+ * further right, with the point touched kept under the finger, as the system holds a screen it
+ * zooms out by a swipe. A swipe back past where it landed moves the page no further left.
+ */
+export function swipeHold(
+  start: { x: number; y: number },
+  moved: { dx: number; dy: number },
+  size: Size,
+): Hold {
+  const dx = Math.max(0, moved.dx);
+  const scale = 1 - SWIPE_SHRINK * Math.min(1, size.width > 0 ? dx / size.width : 0);
+  return {
+    x: start.x + dx - start.x * scale,
+    y: start.y + moved.dy - start.y * scale,
+    scale,
+  };
+}
+
+/**
+ * Whether a swipe let go `dx` points right of where it landed, moving right at `vx` points a
+ * second, zooms out across a stage `width` wide, or goes back. The rule and its numbers are the
+ * ones react-native-screens ends its own swipe back by: where the swipe would be 0.3 s on, past
+ * half the width.
+ */
+export function swipeCommits(lift: { dx: number; vx: number }, width: number): boolean {
+  return lift.dx + lift.vx * 0.3 > width / 2;
+}
+
+/**
  * `tile` as a zoom out's target in a stage of `size`: itself while any part of it shows there, or
  * `null` for a tile scrolled out of sight or not laid out, which the zoom out fades to instead.
  */
@@ -93,25 +140,37 @@ export const TILE_CORNER = 16;
  * system's zoom out lands it. `clip` is the part of the page that shows, with corners of
  * `radius`; `picture` is where the page's top-left corner is, at `scale` of its size. A tile wider
  * or taller than the page's part at that scale leaves the picture short of the clip's far edges,
- * so the stage fills the clip with the page's background under the picture.
+ * so the stage fills the clip with the page's background under the picture. The page starts from
+ * where `hold` has it: its own place, or where a swipe held it.
  */
 export function shrinkFrame(
   shape: { size: Size; tile: Rect; anchor: number; scale: number },
   progress: number,
+  hold: Hold = UNHELD,
 ): { clip: Rect; radius: number; picture: { x: number; y: number; scale: number } } {
   "worklet";
   const { size, tile, anchor } = shape;
   const mix = (from: number, to: number) => from + (to - from) * progress;
-  const scale = mix(1, 1 / shape.scale);
+  const scale = mix(hold.scale, 1 / shape.scale);
   return {
     clip: {
-      x: mix(0, tile.x),
-      y: mix(0, tile.y),
-      width: mix(size.width, tile.width),
-      height: mix(size.height, tile.height),
+      x: mix(hold.x, tile.x),
+      y: mix(hold.y, tile.y),
+      width: mix(size.width * hold.scale, tile.width),
+      height: mix(size.height * hold.scale, tile.height),
     },
     radius: mix(START_RADIUS, TILE_CORNER),
     // The anchor, the top-left corner of the part that lands on the tile, moves to the tile's.
-    picture: { x: mix(0, tile.x), y: mix(anchor, tile.y) - anchor * scale, scale },
+    picture: {
+      x: mix(hold.x, tile.x),
+      y: mix(hold.y + anchor * hold.scale, tile.y) - anchor * scale,
+      scale,
+    },
   };
+}
+
+/** `hold` taken `grip` of the way, 0 to 1, from the page's own place. */
+export function gripped(hold: Hold, grip: number): Hold {
+  "worklet";
+  return { x: hold.x * grip, y: hold.y * grip, scale: 1 + (hold.scale - 1) * grip };
 }

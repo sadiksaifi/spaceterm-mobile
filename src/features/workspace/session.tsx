@@ -162,6 +162,12 @@ export type WorkspaceSession = {
   canvasBack: () => void;
   /** The canvas's screen has come all the way back on top. */
   canvasIn: () => void;
+  /**
+   * A swipe from the left edge takes the Pane screen on top away, `moving`, or let go short
+   * starts it `back`. Unlike Zoom Out, the Workspace learns of it from the screen as it moves.
+   * The header names the Workspace while the swipe has the screen, and Back is held.
+   */
+  swipe: (phase: "moving" | "back") => void;
   switchTo: (row: WorkspaceRow) => void;
   /** The Worktree submenu of a Workspaces sheet row. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
@@ -378,6 +384,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [leaving]);
   // Whether a Pane screen was told to zoom out, until a moment after it is out.
   const [justOut, setJustOut] = useState(false);
+  // Whether a swipe has the Pane screen on top: until the screen is gone, or let go to stay.
+  const [swiping, setSwiping] = useState(false);
   const leaveZoomed = () => {
     if (zoomed == null) return;
     // Set first: the stage may say at once that nothing will move.
@@ -640,7 +648,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // as far ahead of the screen: a tap on a tile meanwhile found the Pane screen still up, and the
   // tap after it comes where Zoom Out would be. Back stays held that much longer.
   const shrinking = useShrinking();
-  const zoomingOut = leaving !== null || shrinking;
+  const zoomingOut = leaving !== null || shrinking || swiping;
   useEffect(() => {
     if (zoomingOut || !justOut) return;
     const timer = setTimeout(() => setJustOut(false), BACK_AFTER + outLate.current);
@@ -715,9 +723,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     only,
     zoomed: connected ? wanted : null,
     // The Machine's state covers a Pane screen too, so the header names the Workspace then.
-    named: !connected
-      ? null
-      : (leavingPane ?? (wanted !== null && wanted.id !== arriving ? wanted : null)),
+    named:
+      !connected || swiping
+        ? null
+        : (leavingPane ?? (wanted !== null && wanted.id !== arriving ? wanted : null)),
     backHeld,
     ahead: connected && showing == null ? wanted : null,
     settled,
@@ -773,6 +782,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setZoomed(next);
       setSettled((now) => (now === next?.id ? now : null));
       if (next !== null) setLeaving(null);
+      // A swipe that took its screen away left the view, as Zoom Out does. The screen it holds
+      // may report itself again meanwhile, as the Machine lists its Pane anew.
+      if (swiping && next === null) commands.leaveView();
+      if (next?.id !== left?.id) setSwiping(false);
       if (next === null) {
         setHeld(null);
         setArriving(null);
@@ -801,6 +814,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     canvasBack: () =>
       setLeaving((now) => (now?.by === "system" && !now.moving ? { ...now, moving: true } : now)),
     canvasIn: () => setLeaving((now) => (now?.by === "system" ? null : now)),
+    swipe: (phase) => {
+      // A Pane screen starts out of the window with its Workspace too, which is no swipe.
+      if (phase === "moving" && !(connected && focused && zoomed != null)) return;
+      setSwiping(phase === "moving");
+      if (phase === "moving") setJustOut(true);
+    },
     switchTo: (next) => {
       if (next.key !== key) switchTo(next);
     },

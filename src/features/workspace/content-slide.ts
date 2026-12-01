@@ -36,7 +36,17 @@ export type SlideMotion =
        */
       heading?: "back" | "on";
     }
-  | { kind: "shrink"; size: Size; tile: Rect | null; fit: TileFit };
+  | {
+      kind: "shrink";
+      size: Size;
+      tile: Rect | null;
+      fit: TileFit;
+      /**
+       * Set for a zoom out by a swipe: `hold` while the picture follows the finger, then `out` as
+       * it shrinks into the tile from where it was let go, or `back` as it goes back whole.
+       */
+      swipe?: "hold" | "out" | "back";
+    };
 
 /**
  * The stage has two picture layers, so a move asked while another is under way takes its picture
@@ -47,6 +57,12 @@ export type Layer = 0 | 1;
 /** A page shrinking into its tile: see `shrinkFrame`. */
 export type Shrink = { size: Size; tile: Rect } & TileFit;
 
+/**
+ * Where a swipe holds a Pane screen's page in the stage: its top-left corner, and its size against
+ * its own. See `swipeHold`.
+ */
+export type Hold = { x: number; y: number; scale: number };
+
 /** Where a layer's picture is on its move. At rest: no offset, no progress, whole, no shape. */
 export type LayerValues = {
   /** Where the next content starts, which the picture leaves by as far. */
@@ -56,6 +72,13 @@ export type LayerValues = {
   /** How much of the picture shows, 1 to 0, as it fades at the end of a zoom out. */
   fade: SharedValue<number>;
   shape: SharedValue<Shrink | null>;
+  /** Where a swipe holds the page it shrinks. At rest: the page's own place. */
+  hold: SharedValue<Hold>;
+  /**
+   * How much of `hold` the page has taken, 0 to 1: it eases in as the picture starts after the
+   * finger, and back out as a swipe is let go short. At rest 1, with nothing held.
+   */
+  grip: SharedValue<number>;
   /** The move this layer's motion belongs to, 0 at rest: a move taken over starts none. */
   owner: SharedValue<number>;
 };
@@ -95,6 +118,44 @@ export type ContentSlide = {
     apply: (covered: boolean) => void,
     moved?: () => void,
   ) => void;
+  /**
+   * Zooms the Pane screen of `pane` out by a swipe that landed at `start` in the stage: a picture
+   * of the screen follows the finger over the canvas, then shrinks into the Pane's tile as
+   * `zoomOut` shrinks it, or goes back whole when the swipe is let go short. The screen itself
+   * stays until then, held by `screen`. A swipe let go before its picture follows the finger, or
+   * one with nothing to follow it over, zooms out by `screen.zoomOut` instead, or does nothing.
+   */
+  swipeOut: (
+    pane: string,
+    fit: TileFit,
+    start: { x: number; y: number },
+    screen: SwipedScreen,
+  ) => Swipe;
+};
+
+/** What a zoom out by a swipe asks of the Pane screen it takes away. */
+export type SwipedScreen = {
+  /**
+   * Puts the canvas in the window under the screen and hides the screen, which its picture stands
+   * for. Resolves whether it did.
+   */
+  hold: () => Promise<boolean>;
+  /** Ends `hold`: the screen leaves at once, or shows again and stays. */
+  release: (leaves: boolean) => Promise<void>;
+  /** Zooms the screen out as Zoom Out does. */
+  zoomOut: () => void;
+  /** The picture starts to move on screen. */
+  moved: () => void;
+  /** The picture that moved starts back to its place: the screen stays, still held until there. */
+  back: () => void;
+};
+
+/** A swipe under way, as `swipeOut` follows it. */
+export type Swipe = {
+  /** The finger is `dx` and `dy` points from where it landed. */
+  drag: (moved: { dx: number; dy: number }) => void;
+  /** The finger lifts, that far and moving right at `vx` points a second, or the touch is taken. */
+  end: (lift: { dx: number; vx: number } | null) => void;
 };
 
 /** What the stage between the header and the bar draws a move with. */
@@ -111,6 +172,8 @@ export type StageState = {
   onStart: (move: number) => void;
   /** The slide of `move` has come to rest. */
   onEnd: (move: number) => void;
+  /** The picture of `move`, a swipe let go short, is back whole in its place. */
+  onBack: (move: number) => void;
 };
 
 /** Without a provider, a switch only happens. */
@@ -121,6 +184,8 @@ export const SlideContext = createContext<{
   tiles: Map<string, ViewHandle> | null;
   /** The canvas's screen has come back on top. */
   canvasShown: () => void;
+  /** The canvas's screen starts back: it is in the window, under a Pane screen held over it too. */
+  canvasComing: () => void;
   /**
    * The tile of the Pane `pane` that goes by `tile` shows on screen, as the system draws it, or
    * no longer does.
@@ -134,10 +199,17 @@ export const SlideContext = createContext<{
       apply(false);
       moved?.();
     },
+    swipeOut: (_pane, _fit, _start, screen) => ({
+      drag: () => {},
+      end: (lift) => {
+        if (lift !== null && lift.dx > 0) screen.zoomOut();
+      },
+    }),
   },
   stage: null,
   tiles: null,
   canvasShown: () => {},
+  canvasComing: () => {},
   tileDrawn: () => {},
 });
 
@@ -185,4 +257,12 @@ export function useTileDrawn(pane: string): (shows: boolean) => void {
  */
 export function useCanvasShown(): () => void {
   return use(SlideContext).canvasShown;
+}
+
+/**
+ * What the canvas calls as its screen starts back from under a Pane screen. A zoom out by a swipe
+ * waits for it: the canvas comes on top only once the swipe is let go.
+ */
+export function useCanvasComing(): () => void {
+  return use(SlideContext).canvasComing;
 }

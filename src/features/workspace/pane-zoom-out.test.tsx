@@ -1,17 +1,19 @@
-import { beforeEach, expect, it, jest } from "@jest/globals";
+import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { use, useEffect, type ReactNode, type Ref } from "react";
 
+import type { EdgeSwipeEvent } from "@/modules/edge-swipe";
 import { MachinesProvider } from "@/shared/machines/client";
 import type { MachineClient, MachinesSnapshot, Pane, Tab } from "@/shared/machines/model";
 
-import { SlideContext, type Slide } from "./content-slide";
+import { SlideContext, type Hold, type Slide } from "./content-slide";
 import PaneRoute from "./pane-route";
 // The iOS canvas, as Jest renders for iOS.
 import CanvasScreen from "./screen";
 import { SavedViewsProvider } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
 import { ContentSlideProvider, SlideStage } from "./slide-stage";
+import { swipeHold } from "./zoom-out";
 
 // The Workspace's stack, with the Pane route of a split on top. The canvas under it, never shown,
 // places its tiles in the window only once the Pane route is popped.
@@ -51,6 +53,7 @@ jest.mock("expo-router", () => {
     useIsFocused: () => true,
     useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
     usePreventRemove: () => {},
+    usePreventZoomTransitionDismissal: () => {},
     Color: { ios: new Proxy({}, { get: () => "#000" }), android: {} },
     // The tile's link draws its child; the zoom and the menu are the system's.
     Link: Object.assign(({ children }: { children: ReactNode }) => children, {
@@ -143,6 +146,44 @@ jest.mock("expo-sqlite/kv-store", () => ({
   default: { getItemSync: () => null, setItem: async () => {} },
 }));
 jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
+// The view that takes the swipe from the left edge, as the Pane route last rendered it, and what
+// the route asked of the screen it holds. A held screen's canvas is in the window under it.
+const mockEdge = {
+  edge: undefined as number | undefined,
+  swipe: (_event: EdgeSwipeEvent) => {},
+  asked: [] as string[],
+};
+jest.mock("@/modules/edge-swipe", () => {
+  const { useImperativeHandle } = jest.requireActual<typeof import("react")>("react");
+  return {
+    EdgeSwipe: function MockEdgeSwipe({
+      ref,
+      edge,
+      onSwipe,
+      children,
+    }: {
+      ref: Ref<object>;
+      edge?: number;
+      onSwipe: (event: { nativeEvent: EdgeSwipeEvent }) => void;
+      children: ReactNode;
+    }) {
+      useImperativeHandle(ref, () => ({
+        hold: async () => {
+          mockEdge.asked.push("hold");
+          mockLaidOut = true;
+          return true;
+        },
+        finish: async (cancelled: boolean) => {
+          mockEdge.asked.push(cancelled ? "stay" : "leave");
+        },
+        letGo: async () => null,
+      }));
+      mockEdge.edge = edge;
+      mockEdge.swipe = (nativeEvent) => onSwipe({ nativeEvent });
+      return children;
+    },
+  };
+});
 // The picture shows at once, over a stage of 400 x 700 points.
 jest.mock("@/modules/still", () => {
   const { useLayoutEffect, useImperativeHandle } =
@@ -168,6 +209,8 @@ jest.mock("@/modules/still", () => {
     StillPicture: () => null,
   };
 });
+// The spring last started ends when the test says.
+let mockSpringEnd: ((finished: boolean) => void) | undefined;
 // The stage's content is 100 points down the window.
 jest.mock("react-native-reanimated", () => {
   const { useImperativeHandle, useRef } = jest.requireActual<typeof import("react")>("react");
@@ -182,7 +225,12 @@ jest.mock("react-native-reanimated", () => {
         return <MockView {...props} />;
       },
     },
-    Easing: { inOut: (curve: unknown) => curve, cubic: () => 0, bezier: () => 0 },
+    Easing: {
+      inOut: (curve: unknown) => curve,
+      out: (curve: unknown) => curve,
+      cubic: () => 0,
+      bezier: () => 0,
+    },
     FadeOut: { duration: () => ({}) },
     LinearTransition: { duration: () => ({}) },
     LayoutAnimationConfig: ({ children }: { children: ReactNode }) => children,
@@ -190,11 +238,14 @@ jest.mock("react-native-reanimated", () => {
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
     withTiming: (to: number) => to,
-    withSpring: (to: number) => to,
+    withSpring: (to: number, _config: unknown, done?: (finished: boolean) => void) => {
+      mockSpringEnd = done;
+      return to;
+    },
   };
 });
 jest.mock("react-native-worklets", () => ({
-  scheduleOnRN: (run: () => void) => run(),
+  scheduleOnRN: (run: (...args: unknown[]) => void, ...args: unknown[]) => run(...args),
   scheduleOnUI: (run: () => void) => run(),
 }));
 
@@ -242,7 +293,10 @@ function Canvas() {
 
 let session: WorkspaceSession;
 let slide: Slide | null = null;
+/** Where a swipe holds the picture of the slide's layer, as of now. */
+let held: () => Hold | null = () => null;
 let canvasShown: () => void;
+let canvasComing: () => void;
 function Probe() {
   const current = useWorkspace();
   const context = use(SlideContext);
@@ -250,7 +304,10 @@ function Probe() {
   useEffect(() => {
     session = current;
     slide = stage?.slide ?? null;
+    const moving = stage?.slide ?? null;
+    held = () => (stage == null || moving === null ? null : stage.layers[moving.layer].hold.value);
     canvasShown = context.canvasShown;
+    canvasComing = context.canvasComing;
   });
   return null;
 }
@@ -262,6 +319,8 @@ beforeEach(() => {
   mockAppears.clear();
   mockDisappears.clear();
   mockLeaving.value = undefined;
+  mockEdge.asked.length = 0;
+  mockSpringEnd = undefined;
   slide = null;
   jest.clearAllMocks();
 });
@@ -446,4 +505,84 @@ it("leaves a Pane screen a tile opened to the system's zoom", async () => {
   expect(mockNavigation.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "POP" }));
   expect(mockNavigation.setParams).not.toHaveBeenCalled();
   expect(slide).toBeNull();
+});
+
+// A Pane screen the stage's picture takes away has no zoom of the system's to swipe out by.
+describe("a swipe from the left edge on a Pane screen a split brought in", () => {
+  const frames = async () => {
+    for (let frame = 0; frame < 4; frame += 1) {
+      await act(async () => jest.advanceTimersByTime(16));
+    }
+  };
+  const swipe = (event: EdgeSwipeEvent) => act(async () => mockEdge.swipe(event));
+  const lift = (dx: number, cancelled = false) =>
+    swipe({ phase: "end", dx, dy: 0, vx: 0, vy: 0, cancelled, taken: true });
+  /** The swipe lands at the edge, and its picture comes under the finger over the canvas. */
+  const start = async () => {
+    const machineId = `mac-${(machines += 1)}`;
+    for (const name of Object.keys(mockParams)) delete mockParams[name];
+    Object.assign(mockParams, { machineId, workspaceId: "w", paneId: "a3", enter: "right" });
+    await renderOnPane(machineId);
+    const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+    await fireEvent(canvas, "layout", {
+      nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } },
+    });
+    expect(mockEdge.edge).toBe(20);
+    await swipe({ phase: "start", x: 6, y: 300, dx: 12, dy: 0 });
+    await frames();
+    // The screen is held: the canvas under it starts back, and the system draws its tiles.
+    expect(mockEdge.asked).toEqual(["hold"]);
+    expect(slide).toBeNull();
+    await act(async () => canvasComing());
+    await act(async () => mockAppears.forEach((appear) => appear()));
+    await frames();
+  };
+
+  it("follows the finger over the canvas, with the screen held and the Workspace named", async () => {
+    await start();
+    expect(slide).toMatchObject({ kind: "shrink", swipe: "hold", tile: { x: 16, y: 120 } });
+    expect(session.named).toBeNull();
+    expect(session.backHeld).toBe(true);
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+
+    await swipe({ phase: "move", dx: 180, dy: 24 });
+    await frames();
+    expect(held()).toEqual(
+      swipeHold({ x: 6, y: 300 }, { dx: 180, dy: 24 }, { width: 400, height: 700 }),
+    );
+  });
+
+  it("shrinks into the tile from where the finger left it, as the screen leaves", async () => {
+    await start();
+    await swipe({ phase: "move", dx: 260, dy: 0 });
+    await lift(260);
+
+    expect(mockEdge.asked).toEqual(["hold", "leave"]);
+    expect(slide).toMatchObject({ kind: "shrink", swipe: "out", tile: { x: 16, y: 120 } });
+    // The screen left by the pop the swipe held, not by one the Workspace asked for.
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+    expect(mockNavigation.setParams).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["let go short", false],
+    ["taken by the system", true],
+  ])("goes back whole, then shows the screen again, when it is %s", async (_how, cancelled) => {
+    await start();
+    await swipe({ phase: "move", dx: 90, dy: 0 });
+    await lift(cancelled ? 260 : 90, cancelled);
+
+    expect(slide).toMatchObject({ kind: "shrink", swipe: "back" });
+    // The screen stays hidden under its picture until the picture is back in its place. The
+    // header names the Pane from the lift, with Zoom Out there for a tap.
+    expect(mockEdge.asked).toEqual(["hold"]);
+    expect(session.named?.id).toBe("a3");
+
+    await act(async () => mockSpringEnd?.(true));
+    await frames();
+    expect(mockEdge.asked).toEqual(["hold", "stay"]);
+    expect(slide).toBeNull();
+    expect(session.named?.id).toBe("a3");
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  });
 });

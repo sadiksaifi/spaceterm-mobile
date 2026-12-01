@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import type { PaneEnter } from "./session";
-import { paneTransition, shownTile, shrinkFrame, TILE_CORNER, zoomOutWay } from "./zoom-out";
+import {
+  gripped,
+  paneTransition,
+  shownTile,
+  shrinkFrame,
+  swipeCommits,
+  swipeHold,
+  TILE_CORNER,
+  UNHELD,
+  zoomOutWay,
+} from "./zoom-out";
 
 const ways: PaneEnter[] = ["right", "down", "fade", "none"];
 const systems = ["ios", "android"] as const;
@@ -89,6 +99,72 @@ describe("a Pane screen shrinking into its tile", () => {
     expect(frame.picture.y + 100 * frame.picture.scale).toBeCloseTo(120);
     // The part that lands on the tile is the tile's size, `scale` times larger.
     expect(300 * frame.picture.scale).toBeCloseTo(200);
+  });
+});
+
+describe("a Pane screen held by a swipe from the left edge", () => {
+  const size = { width: 400, height: 800 };
+  const start = { x: 10, y: 300 };
+
+  it("is where it was until the swipe moves", () => {
+    expect(swipeHold(start, { dx: 0, dy: 0 }, size)).toEqual(UNHELD);
+  });
+
+  it("shrinks as the swipe goes right, with the point touched kept under the finger", () => {
+    const hold = swipeHold(start, { dx: 200, dy: 40 }, size);
+    expect(hold.scale).toBeCloseTo(1 - 0.65 / 2);
+    // The page's point at `start` is drawn where the finger is now.
+    expect(hold.x + start.x * hold.scale).toBeCloseTo(210);
+    expect(hold.y + start.y * hold.scale).toBeCloseTo(340);
+  });
+
+  it("goes no further left, and grows no larger, on a swipe back past where it landed", () => {
+    const hold = swipeHold(start, { dx: -30, dy: 0 }, size);
+    expect(hold.scale).toBe(1);
+    expect(hold.x).toBeCloseTo(0);
+  });
+
+  it("is no smaller past the stage's width", () => {
+    expect(swipeHold(start, { dx: 900, dy: 0 }, size).scale).toBeCloseTo(0.35);
+  });
+
+  it("shrinks into its tile from where the swipe let it go", () => {
+    const hold = swipeHold(start, { dx: 200, dy: 40 }, size);
+    const from = shrinkFrame(shape, 0, hold);
+    expect(from.clip.x).toBeCloseTo(hold.x);
+    expect(from.clip.y).toBeCloseTo(hold.y);
+    expect(from.clip.width).toBeCloseTo(400 * hold.scale);
+    expect(from.clip.height).toBeCloseTo(800 * hold.scale);
+    expect(from.picture.x).toBeCloseTo(hold.x);
+    expect(from.picture.y).toBeCloseTo(hold.y);
+    expect(from.picture.scale).toBeCloseTo(hold.scale);
+    // It lands on the tile exactly as Zoom Out's picture does.
+    expect(shrinkFrame(shape, 1, hold)).toEqual(shrinkFrame(shape, 1));
+  });
+
+  it("comes under the finger from its own place, and goes back there", () => {
+    const hold = swipeHold(start, { dx: 200, dy: 40 }, size);
+    expect(gripped(hold, 0)).toEqual(UNHELD);
+    expect(gripped(hold, 1)).toEqual(hold);
+    const half = gripped(hold, 0.5);
+    expect(half.x).toBeCloseTo(hold.x / 2);
+    expect(half.scale).toBeCloseTo((1 + hold.scale) / 2);
+  });
+});
+
+describe("a swipe from the left edge let go", () => {
+  it("zooms out past half the width", () => {
+    expect(swipeCommits({ dx: 201, vx: 0 }, 400)).toBe(true);
+    expect(swipeCommits({ dx: 200, vx: 0 }, 400)).toBe(false);
+  });
+
+  it("zooms out from a short way on a flick right, and goes back on a flick left", () => {
+    expect(swipeCommits({ dx: 60, vx: 600 }, 400)).toBe(true);
+    expect(swipeCommits({ dx: 260, vx: -400 }, 400)).toBe(false);
+  });
+
+  it("goes back from a short swipe let go slowly", () => {
+    expect(swipeCommits({ dx: 120, vx: 100 }, 400)).toBe(false);
   });
 });
 

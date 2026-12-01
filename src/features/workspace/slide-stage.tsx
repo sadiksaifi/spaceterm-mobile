@@ -24,11 +24,21 @@ import {
   type Slide,
   type SlideMotion,
   type StageState,
+  type SwipedScreen,
+  type TileFit,
   type ViewHandle,
 } from "./content-slide";
 import { HeaderInset } from "./frame-model";
 import { slideStart, type SlideDirection } from "./slide";
-import { shownTile, shrinkFrame, SHRINK_DIM } from "./zoom-out";
+import {
+  gripped,
+  shownTile,
+  shrinkFrame,
+  SHRINK_DIM,
+  swipeCommits,
+  swipeHold,
+  UNHELD,
+} from "./zoom-out";
 
 /** A Tab switch slides across the width, quicker than a Workspace switch slides down the height. */
 const TAB_SLIDE = 260;
@@ -50,6 +60,11 @@ const SHRINK = { stiffness: 625, damping: 50, mass: 1, overshootClamping: true }
 const SHRINK_FADE = { duration: 120 };
 /** A zoom out with no tile to shrink into fades. */
 const FADE = { duration: 200 };
+/**
+ * How long a swiped picture takes to come under the finger. The swipe has moved by the time its
+ * picture can follow, and the picture would jump there.
+ */
+const GRIP = { duration: 120, easing: Easing.out(Easing.cubic) };
 
 /** A layer's picture at rest: whole, in its place. */
 function useLayer(): LayerValues {
@@ -58,6 +73,8 @@ function useLayer(): LayerValues {
     progress: useSharedValue(0),
     fade: useSharedValue(1),
     shape: useSharedValue<Shrink | null>(null),
+    hold: useSharedValue(UNHELD),
+    grip: useSharedValue(1),
     owner: useSharedValue(0),
   };
 }
@@ -86,17 +103,20 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const rested = useRef<[Promise<void>, Promise<void>]>([NOW, NOW]);
   /** Puts `layer`, its picture gone, back at rest. Two frames on, its views have followed. */
   const rest = (layer: Layer) => {
-    const { offset, progress, fade, shape, owner } = layers[layer];
+    const { offset, progress, fade, shape, hold, grip, owner } = layers[layer];
     rested.current[layer] = new Promise<void>((done) =>
       scheduleOnUI(() => {
         "worklet";
         owner.value = 0;
         cancelAnimation(progress);
         cancelAnimation(fade);
+        cancelAnimation(grip);
         offset.value = ZERO;
         progress.value = 0;
         fade.value = 1;
         shape.value = null;
+        hold.value = UNHELD;
+        grip.value = 1;
         requestAnimationFrame(() => requestAnimationFrame(() => scheduleOnRN(done)));
       }),
     );
@@ -190,14 +210,20 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   /**
    * What a zoom out waits for before it uncovers the canvas: the canvas's screen back on top,
    * counted, and the tile it shrinks into drawn, as the view that said so. It stops waiting as a
-   * later move is asked, which takes its own picture.
+   * later move is asked, which takes its own picture. A zoom out by a swipe holds the Pane screen
+   * over the canvas until it is let go, so it counts the canvas's screen starting back instead.
    */
   const shows = useRef(0);
+  const comings = useRef(0);
   const [drawn] = useState(() => new Map<string, { view: ViewHandle | undefined; tile: string }>());
   const [told] = useState(() => new Set<() => void>());
   const tell = () => [...told].forEach((each) => each());
   const canvasShown = () => {
     shows.current += 1;
+    tell();
+  };
+  const canvasComing = () => {
+    comings.current += 1;
     tell();
   };
   const tileDrawn = (pane: string, tile: string, shown: boolean) => {
@@ -345,14 +371,14 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   };
 
   /**
-   * Whether the canvas has come on top since it had shown `before` times, with the tile of `pane`
-   * drawn, before a move asked after `move` took the stage or the wait ran out.
+   * Whether the canvas `came`, with the tile of `pane` drawn, before a move asked after `move`
+   * took the stage or the wait ran out.
    */
-  const untilCanvasReady = (move: number, pane: string, before: number) =>
+  const untilCanvasReady = (move: number, pane: string, came: () => boolean) =>
     new Promise<boolean>((done) => {
       const ready = () => {
         const tile = tiles.get(pane);
-        return shows.current > before && tile !== undefined && drawn.get(pane)?.view === tile;
+        return came() && tile !== undefined && drawn.get(pane)?.view === tile;
       };
       if (ready()) return done(true);
       const finish = (met: boolean) => {
@@ -367,6 +393,110 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       const timer = setTimeout(() => finish(false), READY_WAIT);
       told.add(check);
     });
+
+  /** Where the tile of `pane` is in the content, or `null` with none laid out. */
+  const placeOf = (pane: string) => {
+    const tile = tiles.get(pane);
+    return tile === undefined ? Promise.resolve(null) : measureFrom(content.current, tile);
+  };
+  /** What takes a swiped Pane screen's picture back whole, once the picture is there. */
+  const backing = useRef<{ move: number; done: () => Promise<void> } | null>(null);
+  /** The swiped zoom out of `move` goes on as `swipe`, from where its picture is. */
+  const letGo = (move: number, swipe: "out" | "back") =>
+    setSlide((now) =>
+      now !== null && now.move === move && now.kind === "shrink" ? { ...now, swipe } : now,
+    );
+  const swipeOut = (
+    pane: string,
+    fit: TileFit,
+    at: { x: number; y: number },
+    screen: SwipedScreen,
+  ) => {
+    const { move, decided } = ask();
+    // The finger as last told, and the layer whose picture follows it, once one does.
+    let finger = { dx: 0, dy: 0 };
+    let following: { layer: Layer; size: Size } | null = null;
+    const follow = () => {
+      if (following === null) return;
+      layers[following.layer].hold.value = swipeHold(at, finger, following.size);
+    };
+    // Whether the swipe zooms out, once it is let go.
+    let lifted: boolean | null = null;
+    let lift = (_zooms: boolean) => {};
+    const end = new Promise<boolean>((done) => (lift = done));
+    /** The swipe moves nothing: let go far enough, it zooms out as Zoom Out does. */
+    const plain = () => {
+      decided(false);
+      settle(move);
+      void end.then((zooms) => {
+        if (zooms) screen.zoomOut();
+      });
+    };
+    /** The Pane screen shows again as it was, and the swipe comes to nothing. */
+    const back = async () => {
+      await screen.release(false);
+      settle(move);
+    };
+    onAgain(move);
+    void atRest().then(async () => {
+      // A swipe let go this soon, a flick, has nothing under its picture to follow it over yet.
+      const taken = lifted === null ? await take(move) : null;
+      const applies = taken !== null && (await mayApply(move));
+      if (taken === null || !applies || lifted !== null) return plain();
+      const before = comings.current;
+      if (!(await screen.hold())) return plain();
+      decided(true);
+      // The canvas is put in the window under the Pane screen, which is hidden, and its tiles are
+      // drawn. The picture stays whole over all of that. From here the screen is held: every way
+      // on lets it go.
+      const ready = await untilCanvasReady(move, pane, () => comings.current > before);
+      let tile = ready ? await placeOf(pane) : null;
+      for (let tries = 0; ready && tile === null && tries < PLACE_TRIES; tries += 1) {
+        await nextFrame();
+        if (overtaken(move)) break;
+        tile = await placeOf(pane);
+      }
+      // A move asked meanwhile has taken its own picture over this one, and takes the screen.
+      if (overtaken(move) || lifted === false) return back();
+      const target = shownTile(tile, taken.size);
+      const shrink = { kind: "shrink", size: taken.size, tile: target, fit } as const;
+      // Let go already, or with no tile on screen to follow the finger over: the picture stays
+      // whole until the swipe's end, then leaves as Zoom Out's does.
+      if (lifted === true || target === null) {
+        if (!(await end) || overtaken(move)) return back();
+        void screen.release(true);
+        return start(move, taken.layer, shrink, screen.moved);
+      }
+      following = { layer: taken.layer, size: taken.size };
+      follow();
+      start(move, taken.layer, { ...shrink, swipe: "hold" }, screen.moved);
+      const zooms = await end;
+      following = null;
+      // A move that changed the content with no picture over it ended this one's motion.
+      if (running.current !== move) {
+        screen.back();
+        return void screen.release(false);
+      }
+      if (zooms) {
+        void screen.release(true);
+        return letGo(move, "out");
+      }
+      screen.back();
+      backing.current = { move, done: () => screen.release(false) };
+      letGo(move, "back");
+    });
+    return {
+      drag: (moved: { dx: number; dy: number }) => {
+        finger = moved;
+        follow();
+      },
+      end: (last: { dx: number; vx: number } | null) => {
+        if (lifted !== null) return;
+        lifted = last !== null && swipeCommits(last, size.current?.width ?? 0);
+        lift(lifted);
+      },
+    };
+  };
 
   const value = {
     slide: {
@@ -433,10 +563,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       },
       zoomOut: (pane, fit, apply, onMoved) => {
         const { move, decided } = ask();
-        const place = () => {
-          const tile = tiles.get(pane);
-          return tile === undefined ? Promise.resolve(null) : measureFrom(content.current, tile);
-        };
+        const place = () => placeOf(pane);
         /** The zoom out comes to nothing: another move has the stage, or nothing covers it. */
         const leave = () => {
           onMoved?.();
@@ -455,7 +582,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
             if (!applies || taken === null) return leave();
             // The Pane screen goes at once, natively, a few frames from now. The canvas under it is
             // then put in the window and its tiles drawn. The picture stays whole over all of that.
-            const ready = await untilCanvasReady(move, pane, before);
+            const ready = await untilCanvasReady(move, pane, () => shows.current > before);
             // A move asked meanwhile has taken its own picture over this one, and owns the stage.
             if (overtaken(move)) return leave();
             // The tile is measured where the canvas shows it. A canvas that did not say in time
@@ -476,6 +603,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
             );
           });
       },
+      swipeOut,
     } satisfies ContentSlide,
     stage: {
       source,
@@ -495,9 +623,22 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         // A move asked since has its picture up, or soon, and ends what is left.
         if (waiting.size === 0) end();
       },
+      onBack: (move: number) => {
+        if (move !== running.current) return;
+        const done = backing.current?.move === move ? backing.current.done : null;
+        backing.current = null;
+        // The Pane screen shows again under its picture, whole in its place, which then goes.
+        void (done?.() ?? NOW).then(() => {
+          if (move !== running.current) return;
+          running.current = null;
+          cameToRest();
+          if (waiting.size === 0) end();
+        });
+      },
     },
     tiles,
     canvasShown,
+    canvasComing,
     tileDrawn,
   };
   return <SlideContext value={value}>{children}</SlideContext>;
@@ -564,13 +705,14 @@ function Stage({
   under: ColorValue;
   children: ReactNode;
 }) {
-  const { slide, layers, active, onStart, onEnd } = stage;
+  const { slide, layers, active, onStart, onEnd, onBack } = stage;
   const header = use(HeaderInset);
   const [bounds, setBounds] = useState<Size>({ width: 0, height: 0 });
   useEffect(() => {
     if (slide === null) return;
     const { move } = slide;
-    const { progress, fade, shape, owner } = layers[slide.layer];
+    const { progress, fade, shape, grip, owner } = layers[slide.layer];
+    const swipe = slide.kind === "shrink" ? slide.swipe : undefined;
     const shrink: Shrink | null =
       slide.kind === "shrink" && slide.tile !== null
         ? { size: slide.size, tile: slide.tile, ...slide.fit }
@@ -606,6 +748,29 @@ function Stage({
           motion.duration * Math.abs(target - progress.value),
         );
         progress.value = withTiming(target, { duration, easing: TURNED }, done);
+        return;
+      }
+      // A swipe let go: its picture goes on from where the finger left it, into the tile as a
+      // zoom out's does, or back whole to its place.
+      if (swipe === "out") {
+        progress.value = withSpring(1, SHRINK, (finished) => {
+          if (finished) fade.value = withTiming(0, SHRINK_FADE, done);
+        });
+        return;
+      }
+      if (swipe === "back") {
+        grip.value = withSpring(0, SHRINK, (finished) => {
+          if (finished) scheduleOnRN(onBack, move);
+        });
+        return;
+      }
+      // A swiped picture has the canvas drawn under it already. It comes under the finger at
+      // once, from its own place, and what lets it go finds it on its way.
+      if (swipe === "hold") {
+        grip.value = 0;
+        shape.value = shrink;
+        grip.value = withTiming(1, GRIP);
+        scheduleOnRN(onStart, move);
         return;
       }
       shape.value = shrink;
@@ -676,9 +841,10 @@ function Stage({
  * the page's own background, behind it.
  */
 function Picture({ values, bounds, fill }: { values: LayerValues; bounds: Size; fill: string }) {
-  const { offset, progress, fade, shape } = values;
+  const { offset, progress, fade, shape, hold, grip } = values;
+  // A swiped picture dims the canvas as it comes under the finger, and no more as it goes back.
   const dim = useAnimatedStyle(() => ({
-    opacity: shape.value === null ? 0 : SHRINK_DIM * (1 - progress.value),
+    opacity: shape.value === null ? 0 : SHRINK_DIM * (1 - progress.value) * grip.value,
   }));
   const clip = useAnimatedStyle(() => {
     if (shape.value === null) {
@@ -692,7 +858,8 @@ function Picture({ values, bounds, fill }: { values: LayerValues; bounds: Size; 
         backgroundColor: "transparent",
       };
     }
-    const { clip: rect, radius } = shrinkFrame(shape.value, progress.value);
+    const held = gripped(hold.value, grip.value);
+    const { clip: rect, radius } = shrinkFrame(shape.value, progress.value, held);
     const { width, height } = shape.value.size;
     return {
       left: rect.x,
@@ -714,7 +881,8 @@ function Picture({ values, bounds, fill }: { values: LayerValues; bounds: Size; 
         ],
       };
     }
-    const { clip: rect, picture: place } = shrinkFrame(shape.value, progress.value);
+    const held = gripped(hold.value, grip.value);
+    const { clip: rect, picture: place } = shrinkFrame(shape.value, progress.value, held);
     const { width, height } = shape.value.size;
     // A scale is about the view's center: the shift puts its top-left corner at `place`.
     const shift = (1 - place.scale) / 2;

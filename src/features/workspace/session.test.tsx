@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { act, render } from "@testing-library/react-native";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, type ReactNode, type Ref } from "react";
 import { AppState, type AppStateStatus } from "react-native";
 
 import { MachinesProvider } from "@/shared/machines/client";
@@ -15,8 +15,10 @@ import type {
   Workspace,
 } from "@/shared/machines/model";
 
+import type { EdgeSwipeEvent } from "@/modules/edge-swipe";
+
 import { pruneCommands } from "./command-store";
-import { SlideContext, type ContentSlide } from "./content-slide";
+import { SlideContext, type ContentSlide, type SwipedScreen } from "./content-slide";
 import PaneRoute from "./pane-route";
 import { SavedViewsProvider } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
@@ -26,11 +28,13 @@ afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
 // The stack the Workspace layout declares, and the Pane route on it. `focused` is whether the
 // Workspace is on top of the app's stack; the Pane route is on top of the Workspace's.
-// `transitionStart` and `transitionEnd` report the Pane screen's push, as the test says.
+// `transitionStart` and `transitionEnd` report the Pane screen's push, or its start out of the
+// window, and `gestureCancel` a swipe on it let go short, as the test says.
 // `mockBack.held` is whether the Workspace keeps Back from taking its route away.
 type MockTransition = (event: { data: { closing: boolean } }) => void;
 const mockTransitionStart = new Set<MockTransition>();
 const mockTransitionEnd = new Set<MockTransition>();
+const mockGestureCancel = new Set<MockTransition>();
 const mockBack = { held: false };
 // The Pane route's `leaving` param, which the route renders with once `setParams` has set it:
 // at once, or while a test holds it, when the test says by `show`.
@@ -63,8 +67,15 @@ const mockNavigation = {
   dispatch: jest.fn(),
   goBack: jest.fn(),
   getState: () => ({ key: "workspace-stack" }),
-  addListener: (name: "transitionStart" | "transitionEnd", listener: MockTransition) => {
-    const listeners = name === "transitionStart" ? mockTransitionStart : mockTransitionEnd;
+  addListener: (
+    name: "transitionStart" | "transitionEnd" | "gestureCancel",
+    listener: MockTransition,
+  ) => {
+    const listeners = {
+      transitionStart: mockTransitionStart,
+      transitionEnd: mockTransitionEnd,
+      gestureCancel: mockGestureCancel,
+    }[name];
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
@@ -98,6 +109,39 @@ jest.mock("expo-router", () => {
     useIsFocused: () => mockNavigation.focused,
     useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
     usePreventRemove: (held: boolean) => useEffect(() => void (mockBack.held = held), [held]),
+    usePreventZoomTransitionDismissal: () => {},
+  };
+});
+// The view that takes the swipe from the left edge, as the Pane route last rendered it.
+// `letGo` is how the system's own swipe ends, which the test says as the finger lifts.
+const mockEdge = {
+  edge: undefined as number | undefined,
+  swipe: (_event: EdgeSwipeEvent) => {},
+  letGo: (_short: boolean | null) => {},
+};
+jest.mock("@/modules/edge-swipe", () => {
+  const { useImperativeHandle } = jest.requireActual<typeof import("react")>("react");
+  return {
+    EdgeSwipe: function MockEdgeSwipe({
+      ref,
+      edge,
+      onSwipe,
+      children,
+    }: {
+      ref: Ref<object>;
+      edge?: number;
+      onSwipe: (event: { nativeEvent: EdgeSwipeEvent }) => void;
+      children: ReactNode;
+    }) {
+      useImperativeHandle(ref, () => ({
+        hold: async () => true,
+        finish: async () => {},
+        letGo: () => new Promise<boolean | null>((done) => (mockEdge.letGo = done)),
+      }));
+      mockEdge.edge = edge;
+      mockEdge.swipe = (nativeEvent) => onSwipe({ nativeEvent });
+      return children;
+    },
   };
 });
 jest.mock("react-native-worklets", () => ({
@@ -180,7 +224,12 @@ let session: WorkspaceSession;
  * A stage that takes a zoom out's picture and moves it when the test says, by `moves`. `null` for
  * no stage: a zoom out then only takes the Pane screen away.
  */
-let staged: { moves: (() => void) | null; waits?: (() => void)[] } | null = null;
+let staged: {
+  moves: (() => void) | null;
+  waits?: (() => void)[];
+  /** The Pane screen a swipe asked the stage to take away. */
+  swiped?: SwipedScreen;
+} | null = null;
 /** What each move was asked between, in order. */
 const stagedBetween: Parameters<ContentSlide["move"]>[2][] = [];
 const stagedSlide: ContentSlide = {
@@ -196,6 +245,10 @@ const stagedSlide: ContentSlide = {
   zoomOut: (_pane, _fit, apply, moved) => {
     apply(true);
     staged!.moves = moved ?? null;
+  },
+  swipeOut: (_pane, _fit, _start, screen) => {
+    staged!.swiped = screen;
+    return { drag: () => {}, end: () => {} };
   },
 };
 
@@ -243,6 +296,7 @@ async function open(
           stage: null,
           tiles: null,
           canvasShown: () => {},
+          canvasComing: () => {},
           tileDrawn: () => {},
         }}
       >
@@ -264,6 +318,7 @@ beforeEach(() => {
   mockNavigation.focused = true;
   mockTransitionStart.clear();
   mockTransitionEnd.clear();
+  mockGestureCancel.clear();
   mockBack.held = false;
   mockLeaving.value = undefined;
   mockLeaving.held = false;
@@ -740,6 +795,201 @@ describe("Zoom Out by the stage's picture", () => {
 
     await act(async () => staged!.moves!());
     expect(session.named).toBeNull();
+  });
+});
+
+// The system zooms a tile's Pane screen out by the swipe itself, and tells no one but the screen.
+describe("a swipe from the left edge on a Pane screen its tile opened", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+  const startsOut = () =>
+    act(async () => mockTransitionStart.forEach((each) => each({ data: { closing: true } })));
+  const comesBack = () =>
+    act(async () => mockGestureCancel.forEach((each) => each({ data: { closing: false } })));
+
+  // What the view around the screen says of the same swipe as the finger lifts.
+  const lifts = (end: { dx: number; vx: number; cancelled?: boolean; taken?: boolean }) =>
+    act(async () => {
+      mockEdge.swipe({ phase: "start", x: 6, y: 300, dx: 11, dy: 0 });
+      mockEdge.swipe({ phase: "end", dy: 0, vy: 0, cancelled: false, taken: false, ...end });
+    });
+  const pops = expect.objectContaining({ type: "POP" });
+
+  it("watches the swipe the system's zoom follows", async () => {
+    await open(tabs, view);
+    expect(mockEdge.edge).toBe(20);
+    await lifts({ dx: 700, vx: 2000, taken: true });
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  });
+
+  // The system's zoom takes no swipe whose first move is long, as a quick one's is.
+  it("zooms out as Zoom Out does by a swipe the system did not take", async () => {
+    await open(tabs, view);
+    await lifts({ dx: 300, vx: 2500 });
+    expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.dispatch).toHaveBeenCalledWith(pops);
+  });
+
+  it("stays for a swipe the system did not take that is let go short", async () => {
+    await open(tabs, view);
+    await lifts({ dx: 60, vx: 0 });
+    await lifts({ dx: 700, vx: 2000, cancelled: true });
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("names the Workspace and holds Back while the screen is off its place", async () => {
+    await open(tabs, view);
+    expect(session.named?.id).toBe("a1");
+    await startsOut();
+
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(true);
+    // The Workspace took no screen away: the swipe may still be let go short.
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+    expect(session.zoomed?.id).toBe("a1");
+  });
+
+  // The Pane screen reports itself whenever the Machine lists its Pane anew.
+  it("keeps the Workspace named as the Machine lists the Pane again meanwhile", async () => {
+    const machine = await open(tabs, view);
+    await startsOut();
+    await act(async () => machine.publish([tab("t1", "a1", "a2")]));
+
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(true);
+  });
+
+  // Zoom Out is there for a tap as the screen is on its way back.
+  it("names the Pane again as a swipe let go short starts the screen back", async () => {
+    await open(tabs, view);
+    await startsOut();
+    await act(async () => mockEdge.letGo(true));
+
+    expect(session.named?.id).toBe("a1");
+    expect(session.zoomed?.id).toBe("a1");
+  });
+
+  it("keeps the Workspace named as a swipe let go far enough takes the screen away", async () => {
+    await open(tabs, view);
+    await startsOut();
+    await act(async () => mockEdge.letGo(false));
+
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(true);
+  });
+
+  it("names the Pane again once a swipe let go short has brought the screen back", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, view);
+      await startsOut();
+      await comesBack();
+      expect(session.named?.id).toBe("a1");
+      expect(session.zoomed?.id).toBe("a1");
+
+      // Zoom Out is back where Back was: a tap meant for it comes within a moment.
+      expect(mockBack.held).toBe(true);
+      await act(async () => jest.advanceTimersByTime(400));
+      expect(mockBack.held).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("zooms the Tab out once the swipe has taken the screen away", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, view);
+      await startsOut();
+      // The stack takes the route away, and the canvas is on top.
+      await act(async () => session.onShow(null));
+      expect(session.zoomed).toBeNull();
+      expect(session.named).toBeNull();
+      expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+
+      expect(mockBack.held).toBe(true);
+      await act(async () => jest.advanceTimersByTime(400));
+      expect(mockBack.held).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("ends a split that waits for its Pane, as Zoom Out does", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(session.tab!.panes[0], "right"));
+    await startsOut();
+    await act(async () => session.onShow(null));
+    await act(async () => machine.newPanes[0].resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a2", "a3")]));
+    await settle();
+
+    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it("is none when the Workspace takes the screen away", async () => {
+    await open(tabs, view);
+    await act(async () => session.zoomOut());
+    await startsOut();
+    // Zoom Out's own rule holds: the Pane is named until the canvas starts back on top.
+    expect(session.named?.id).toBe("a1");
+  });
+
+  it("is none when another screen covers the Pane screen", async () => {
+    await open(tabs, view);
+    mockNavigation.focused = false;
+    await startsOut();
+    expect(session.named?.id).toBe("a1");
+  });
+});
+
+// Any other Pane screen leaves by the stage's picture, which the swipe moves.
+describe("a swipe from the left edge on a Pane screen a split brought in", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+  const lands = () =>
+    act(async () => mockEdge.swipe({ phase: "start", x: 6, y: 300, dx: 11, dy: 0 }));
+  const openSplit = async () => {
+    mockParams.enter = "right";
+    staged = { moves: null };
+    return open(tabs, view);
+  };
+
+  it("takes a swipe that lands within the edge, while it shows its Pane on top", async () => {
+    const machine = await openSplit();
+    expect(mockEdge.edge).toBe(20);
+
+    mockNavigation.focused = false;
+    await machine.rerender();
+    expect(mockEdge.edge).toBeUndefined();
+  });
+
+  it("takes none under the Machine's state", async () => {
+    const machine = await openSplit();
+    await act(async () => machine.publish(tabs, "not-connected"));
+    expect(mockEdge.edge).toBeUndefined();
+  });
+
+  it("names the Workspace once its picture moves, and the Pane once it starts back", async () => {
+    await openSplit();
+    await lands();
+    expect(session.named?.id).toBe("a1");
+
+    await act(async () => staged!.swiped!.moved());
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(true);
+
+    await act(async () => staged!.swiped!.back());
+    expect(session.named?.id).toBe("a1");
+  });
+
+  it("zooms out as Zoom Out does for a swipe its picture could not follow", async () => {
+    await openSplit();
+    await lands();
+    await act(async () => staged!.swiped!.zoomOut());
+    await settle();
+
+    expect(mockNavigation.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "POP" }));
   });
 });
 

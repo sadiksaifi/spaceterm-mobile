@@ -1,3 +1,196 @@
+diff --git a/android/src/main/java/expo/modules/ui/HostFrames.kt b/android/src/main/java/expo/modules/ui/HostFrames.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..878d384e0bb046def88220a9a74aab739da473d7
+--- /dev/null
++++ b/android/src/main/java/expo/modules/ui/HostFrames.kt
+@@ -0,0 +1,167 @@
++package expo.modules.ui
++
++import android.app.Activity
++import android.os.Handler
++import android.os.Looper
++import android.view.Choreographer
++import androidx.compose.runtime.BroadcastFrameClock
++import androidx.compose.runtime.Recomposer
++import androidx.compose.runtime.snapshots.Snapshot
++import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
++import androidx.lifecycle.DefaultLifecycleObserver
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.LifecycleOwner
++import com.facebook.react.bridge.ReactContext
++import com.facebook.react.bridge.UIManager
++import com.facebook.react.bridge.UIManagerListener
++import com.facebook.react.common.annotations.UnstableReactNativeAPI
++import com.facebook.react.modules.core.ReactChoreographer
++import com.facebook.react.uimanager.UIManagerHelper
++import com.facebook.react.uimanager.common.UIManagerType
++import expo.modules.kotlin.AppContext
++import kotlinx.coroutines.CoroutineDispatcher
++import java.util.WeakHashMap
++import kotlin.coroutines.CoroutineContext
++
++/**
++ * Composes the Hosts of an Activity so that a Host shows what React Native mounts in the frame
++ * React Native mounts it.
++ *
++ * React Native sets a Host's props from its frame callback. Compose's own dispatcher hears of them
++ * from a message it posts, which runs once that frame is drawn, so the Host drew the change one
++ * frame after the React Native views beside it. This dispatcher and frame clock run as Compose's
++ * own do, on a message or once a frame, and also right after React Native has mounted: later in
++ * the same frame callback, in the order React Native's choreographer keeps.
++ */
++@OptIn(UnstableReactNativeAPI::class)
++internal class HostFrames private constructor(
++  activity: Activity,
++  owner: LifecycleOwner,
++  uiManager: UIManager?
++) : CoroutineDispatcher(), Runnable, Choreographer.FrameCallback, UIManagerListener {
++  private val handler = Handler(Looper.getMainLooper())
++  private val choreographer = Choreographer.getInstance()
++  private val lock = Any()
++  private val tasks = ArrayDeque<Runnable>()
++  private var messagePosted = false
++  private var framePosted = false
++
++  // Whether React Native mounted since the last frame given after a mount. Main thread only.
++  private var mounted = false
++
++  // The last frame time given, which a later frame is never before. Main thread only.
++  private var last = 0L
++  private val clock = BroadcastFrameClock { requestFrame() }
++  private val afterMount = Choreographer.FrameCallback { time ->
++    mounted = false
++    frame(time)
++  }
++
++  // A state written outside a composition, as a prop or by a touch, is composed on the next frame
++  // callback, as Compose's own dispatcher does.
++  private val writes = Snapshot.registerGlobalWriteObserver { requestFrame() }
++
++  /** Paused while the Activity is stopped, at the system's animation scale, and gone with it. */
++  val recomposer: Recomposer =
++    activity.window.decorView.createLifecycleAwareWindowRecomposer(this + clock, owner.lifecycle)
++
++  init {
++    uiManager?.addUIManagerEventListener(this)
++    owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
++      override fun onDestroy(owner: LifecycleOwner) {
++        writes.dispose()
++        uiManager?.removeUIManagerEventListener(this@HostFrames)
++        all.remove(activity)
++      }
++    })
++  }
++
++  override fun dispatch(context: CoroutineContext, block: Runnable) {
++    synchronized(lock) {
++      tasks.addLast(block)
++      if (!messagePosted) {
++        messagePosted = true
++        handler.post(this)
++      }
++    }
++    // A message waits behind a traversal that is already scheduled, and a frame callback does not.
++    requestFrame()
++  }
++
++  override fun run() = drain()
++
++  override fun doFrame(frameTimeNanos: Long) {
++    synchronized(lock) { framePosted = false }
++    frame(frameTimeNanos)
++  }
++
++  override fun didMountItems(uiManager: UIManager) {
++    if (mounted) {
++      return
++    }
++    mounted = true
++    // React Native runs this queue after the one it mounts from, in the same frame callback. A
++    // mount outside a frame callback, as one a layout pass asks for, is composed with the next.
++    ReactChoreographer.getInstance()
++      .postFrameCallback(ReactChoreographer.CallbackType.IDLE_EVENT, afterMount)
++  }
++
++  override fun willDispatchViewUpdates(uiManager: UIManager) = Unit
++
++  override fun willMountItems(uiManager: UIManager) = Unit
++
++  override fun didDispatchMountItems(uiManager: UIManager) = Unit
++
++  override fun didScheduleMountItems(uiManager: UIManager) = Unit
++
++  private fun requestFrame() {
++    synchronized(lock) {
++      if (framePosted) {
++        return
++      }
++      framePosted = true
++    }
++    choreographer.postFrameCallback(this)
++  }
++
++  /** Applies the state written so far, recomposes for it, and starts what that launched. */
++  private fun frame(time: Long) {
++    Snapshot.sendApplyNotifications()
++    drain()
++    if (clock.hasAwaiters) {
++      last = maxOf(last, time)
++      clock.sendFrame(last)
++      drain()
++    }
++  }
++
++  private fun drain() {
++    while (true) {
++      val task = synchronized(lock) {
++        tasks.removeFirstOrNull().also { if (it == null) messagePosted = false }
++      } ?: return
++      task.run()
++    }
++  }
++
++  companion object {
++    private val all = WeakHashMap<Activity, HostFrames>()
++
++    /** The frames of the Activity on screen, or `null` where Compose's own are left to run. */
++    fun of(appContext: AppContext): HostFrames? {
++      val activity = appContext.currentActivity ?: return null
++      if (activity !is LifecycleOwner || Looper.myLooper() != Looper.getMainLooper()) {
++        return null
++      }
++      if (activity.lifecycle.currentState == Lifecycle.State.DESTROYED) {
++        return null
++      }
++      return all.getOrPut(activity) {
++        val uiManager = (appContext.reactContext as? ReactContext)?.let {
++          UIManagerHelper.getUIManager(it, UIManagerType.FABRIC)
++        }
++        HostFrames(activity, activity, uiManager)
++      }
++    }
++  }
++}
+diff --git a/android/src/main/java/expo/modules/ui/HostView.kt b/android/src/main/java/expo/modules/ui/HostView.kt
+index 2a4ce000d3ac0d08d57eab9a8bd1490758b68e27..ece7c1b05fdbb9317f6e45d7cc80c67300930d72 100644
+--- a/android/src/main/java/expo/modules/ui/HostView.kt
++++ b/android/src/main/java/expo/modules/ui/HostView.kt
+@@ -129,6 +129,15 @@ internal class HostView(context: Context, appContext: AppContext) :
+   private var percentageBaseWidthDp: Double? = null
+   private var percentageBaseHeightDp: Double? = null
+ 
++  init {
++    // Composed with what React Native mounts, in the same frame: see HostFrames.
++    HostFrames.of(appContext)?.let { frames ->
++      for (index in 0 until childCount) {
++        (getChildAt(index) as? ComposeView)?.setParentCompositionContext(frames.recomposer)
++      }
++    }
++  }
++
+   /**
+    * True while this view passes down an `ACTION_CANCEL` that came from its React Native parent,
+    * not from a Compose gesture detector. React Native already owns that gesture: the usual cause is
 diff --git a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt b/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt
 index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..861b29437bc412ff4cf23517fd0da064038a1769 100644
 --- a/android/src/main/java/expo/modules/ui/ModalBottomSheetView.kt

@@ -109,7 +109,7 @@ index dfe947a9d1e694a2fc0f8ae0b4d047c949110aaa..13ef3683c473c5e45edde6f502d85301
  
      override fun getName(): String = NAME
 diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
-index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16d196a975 100644
+index 5da11964f5932cb44e1131c44a2480803c0a62b5..f8ccee32cd89790b2f571c1388efbdf822e5f685 100644
 --- a/ios/RNSScreenStack.mm
 +++ b/ios/RNSScreenStack.mm
 @@ -261,6 +261,15 @@ @implementation RNSScreenStackView {
@@ -136,7 +136,23 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16
    if (![viewController.view isKindOfClass:[RNSScreenView class]] ||
        static_cast<RNSScreenView *>(viewController.view).isInvalidated) {
      // if the screen was already deleted by React, its config was already removed
-@@ -680,11 +690,17 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -665,7 +675,14 @@ - (void)setModalViewControllers:(NSArray<UIViewController *> *)controllers
+ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+ {
+   // when there is no change we return immediately
+-  if ([_controller.viewControllers isEqualToArray:controllers]) {
++  //
++  // A pop a gesture drives is the exception. UIKit takes the popped controller off its list as the gesture
++  // starts, and puts it back only as the transition ends, when the gesture was let go short. Until then the
++  // list says nothing of what is on the stack: a screen React takes away meanwhile would look gone already,
++  // and stay once UIKit has put it back. The update waits for that transition's end, as below.
++  id<UIViewControllerTransitionCoordinator> driven = _controller.transitionCoordinator;
++  BOOL unsettled = driven != nil && driven.initiallyInteractive;
++  if (!unsettled && [_controller.viewControllers isEqualToArray:controllers]) {
+     return;
+   }
+ 
+@@ -680,11 +697,17 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    // When the transition is ongoing the property won't be updated immediatly. We therefore avoid
    // making any updated when transition is ongoing and schedule updates for when the transition
    // is complete.
@@ -156,7 +172,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16
            animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
              // do nothing here, we only want to be notified when transition is complete
            }
-@@ -721,6 +737,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -721,6 +744,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
          // _UIParallaxDimmingView instead). At the moment of RN 0.74 we can't queue the unmounts for such situation
          // either, so we need to turn off animations, when the view is not yet mounted, but it will appear after the
          // transition of previous replacement.
@@ -164,7 +180,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16
          [_controller setViewControllers:controllers animated:previousTop.view.window != nil];
        } else {
          // last top controller is no longer on stack
-@@ -738,6 +755,8 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -738,6 +762,8 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
  #endif // !TARGET_OS_TV
  
          [_controller setViewControllers:newControllers animated:NO];
@@ -173,7 +189,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16
          [_controller popViewControllerAnimated:YES];
        }
      } else if (![_controller.viewControllers containsObject:top]) {
-@@ -748,6 +767,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -748,6 +774,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
        [newControllers removeLastObject];
  
        [_controller setViewControllers:newControllers animated:NO];
@@ -181,7 +197,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16
        [_controller pushViewController:top animated:YES];
      } else {
        // don't really know what this case could be, but may need to handle it
-@@ -760,6 +780,67 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+@@ -760,6 +787,67 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
    }
  }
  
@@ -249,7 +265,7 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16
  - (void)updateContainer
  {
    NSMutableArray<UIViewController *> *pushControllers = [NSMutableArray new];
-@@ -848,15 +929,21 @@ - (void)layoutSubviews
+@@ -848,15 +936,21 @@ - (void)layoutSubviews
    }
    BOOL shouldCancelDismiss = [self shouldCancelDismissFromView:(RNSScreenView *)fromVC.view
                                                          toView:(RNSScreenView *)toVC.view];
@@ -273,6 +289,28 @@ index 5da11964f5932cb44e1131c44a2480803c0a62b5..b1deeeabd4c308ea4c7b26849820fb16
  }
  
  - (void)cancelTouchesInParent
+diff --git a/ios/RNSScreenStackAnimator.mm b/ios/RNSScreenStackAnimator.mm
+index 90792c3dd5c231d65462e0051b1ee0dd93b4acc5..29bc1f6c2acbf0a2a66d2cbb555d2c200bdd7b3b 100644
+--- a/ios/RNSScreenStackAnimator.mm
++++ b/ios/RNSScreenStackAnimator.mm
+@@ -473,10 +473,17 @@ - (void)animateWithNoAnimation:(id<UIViewControllerContextTransitioning>)transit
+   } else if (_operation == UINavigationControllerOperationPop) {
+     [[transitionContext containerView] insertSubview:toViewController.view belowSubview:fromViewController.view];
+ 
++    // Measured on iOS 27: an animation block that changes nothing ends at once, and the pop with it, though
++    // the transition is held open. A view no one sees changes in it, so the transition lasts until it is let go.
++    UIView *held = [[UIView alloc] initWithFrame:CGRectZero];
++    held.userInteractionEnabled = NO;
++    [[transitionContext containerView] addSubview:held];
+     [UIView animateWithDuration:[self transitionDuration:transitionContext]
+         animations:^{
++          held.alpha = 0.0;
+         }
+         completion:^(BOOL finished) {
++          [held removeFromSuperview];
+           [transitionContext completeTransition:![transitionContext transitionWasCancelled]];
+         }];
+   }
 diff --git a/ios/RNSScreenStackHeaderConfig.mm b/ios/RNSScreenStackHeaderConfig.mm
 index 12f2272070030a771ca521140d99a3cfc854bf5f..d34cf6bc62d9e37d3ac128d19050535c32f5ab2e 100644
 --- a/ios/RNSScreenStackHeaderConfig.mm

@@ -2,7 +2,7 @@ import { Host } from "@expo/ui";
 import { VStack } from "@expo/ui/swift-ui";
 import { frame } from "@expo/ui/swift-ui/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -16,7 +16,7 @@ import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
 import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, HeaderInset, headerText, moreMenu } from "./frame-model";
+import { BarInset, HeaderInset, headerInset, headerText, moreMenu } from "./frame-model";
 import { useWorkspace } from "./session";
 import { SlideStage } from "./slide-stage";
 import { useTerminalColors } from "./terminal";
@@ -24,6 +24,11 @@ import { text } from "./text";
 
 /** The bar's height from the mockups. */
 const BAR_HEIGHT = 48;
+/**
+ * The height of the system's navigation bar under the status bar, as measured last. Before the
+ * first measure, the bar's height on an iPhone held upright.
+ */
+let headerBar = 54;
 /** The bar sits this far into the bottom safe area, as the mockups place it. */
 const INTO_SAFE_AREA = 6;
 const MIN_BOTTOM = 16;
@@ -136,7 +141,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         {/* A provider here measures this view's safe area, which takes in the header. It stays
             out of the slide: a view moving under the header has its safe area change as it goes. */}
         <SafeAreaProvider style={styles.fill}>
-          <Insets bar={bottom + BAR_HEIGHT}>
+          <Insets status={insets.top} bar={bottom + BAR_HEIGHT}>
             {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
             <SlideStage page={terminal.background}>
               <View
@@ -210,11 +215,18 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
 
 const FILL = Number.POSITIVE_INFINITY;
 
-/** The header and bar's insets over the routes, from the safe area of the view they are in. */
-function Insets({ bar, children }: { bar: number; children: ReactNode }) {
+/**
+ * The header and bar's insets over the routes, from the safe area of the view they are in, and
+ * `status`, the safe area around it: see `headerInset`.
+ */
+function Insets({ status, bar, children }: { status: number; bar: number; children: ReactNode }) {
   const { top } = useSafeAreaInsets();
+  const { inset, bar: measured } = headerInset(status, top, headerBar);
+  useEffect(() => {
+    if (measured !== null) headerBar = measured;
+  }, [measured]);
   return (
-    <HeaderInset value={top}>
+    <HeaderInset value={inset}>
       <BarInset value={bar}>{children}</BarInset>
     </HeaderInset>
   );

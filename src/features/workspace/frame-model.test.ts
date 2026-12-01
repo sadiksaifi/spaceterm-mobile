@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Pane, Tab, Workspace } from "@/shared/machines/model";
 
-import { headerText, moreMenu } from "./frame-model";
+import { headerInset, headerText, moreMenu } from "./frame-model";
 import type { WorkspaceSession } from "./session";
 
 const pane = (id: string): Pane => ({
@@ -92,6 +92,17 @@ describe("headerText", () => {
       title: "Split down",
       subtitle: "Tap the Pane to split",
     });
+  });
+});
+
+describe("headerInset", () => {
+  it("counts the header as measured last until the frame's own safe area is known", () => {
+    expect(headerInset(62, 62, 54)).toEqual({ inset: 116, bar: null });
+    expect(headerInset(62, 0, 54)).toEqual({ inset: 116, bar: null });
+  });
+
+  it("takes the frame's own safe area once it has the header in it, and the bar's height", () => {
+    expect(headerInset(62, 106, 54)).toEqual({ inset: 106, bar: 44 });
   });
 });
 

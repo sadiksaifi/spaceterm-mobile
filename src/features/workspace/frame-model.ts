@@ -15,6 +15,17 @@ export const BarInset = createContext(0);
  */
 export const HeaderInset = createContext(0);
 
+/**
+ * The header's inset on iOS, from the safe area the frame's own provider reports, `own`, and the
+ * one around it, `status`. The provider starts with the safe area around it and learns its own,
+ * with the header in it, some frames into the screen's way in. Until then the header counts as
+ * `lastBar`, the system bar's height under the status bar as measured last, so the routes are
+ * laid out in their place from the first frame.
+ */
+export function headerInset(status: number, own: number, lastBar: number) {
+  return own > status ? { inset: own, bar: own - status } : { inset: status + lastBar, bar: null };
+}
+
 /** The header's two lines. */
 export type HeaderText = { title: string; subtitle: string | null };
 

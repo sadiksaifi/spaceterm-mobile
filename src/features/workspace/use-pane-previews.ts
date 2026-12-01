@@ -14,11 +14,23 @@ export const PREVIEW_EVERY = 2000;
 export const FRESH_EVERY = 250;
 export const FRESH_FOR = 5000;
 
+/** Whether the Session of `screen` is live with no text on its screen yet. */
+const blank = (screen: PaneScreen) =>
+  screen.session === "live" &&
+  !screen.rows.some((row) => row.some((run) => run.text.trim() !== ""));
+
 /** Whether a read left the screen out, or its live Session has no text on it yet. */
-const awaited = (screen: PaneScreen | undefined) =>
-  screen === undefined ||
-  (screen.session === "live" &&
-    !screen.rows.some((row) => row.some((run) => run.text.trim() !== "")));
+const awaited = (screen: PaneScreen | undefined) => screen === undefined || blank(screen);
+
+/**
+ * What a Pane shows for `read`, after `shown`. A Terminal Session that has just started has
+ * nothing on its screen until its shell writes, some hundred milliseconds on. A Pane that said its
+ * Session had not started, or had ended, keeps saying so until that text is there, so no empty
+ * screen shows in between. That lasts while the Pane is `fresh`: past it, a Session that is live
+ * and writes nothing shows its empty screen.
+ */
+const settled = (read: PaneScreen, shown: PaneScreen | undefined, fresh: boolean) =>
+  fresh && shown !== undefined && shown.session !== "live" && blank(read) ? shown : read;
 
 export type Screens = Readonly<Record<string, PaneScreen>>;
 
@@ -80,9 +92,10 @@ export async function readAhead(
  * shell does; the first read also reads every listed Pane with no screen yet, so a Tab shown for
  * the first time has its screens too. The reads start over at once when the shown Panes change,
  * or `told`, what the Machine's list says of them: a Terminal Session that starts, or a command
- * in it, changes the list before the next read is due. A Pane keeps its screen while a read
- * leaves it out, as one that did not arrive in time, and until it is no longer listed. Until its
- * first read, a Pane shows the screen last read of it anywhere, as by `readAhead`.
+ * in it, changes the list before the next read is due. A Pane whose Session has just started
+ * keeps what it said until its first text is read: see `settled`. A Pane keeps its screen while a
+ * read leaves it out, as one that did not arrive in time, and until it is no longer listed. Until
+ * its first read, a Pane shows the screen last read of it anywhere, as by `readAhead`.
  */
 export function usePanePreviews(
   client: Pick<MachineClient, "panePreviews">,
@@ -103,6 +116,8 @@ export function usePanePreviews(
 
   const kept = listed.join(" ");
   const listedNow = useEffectEvent(() => listed);
+  // What each Pane shows as a read answers.
+  const shownNow = useEffectEvent((id: string) => screens[id] ?? lastRead.get(at(machineId, id)));
   // The listed Panes other than `ids` with no screen yet.
   const missing = useEffectEvent((ids: readonly string[]) =>
     listed.filter((id) => !ids.includes(id) && screens[id] === undefined),
@@ -129,19 +144,23 @@ export function usePanePreviews(
         ),
       );
     };
-    const read = (first: boolean) => {
+    const next = (first: boolean) => {
       under.current = under.current.then(async () => {
         if (stopped) return;
         const more = first ? missing(ids) : [];
-        const answer = await panePreviews(machineId, [...ids, ...more]).catch(() => NONE);
+        const read = await panePreviews(machineId, [...ids, ...more]).catch(() => NONE);
         if (stopped) return;
+        const fresh = Date.now() - since < FRESH_FOR;
+        const answer = Object.fromEntries(
+          Object.entries(read).map(([id, screen]) => [id, settled(screen, shownNow(id), fresh)]),
+        );
         remember(machineId, answer, new Set(listedNow()));
         apply(answer);
-        const fresh = Date.now() - since < FRESH_FOR && ids.some((id) => awaited(answer[id]));
-        timer = setTimeout(() => read(false), fresh ? FRESH_EVERY : PREVIEW_EVERY);
+        const soon = fresh && ids.some((id) => awaited(read[id]));
+        timer = setTimeout(() => next(false), soon ? FRESH_EVERY : PREVIEW_EVERY);
       });
     };
-    read(true);
+    next(true);
     return () => {
       stopped = true;
       clearTimeout(timer);

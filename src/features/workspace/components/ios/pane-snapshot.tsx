@@ -50,8 +50,11 @@ export function PaneSnapshot({
   if (screen.rows.length === 0) {
     const state = sessionText(screen.session);
     if (state === null) return part;
+    // Keyed apart from the screen below: a native text that goes from a string to runs keeps its
+    // string and its modifiers, and would say the state in front of the screen's first line.
     return (
       <Overlay
+        key="state"
         alignment="center"
         modifiers={[clipped(), ...(hidden ? [accessibilityHidden()] : [])]}
       >
@@ -92,6 +95,7 @@ export function PaneSnapshot({
   // The text overlays the part from its top-left and is cut where the part ends.
   return (
     <Overlay
+      key="screen"
       alignment="topLeading"
       modifiers={[clipped(), ...(hidden ? [accessibilityHidden()] : [])]}
     >

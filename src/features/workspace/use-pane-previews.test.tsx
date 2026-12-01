@@ -150,12 +150,39 @@ describe("Pane previews", () => {
     await rerender({ told: "zsh" });
     await act(async () => {});
     expect(panePreviews).toHaveBeenCalledTimes(2);
-    // Live and blank, as a shell starting: read again soon.
+    // Live and blank, as a shell starting: the Pane keeps saying what it said, and is read again
+    // soon.
+    expect(result.current.a).toEqual(none);
     await act(async () => {
       jest.advanceTimersByTime(FRESH_EVERY);
     });
     expect(panePreviews).toHaveBeenCalledTimes(3);
     expect(result.current.a).toEqual(screen("$ "));
+  });
+
+  it("shows the empty screen of a Terminal Session that started and writes nothing", async () => {
+    const ended: PaneScreen = { session: "ended", rows: [] };
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews.mockResolvedValueOnce({ a: ended }).mockResolvedValue({ a: screen("") });
+    const { result, rerender } = await renderHook(
+      ({ told }: { told: string }) =>
+        usePanePreviews({ panePreviews }, "quiet", ["a"], true, ["a"], told),
+      { initialProps: { told: "Terminal" } },
+    );
+    await act(async () => {});
+    await rerender({ told: "sleep" });
+    await act(async () => {});
+    // It keeps saying its Session ended while the new one may still write its first text.
+    for (let waited = FRESH_EVERY; waited < FRESH_FOR; waited += FRESH_EVERY) {
+      await act(async () => {
+        jest.advanceTimersByTime(FRESH_EVERY);
+      });
+      expect(result.current.a).toEqual(ended);
+    }
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(result.current.a).toEqual(screen(""));
   });
 
   it("stops reading a blank screen soon once the Panes have stood a while", async () => {

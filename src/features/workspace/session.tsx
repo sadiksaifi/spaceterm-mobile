@@ -242,11 +242,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setSheet(open);
   };
   // What opens once the sheet has gone down: a screen that would open under the sheet, which is a
-  // window of its own, and stay there.
-  const afterSheet = useRef<(() => void) | null>(null);
+  // window of its own, and stay there. It opens over the Workspace that asked for it only.
+  const afterSheet = useRef<{ key: string; open: () => void } | null>(null);
   const leaveSheetFor = (open: () => void) => {
     if (!sheetUp.current) return open();
-    afterSheet.current = open;
+    afterSheet.current = { key, open };
     showSheet(false);
   };
   const slide = useContentSlide();
@@ -577,7 +577,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const runAction = useEffectEvent(() => {
     const action = takeAction(key);
     if (action === "new-tab") commands.newTab();
-    else if (action === "new-worktree") router.navigate(newWorktreeHref);
+    // From another Workspace's row the sheet is still on its way down as this one comes in.
+    else if (action === "new-worktree") leaveSheetFor(() => router.navigate(newWorktreeHref));
     else if (action === "remove-worktree") removal.start?.();
     else if (action !== null) {
       const worktree = workspace.repository?.worktrees.find(({ path }) => path === action.path);
@@ -714,9 +715,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       sheetUp.current = false;
       switched.current = false;
-      const open = afterSheet.current;
+      const after = afterSheet.current;
       afterSheet.current = null;
-      open?.();
+      if (after?.key === key) after.open();
     },
     closeWorkspaces: () => showSheet(false),
     pickSplit: (side) => setPicking(side !== null && tab !== null ? { tab: tab.id, side } : null),

@@ -124,8 +124,10 @@ function pane(id: string): Pane {
   return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
 }
 
-function workspace(id: string, tabs: Tab[]): Workspace {
-  return { id, name: id, directory: `~/${id}`, terminalSessions: 1, tabs, repository: null };
+function workspace(id: string, tabs: Tab[], inRepository = false): Workspace {
+  const root = `~/${id}`;
+  const repository = inRepository ? { root, worktrees: [{ path: root, name: "main" }] } : null;
+  return { id, name: id, directory: root, terminalSessions: 1, tabs, repository };
 }
 
 const tab = (id: string, ...panes: string[]): Tab => ({
@@ -149,11 +151,12 @@ function fakeClient() {
     connection: ConnectionState,
     tabsOfA = [tab("ta", "a1", "a2")],
     listed = ["a", "b", "c"],
+    inRepositories = false,
   ) => {
     const all = [
-      workspace("a", tabsOfA),
-      workspace("b", [tab("tb", "b1", "b2")]),
-      workspace("c", [tab("tc", "c1", "c2")]),
+      workspace("a", tabsOfA, inRepositories),
+      workspace("b", [tab("tb", "b1", "b2")], inRepositories),
+      workspace("c", [tab("tc", "c1", "c2")], inRepositories),
     ];
     const machine = {
       id,
@@ -266,6 +269,7 @@ async function open(client: MachineClient, url: string) {
       "workspace/[machineId]/[workspaceId]/index": RecordedCanvas,
       "workspace/[machineId]/[workspaceId]/pane/[paneId]": PaneRoute,
       "settings/machines/[machineId]": () => null,
+      "new-worktree/[machineId]/[workspaceId]": () => null,
     },
     { initialUrl: url },
   );
@@ -597,6 +601,21 @@ describe("a switch from the Workspaces sheet", () => {
     const switched = mockDrawn.indexOf("canvas tb under undefined");
     expect(switched).toBeGreaterThanOrEqual(0);
     expect(mockDrawn.slice(switched).filter((each) => each.startsWith("pane a1"))).toEqual([]);
+  });
+
+  // The sheet is a window of its own, still on its way down as the Workspace picked comes in: a
+  // form opened then would be under it.
+  it("opens New Worktree from another Workspace's row over that Workspace, once the sheet has gone", async () => {
+    const machine = fakeClient();
+    await open(machine.client, `/workspace/${machine.id}/a`);
+    await act(async () => machine.publish("connected", undefined, undefined, true));
+    await act(async () => sessions.get("a")!.openWorkspaces());
+    await act(async () => sessions.get("a")!.worktreeMenu(rowOf("a", "b"))!.newWorktree.onPress!());
+    await nextFrame();
+    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
+
+    await act(async () => sessions.get("b")!.sheetGone());
+    expect(screen).toHavePathname(`/new-worktree/${machine.id}/b`);
   });
 
   it("slides the content up for a Workspace listed below, and down for one above", async () => {

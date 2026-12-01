@@ -27,17 +27,19 @@ import {
   size,
   width,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { useRouter } from "expo-router";
+import { useNavigation, useRouter } from "expo-router";
 import { use, useState } from "react";
 import { StyleSheet, View } from "react-native";
 
 import { roundedBorder } from "@/modules/compose-modifiers";
+import type { Pane } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
 import { ScreenHost } from "@/shared/ui/android/screen-host";
 
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
 import { PaneSnapshot } from "./components/android/pane-snapshot";
 import { BarInset } from "./frame-model";
+import { paneOpener } from "./open-pane";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { TILE_TEXT } from "./snapshot";
@@ -61,6 +63,13 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
   const { tab, only } = session;
   const inset = use(BarInset);
   const terminal = useTerminalColors();
+  const router = useRouter();
+  const navigation = useNavigation();
+  // One Pane screen above the canvas, whatever taps come before it is up: see `paneOpener`.
+  const [opens] = useState(paneOpener);
+  const open = (pane: Pane) => {
+    if (opens(navigation.isFocused(), navigation.getState())) router.push(session.paneHref(pane));
+  };
   if (tab === null) return <View style={styles.fill} />;
   if (only !== null) {
     return (
@@ -80,7 +89,7 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
       tab={tab}
       covered={session.settled}
       onEmpty={() => session.pickSplit(null)}
-      renderTile={(props) => <Tile {...props} session={session} />}
+      renderTile={(props) => <Tile {...props} session={session} onOpen={open} />}
     />
   );
 }
@@ -95,10 +104,10 @@ function Tile({
   snapshotHeight,
   nameHidden,
   session,
-}: TileProps & { session: WorkspaceSession }) {
+  onOpen,
+}: TileProps & { session: WorkspaceSession; onOpen: (pane: Pane) => void }) {
   const { pane } = tile;
   const { tab, commands, picking } = session;
-  const router = useRouter();
   const colors = useColors();
   const material = useMaterialColors();
   const terminal = useTerminalColors();
@@ -141,9 +150,7 @@ function Tile({
                 roundedBorder(1, colors.separator, CORNER),
                 combinedClickable({
                   onClick:
-                    picking !== null
-                      ? () => session.split(pane, picking)
-                      : () => router.push(session.paneHref(pane)),
+                    picking !== null ? () => session.split(pane, picking) : () => onOpen(pane),
                   onLongClick: picking === null ? () => setHeld(true) : undefined,
                 }),
                 // TalkBack names the tile by its Pane; the snapshot is hidden from it, and the

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { MachineClient, Workspace, WorktreeContext } from "@/shared/machines/model";
 
+import { expectingTab } from "../grid";
 import { changeGridState, readGridState } from "../grid-store";
 import { EMPTY_FORM, worktreeForm, type Form, type FormState, type WorktreeKind } from "./form";
 
@@ -104,9 +105,8 @@ export function useNewWorktree({
             grid.picks !== seen.picks || grid.used[0] !== seen.used[0]
               ? grid
               : {
-                  ...grid,
+                  ...expectingTab(grid, result.tab, Date.now()),
                   picked: null,
-                  expecting: result.tab,
                   used: [result.tab, ...grid.used],
                 },
           );

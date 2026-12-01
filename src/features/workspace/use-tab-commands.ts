@@ -16,9 +16,12 @@ import { answerCommand, expired, readCommands, toggled, useCommands } from "./co
 import {
   closePaneStep,
   closeTabStep,
+  expectingNone,
+  expectingTab,
   gridView,
   pick,
   revealed,
+  unexpired,
   type GridState,
   type GridView,
 } from "./grid";
@@ -105,13 +108,6 @@ export type TabCommands = {
  * may send the split on a connection of its own, so its list can come later than its answer.
  */
 const UNLISTED_FOR = 2000;
-
-/**
- * How long after the Machine's answer a new Tab may go unlisted and still keep its Worktree
- * showing. A Tab closed on the Machine before this device saw it is never listed: past this, the
- * Workspace shows a Worktree that has Tabs.
- */
-const UNLISTED_TAB_FOR = 5000;
 
 /** `expecting` while the Machine has not answered New Tab yet. */
 const PENDING = "";
@@ -271,24 +267,21 @@ export function useTabCommands({
   const showOpened = useEffectEvent((tab: Tab) => onOpened?.(tab));
   useEffect(() => {
     if (arrived === null) return;
-    updateGrid((grid) => ({ ...grid, expecting: null }));
+    updateGrid(expectingNone);
     showOpened(arrived);
   }, [arrived, updateGrid]);
   // A Tab the Machine answered with and then never lists, as one closed there at once, stops
-  // holding its Worktree, which would show no Tab for as long.
-  const unlisted =
-    state.expecting !== null && state.expecting !== PENDING && arrived === null
-      ? state.expecting
-      : null;
+  // holding its Worktree, which would show no Tab for as long. Its time runs from the answer, kept
+  // with the grid's state, so a Workspace left and shown again does not wait for it from the start.
+  const { until } = state;
   useEffect(() => {
-    if (unlisted === null) return;
+    if (until === null) return;
     const timer = setTimeout(
-      () =>
-        updateGrid((grid) => (grid.expecting === unlisted ? { ...grid, expecting: null } : grid)),
-      UNLISTED_TAB_FOR,
+      () => updateGrid((grid) => unexpired(grid, Date.now())),
+      Math.max(0, until - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [unlisted, updateGrid]);
+  }, [until, updateGrid]);
 
   const change = (next: (local: Local) => Local) =>
     setStored((all) => ({ ...all, [key]: next(all[key] ?? NO_LOCAL) }));
@@ -357,8 +350,8 @@ export function useTabCommands({
   const opened = (result: NewTabResult) =>
     updateGrid((grid) =>
       result.kind === "done"
-        ? { ...remember(grid, result.tab), expecting: result.tab }
-        : { ...grid, expecting: null },
+        ? expectingTab(remember(grid, result.tab), result.tab, Date.now())
+        : expectingNone(grid),
     );
 
   const sendCloseTab = (tab: Tab, asked: boolean) => {
@@ -440,13 +433,13 @@ export function useTabCommands({
   };
 
   const pickWorktree = (worktree: Worktree, again = false) => {
-    const picked = { ...state, picked: worktree.path, expecting: null };
+    const picked = { ...expectingNone(state), picked: worktree.path };
     const hasTabs = gridView(workspace, picked).active?.path === worktree.path;
     if (hasTabs) return updateGrid((grid) => pick(grid, worktree.path));
     // Another New Tab is on its way; the grid keeps waiting for that one.
     if (underway({ command: "switch", worktree })) return;
     const before = state.picked;
-    updateGrid((grid) => ({ ...pick(grid, worktree.path), expecting: PENDING }));
+    updateGrid((grid) => ({ ...pick(grid, worktree.path), expecting: PENDING, until: null }));
     run(
       { command: "switch", worktree },
       () => client.newTab(machineId, workspace, worktree, again),
@@ -455,9 +448,8 @@ export function useTabCommands({
           ? opened(result)
           : // The grid goes back to the Worktree picked before, unless another was picked since.
             updateGrid((grid) => ({
-              ...grid,
+              ...expectingNone(grid),
               picked: grid.picked === worktree.path ? before : grid.picked,
-              expecting: null,
             })),
     );
   };

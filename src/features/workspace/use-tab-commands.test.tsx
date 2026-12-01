@@ -427,6 +427,26 @@ describe("picking a Worktree", () => {
     }
   });
 
+  // The while runs from the Machine's answer, whether the Workspace shows meanwhile or not.
+  it("does not wait again for a new Tab whose while ran out with another Workspace on screen", async () => {
+    jest.useFakeTimers();
+    try {
+      const { result, rerender } = await render({});
+      await act(async () => result.current.pickWorktree({ path: FIX, name: "fix" }));
+      await act(async () => jest.advanceTimersByTime(1000));
+      expect(result.current.grid.active?.name).toBe("fix");
+
+      await rerender({ listed: workspace([idle], "other") });
+      await act(async () => jest.advanceTimersByTime(4500));
+
+      await rerender({ listed: workspace([idle, busy]) });
+      expect(result.current.grid.active?.name).toBe("main");
+      expect(result.current.grid.tabs.map((each) => each.id)).toEqual(["idle", "busy"]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("shows the new Tab that is listed within that while", async () => {
     jest.useFakeTimers();
     try {

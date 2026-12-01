@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import type { MachinesSnapshot } from "@/shared/machines/model";
 
-import { listedState, NO_GRID_STATE, type GridState } from "./grid";
+import { listedState, NO_GRID_STATE, unexpired, type GridState } from "./grid";
 
 /**
  * Each Workspace's grid state, by `machineId/workspaceId`, while the app runs. It outlives the
@@ -16,15 +16,22 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-/** `key`'s grid state now, for a change that waits on the Machine. */
+/**
+ * `key`'s grid state now, for a change that waits on the Machine. A Tab expected past its time is
+ * let go of as the state is read, so a Workspace shown again after that never waits for it anew.
+ */
 export function readGridState(key: string): GridState {
-  return states.get(key) ?? NO_GRID_STATE;
+  const state = states.get(key) ?? NO_GRID_STATE;
+  const now = unexpired(state, Date.now());
+  if (now !== state) states.set(key, now);
+  return now;
 }
 
 /** Changes `key`'s grid state from outside its screen, as New Worktree does once it opens a Tab. */
 export function changeGridState(key: string, change: (state: GridState) => GridState) {
+  // Against what is stored: a Tab let go of here, past its time, is a change to tell of too.
   const before = states.get(key) ?? NO_GRID_STATE;
-  const after = change(before);
+  const after = change(unexpired(before, Date.now()));
   if (after === before) return;
   states.set(key, after);
   listeners.forEach((listener) => listener());
@@ -54,7 +61,7 @@ export function pruneGridStates({ starting, machines }: MachinesSnapshot) {
 export function useGridState(
   key: string,
 ): [GridState, (change: (state: GridState) => GridState) => void] {
-  const state = useSyncExternalStore(subscribe, () => states.get(key) ?? NO_GRID_STATE);
+  const state = useSyncExternalStore(subscribe, () => readGridState(key));
   const update = useCallback(
     (change: (state: GridState) => GridState) => changeGridState(key, change),
     [key],

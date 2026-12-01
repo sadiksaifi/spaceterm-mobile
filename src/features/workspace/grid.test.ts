@@ -5,11 +5,15 @@ import type { Pane, Tab, Workspace } from "@/shared/machines/model";
 import {
   closePaneStep,
   closeTabStep,
+  expectingNone,
+  expectingTab,
   gridView,
   listedState,
   NO_GRID_STATE,
   pick,
   revealed,
+  unexpired,
+  UNLISTED_TAB_FOR,
   used,
   type GridState,
 } from "./grid";
@@ -178,5 +182,30 @@ describe("a Tab a link shows", () => {
     const now = state({ used: ["b", "a"] });
 
     expect(revealed(listed, now, b)).toBe(now);
+  });
+});
+
+describe("a Tab the Machine answered with and has yet to list", () => {
+  const answered = expectingTab(NO_GRID_STATE, "new", 1000);
+
+  it("is expected for a while from the answer", () => {
+    expect(answered).toMatchObject({ expecting: "new", until: 1000 + UNLISTED_TAB_FOR });
+    expect(unexpired(answered, 1000 + UNLISTED_TAB_FOR - 1)).toBe(answered);
+  });
+
+  it("is let go of once that while is past, however long after", () => {
+    expect(unexpired(answered, 1000 + UNLISTED_TAB_FOR)).toMatchObject({
+      expecting: null,
+      until: null,
+    });
+    expect(unexpired(answered, 1000 + 60 * UNLISTED_TAB_FOR).expecting).toBeNull();
+  });
+
+  it("has no time before the Machine's answer, and none once nothing is expected", () => {
+    const pending = { ...NO_GRID_STATE, expecting: "" };
+
+    expect(unexpired(pending, Number.MAX_SAFE_INTEGER)).toBe(pending);
+    expect(expectingNone(answered)).toMatchObject({ expecting: null, until: null });
+    expect(expectingNone(NO_GRID_STATE)).toBe(NO_GRID_STATE);
   });
 });

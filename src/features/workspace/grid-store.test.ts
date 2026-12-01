@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Machine, MachinesSnapshot, Tab, Workspace } from "@/shared/machines/model";
 
-import { NO_GRID_STATE } from "./grid";
+import { expectingTab, NO_GRID_STATE, UNLISTED_TAB_FOR } from "./grid";
 import { changeGridState, pruneGridStates, readGridState } from "./grid-store";
 
 const tab = (id: string): Tab => ({ id, name: id, worktree: null, panes: [] });
@@ -68,5 +68,22 @@ describe("what the grid store lets go of", () => {
     pruneGridStates(snapshot(other, machine("mac-2", { workspaces: [workspace(id, "t1")] })));
 
     expect(readGridState(key).used).toEqual(["t1"]);
+  });
+});
+
+describe("a Tab expected past its time", () => {
+  afterEach(() => vi.useRealTimers());
+
+  // The Workspace was left before the wait ran out: no screen was there to end it.
+  it("is let go of as the state is read, with no Workspace on screen meanwhile", () => {
+    vi.useFakeTimers();
+    const { key } = remembered("mac", "t1");
+    changeGridState(key, (grid) => expectingTab(grid, "new", Date.now()));
+
+    vi.advanceTimersByTime(UNLISTED_TAB_FOR - 1);
+    expect(readGridState(key).expecting).toBe("new");
+
+    vi.advanceTimersByTime(60_000);
+    expect(readGridState(key)).toMatchObject({ expecting: null, until: null, used: ["t1"] });
   });
 });

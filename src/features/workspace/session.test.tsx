@@ -333,6 +333,25 @@ afterEach(() => {
   mockStored = null;
 });
 
+// A Pane screen told to leave asks for its pop on the next frame. A test that ends before that
+// frame has the pop arrive in the test after it, so each test waits for the frames it asked for.
+const nextFrame = globalThis.requestAnimationFrame;
+let frames = 0;
+globalThis.requestAnimationFrame = (run) => {
+  frames += 1;
+  return nextFrame((time) => {
+    frames -= 1;
+    run(time);
+  });
+};
+afterEach(async () => {
+  // Not for ever: a frame asked for under fake timers never comes.
+  for (let waited = 0; frames > 0 && waited < 100; waited += 5) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  frames = 0;
+});
+
 describe("a split from a Pane screen", () => {
   const tabs = [tab("t1", "a1", "a2")];
   const view = { tab: "t1", zoom: { t1: "a1" } };

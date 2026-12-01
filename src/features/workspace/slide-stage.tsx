@@ -1,5 +1,5 @@
 import { use, useEffect, useRef, useState, type ReactNode } from "react";
-import { StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { StyleSheet, View, type ColorValue, type LayoutChangeEvent } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -532,13 +532,22 @@ function measureFrom(from: ViewHandle | null, view: ViewHandle): Promise<Rect | 
 /**
  * The content between the header and the bar, which moves as `ContentSlideProvider` says. It
  * takes no touch while it moves. `page` is a Pane screen's background, which shows around a
- * picture of that screen where it shrinks to less than its tile.
+ * picture of that screen where it shrinks to less than its tile. `under` is the background of the
+ * content under the header, which shows there while a slide is cut off at the header's edge.
  */
-export function SlideStage({ children, page }: { children: ReactNode; page?: string }) {
+export function SlideStage({
+  children,
+  page,
+  under,
+}: {
+  children: ReactNode;
+  page?: string;
+  under?: ColorValue;
+}) {
   const { stage } = use(SlideContext);
   if (stage === null) return children;
   return (
-    <Stage stage={stage} page={page ?? "transparent"}>
+    <Stage stage={stage} page={page ?? "transparent"} under={under ?? "transparent"}>
       {children}
     </Stage>
   );
@@ -547,10 +556,12 @@ export function SlideStage({ children, page }: { children: ReactNode; page?: str
 function Stage({
   stage,
   page,
+  under,
   children,
 }: {
   stage: StageState;
   page: string;
+  under: ColorValue;
   children: ReactNode;
 }) {
   const { slide, layers, active, onStart, onEnd } = stage;
@@ -631,7 +642,8 @@ function Stage({
   };
   // A Workspace switch moves the content up or down, and on iOS the stage runs under the header's
   // glass: what moves is cut off at the header's lower edge, so no text passes through the title
-  // and the status bar.
+  // and the status bar. The content's own background stays behind the header meanwhile, as at
+  // rest, where the content reaches under it.
   const vertical =
     slide?.kind === "slide" && (slide.direction === "up" || slide.direction === "down");
   const top = vertical ? header : 0;
@@ -640,6 +652,7 @@ function Stage({
   // sight or faded, until it is cleared.
   return (
     <StillSource ref={stage.source} style={styles.stage} onLayout={onLayout} collapsable={false}>
+      {vertical && <View style={[styles.above, { height: top, backgroundColor: under }]} />}
       <View style={[styles.window, { top }]} collapsable={false}>
         <View style={[styles.whole, { top: -top }]} collapsable={false}>
           <Animated.View
@@ -735,5 +748,6 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   dim: { backgroundColor: "black" },
   clip: { position: "absolute", overflow: "hidden" },
+  above: { position: "absolute", left: 0, right: 0, top: 0 },
   picture: { position: "absolute", left: 0, top: 0 },
 });

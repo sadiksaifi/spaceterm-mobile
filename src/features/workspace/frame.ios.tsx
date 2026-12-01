@@ -53,6 +53,13 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const menu = moreMenu(session);
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
+  // What the content shows under the header: the Machine's state, a Pane's page, or the canvas,
+  // which has no background of its own.
+  const under = covered
+    ? colors.background
+    : session.zoomed !== null || session.only !== null
+      ? terminal.background
+      : undefined;
 
   // Back cancels Split Right or Split Down rather than leave the Workspace.
   usePreventRemove(picking !== null, () => session.pickSplit(null));
@@ -143,7 +150,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         <SafeAreaProvider style={styles.fill}>
           <Insets status={insets.top} bar={bottom + BAR_HEIGHT}>
             {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
-            <SlideStage page={terminal.background}>
+            <SlideStage page={terminal.background} under={under}>
               <View
                 style={styles.fill}
                 pointerEvents={covered ? "none" : "auto"}

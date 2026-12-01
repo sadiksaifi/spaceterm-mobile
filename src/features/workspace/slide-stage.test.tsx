@@ -121,11 +121,11 @@ function Probe() {
 const canvasShows = () => act(async () => shown.canvasShown());
 const move = (...args: Parameters<ContentSlide["move"]>) => shown.slide!.move(...args);
 
-async function renderStage() {
+async function renderStage(under?: string) {
   const view = await render(
     <ContentSlideProvider>
       <Probe />
-      <SlideStage>
+      <SlideStage under={under}>
         <View />
       </SlideStage>
     </ContentSlideProvider>,
@@ -135,6 +135,7 @@ async function renderStage() {
       nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
     });
   });
+  return view;
 }
 
 beforeEach(() => {
@@ -453,6 +454,42 @@ describe("a slide turned around", () => {
     await runNative();
     expect(mockNative).toEqual(["take", "b", "clear", "take", "a"]);
     expect(mockCurves).toEqual(["from rest"]);
+  });
+});
+
+describe("the header's strip", () => {
+  /** How many views in the tree have the strip's background. */
+  const strips = (view: Awaited<ReturnType<typeof renderStage>>) => {
+    type Node = { props?: { style?: unknown }; children?: unknown[] | null };
+    const count = (node: unknown): number => {
+      if (Array.isArray(node)) return node.reduce((sum: number, each) => sum + count(each), 0);
+      if (node === null || typeof node !== "object") return 0;
+      const { props, children } = node as Node;
+      const styles = [props?.style].flat(3) as ({ backgroundColor?: string } | undefined)[];
+      const own = styles.some((each) => each?.backgroundColor === "#123456") ? 1 : 0;
+      return own + count(children ?? []);
+    };
+    return count(view.toJSON());
+  };
+
+  it("shows the content's background behind the header while a slide is cut off there", async () => {
+    const view = await renderStage("#123456");
+    expect(strips(view)).toBe(0);
+    await act(async () => move("down", () => {}));
+    await runNative();
+    expect(strips(view)).toBe(1);
+
+    await frames();
+    await act(async () => mockEnd(true));
+    await runNative();
+    expect(strips(view)).toBe(0);
+  });
+
+  it("stays away from a slide across, which nothing cuts off", async () => {
+    const view = await renderStage("#123456");
+    await act(async () => move("left", () => {}));
+    await runNative();
+    expect(strips(view)).toBe(0);
   });
 });
 

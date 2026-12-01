@@ -66,6 +66,11 @@ export type ContentSlide = {
    */
   move: (direction: SlideDirection | null, apply: () => boolean | void) => void;
   /**
+   * Keeps the content as it is: a move asked before this one that has yet to change the content
+   * leaves its `apply` unrun, and its picture goes. A move under way goes on.
+   */
+  keep: () => void;
+  /**
    * Runs `apply`, which takes the Pane screen of `pane` away at once, and shrinks a picture of it
    * into the Pane's tile, as the system zooms a Pane screen back into the tile it came from. The
    * picture stays whole until the canvas says it shows, by `useCanvasShown`, and the tile says it
@@ -114,6 +119,7 @@ export const SlideContext = createContext<{
 }>({
   slide: {
     move: (_direction, apply) => void apply(),
+    keep: () => {},
     zoomOut: (_pane, _fit, apply, moved) => {
       apply(false);
       moved?.();

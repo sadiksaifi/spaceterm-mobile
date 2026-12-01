@@ -300,6 +300,13 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           settle(move);
         });
       },
+      keep: () => {
+        const { move, decided } = ask();
+        // Decided at once, as a move that changed the content: every move still to decide stays
+        // unrun. The move under way shows what the content is, so it is not retired.
+        decided(true);
+        settle(move);
+      },
       zoomOut: (pane, fit, apply, onMoved) => {
         const { move, decided } = ask();
         const place = () => {

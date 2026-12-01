@@ -176,9 +176,16 @@ let session: WorkspaceSession;
  * A stage that takes a zoom out's picture and moves it when the test says, by `moves`. `null` for
  * no stage: a zoom out then only takes the Pane screen away.
  */
-let staged: { moves: (() => void) | null } | null = null;
+let staged: { moves: (() => void) | null; waits?: (() => void)[] } | null = null;
 const stagedSlide: ContentSlide = {
-  move: (_direction, apply) => void apply(),
+  // With `waits`, each move waits for its picture until the test takes it; `keep` drops them.
+  move: (_direction, apply) => {
+    if (staged?.waits === undefined) apply();
+    else staged.waits.push(() => void apply());
+  },
+  keep: () => {
+    if (staged?.waits !== undefined) staged.waits.length = 0;
+  },
   zoomOut: (_pane, _fit, apply, moved) => {
     apply(true);
     staged!.moves = moved ?? null;
@@ -862,6 +869,21 @@ describe("a tap on a pill the bar shows selected", () => {
     await settle();
 
     expect(pops()).toHaveLength(0);
+    expect(session.zoomed?.id).toBe("a1");
+  });
+
+  // Tab B's pill, then the selected Tab A's again, before the switch to B has its picture: the
+  // bar showed B selected, so it reports the tap on A as a selection.
+  it("takes back a switch that waits for its picture, and stays on the selected Tab's Pane", async () => {
+    staged = { moves: null, waits: [] };
+    await open(tabs, view);
+    await act(async () => session.switchTab("t2"));
+    await act(async () => session.switchTab("t1"));
+    await act(async () => staged!.waits!.splice(0).forEach((run) => run()));
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(session.tab?.id).toBe("t1");
     expect(session.zoomed?.id).toBe("a1");
   });
 });

@@ -221,6 +221,7 @@ const mockSlide: ContentSlide = {
     if (held === null) apply();
     else held.push(() => void apply());
   },
+  keep: () => {},
   // No picture is taken, so the Pane screen only leaves.
   zoomOut: (_pane, _fit, apply, moved) => {
     apply(false);

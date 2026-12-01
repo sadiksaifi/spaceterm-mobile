@@ -127,8 +127,9 @@ export type WorkspaceSession = {
    */
   split: (source: Pane, side: SplitSide) => void;
   /**
-   * Switches to the bar's Tab of `id`, which slides in from the side its pill is on; the selected
-   * Tab again zooms out of its Pane. Either ends a pending split.
+   * Switches to the bar's Tab of `id`, which slides in from the side its pill is on. The selected
+   * Tab stays as it is, and a switch away from it that has yet to happen does not. Either ends a
+   * pending split.
    */
   switchTab: (id: string) => void;
   /**
@@ -536,10 +537,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const selectTab = (next: Tab) => {
     setPicking(null);
     commands.leaveView();
-    if (next.id === tab?.id) {
-      leaveZoomed();
-      return;
-    }
     setLeaving(null);
     views.select(machineId, workspaceId, next.id);
     commands.select(next);
@@ -547,6 +544,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const switchTab = (id: string) => {
     const next = commands.grid.tabs.find((each) => each.id === id);
     if (next === undefined) return;
+    // The bar shows a pill selected from its tap, so a tap back on the selected Tab's pill comes
+    // while a switch to another waits for its picture. It takes that switch back, and the Tab
+    // stays as it is, zoomed into its Pane too.
+    if (next.id === tab?.id) {
+      setPicking(null);
+      slide.keep();
+      return;
+    }
     const order = commands.grid.tabs.map((each) => each.id);
     slide.move(tabSlide(order, tab?.id ?? null, next.id), () => selectTab(next));
   };

@@ -7,7 +7,7 @@ import {
   useRoute,
 } from "expo-router";
 import { use, useEffect, useEffectEvent, useRef, useState } from "react";
-import { BackHandler, useWindowDimensions } from "react-native";
+import { useWindowDimensions } from "react-native";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 
 import type { EdgeSwipeEvent, EdgeSwipeRef } from "@/modules/edge-swipe";
@@ -154,17 +154,6 @@ export default function PaneRoute() {
   useEffect(() => {
     if (focused) show();
   }, [focused, listed]);
-  // Android's Back zooms out as Zoom Out does, unless the Machine's state covers the screen.
-  const back = useEffectEvent(() => {
-    if (session.view.kind !== "tabs") return false;
-    session.zoomOut();
-    return true;
-  });
-  useEffect(() => {
-    if (process.env.EXPO_OS !== "android" || !focused) return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", back);
-    return () => subscription.remove();
-  }, [focused]);
   // The screen starting in, and there: the header names a Pane that grows out of its tile as it
   // starts, and the canvas draws under it once it is in.
   const moving = useEffectEvent(() => session.paneMoving(paneId));

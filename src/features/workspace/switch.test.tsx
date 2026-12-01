@@ -616,6 +616,42 @@ describe("a switch from the Workspaces sheet", () => {
     expect(screen).toHavePathname("/");
   });
 
+  it("takes the sheet away on Android's Back that comes with the tap on Workspaces", async () => {
+    const machine = fakeClient();
+    await open(machine.client, `/workspace/${machine.id}/a`);
+
+    // Both are in before the sheet's view hears it is asked for.
+    await act(async () => {
+      sessions.get("a")!.openWorkspaces();
+      expect(pressBack()).toBe(true);
+    });
+
+    expect(sessions.get("a")!.sheet).toBe(false);
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+    // The sheet's view never heard of that sheet and reports none gone. The next one opens, and
+    // with none asked for Back leaves the Workspace.
+    await act(async () => sessions.get("a")!.openWorkspaces());
+    expect(sessions.get("a")!.sheet).toBe(true);
+    await act(async () => expect(pressBack()).toBe(true));
+    await act(async () => sessions.get("a")!.sheetGone());
+    await act(async () => void pressBack());
+    expect(screen).toHavePathname("/");
+  });
+
+  it("keeps the Pane screen on Android's Back that comes with the tap on Workspaces", async () => {
+    const machine = fakeClient();
+    await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+
+    await act(async () => {
+      sessions.get("a")!.openWorkspaces();
+      expect(pressBack()).toBe(true);
+    });
+
+    expect(sessions.get("a")!.sheet).toBe(false);
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/a1`);
+    expect(sessions.get("a")!.zoomed?.id).toBe("a1");
+  });
+
   it("reads the screens of each other Workspace's shown Tab as it opens", async () => {
     const machine = fakeClient();
     await openSheet(machine);

@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -243,12 +244,31 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const sheetBack = useRef(false);
   // Whether the sheet is on its way down: closed from here, and not yet reported gone.
   const [sheetGoing, setSheetGoing] = useState(false);
+  // Whether the sheet's own view has been told it is asked for, which it is as the ask renders,
+  // and how things stood before an ask it has not been told of yet.
+  const sheetTold = useRef(false);
+  const beforeAsk = useRef({ up: false, back: false });
   const showSheet = (open: boolean) => {
+    if (open && !sheetAsked.current) {
+      beforeAsk.current = { up: sheetUp.current, back: sheetBack.current };
+    }
     sheetBack.current = open && (sheetBack.current || (sheetUp.current && !sheetAsked.current));
     if (open) sheetUp.current = true;
     sheetAsked.current = open;
     setSheetGoing(!open && sheetUp.current);
     setSheet(open);
+  };
+  /**
+   * Takes back an ask for the sheet that has not rendered, as Android's Back does when it comes
+   * in the same moment as the tap on Workspaces. The sheet's view never heard of that ask, and
+   * will not say the sheet has gone down, so everything stands as it did before it.
+   */
+  const unaskSheet = () => {
+    sheetUp.current = beforeAsk.current.up;
+    sheetBack.current = beforeAsk.current.back;
+    sheetAsked.current = false;
+    setSheetGoing(sheetUp.current);
+    setSheet(false);
   };
   // Whether the sheet was asked for while the person was taking it down: the system says so only
   // once it is gone, so the sheet is still up and asked for until then. It comes up again once
@@ -346,6 +366,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Split Right or Split Down waiting for a Pane, on the canvas of the Tab it started on.
   const [picking, setPicking] = useState<{ tab: string; side: SplitSide } | null>(null);
   const [sheet, setSheet] = useState(false);
+  useLayoutEffect(() => {
+    sheetTold.current = sheet;
+  }, [sheet]);
   // A split from a Tab of one Pane keeps that Pane on the whole page until the new Pane's screen
   // has come in over it, from the side it split to. The canvas of the two never shows on the way:
   // the Machine mostly lists the new Pane before it answers the split. A split that will not bring
@@ -663,34 +686,51 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }, [gone, navigation]),
   );
 
-  // While the Machine's state covers a Pane screen, Android's Back button and gesture leave the
-  // Workspace as the header's Back does, rather than pop the covered Pane screen and its saved zoom.
-  const covered = !connected && focused && !sheet && zoomed != null;
-  useEffect(() => {
-    if (!covered) return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      navigation.goBack();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [covered, navigation]);
-
-  // Android shows the Workspaces sheet in a window of its own, which takes Back some frames after
-  // the sheet is asked for. Back pressed before then comes here. It takes the sheet away, and the
-  // Workspace under it stays. A listener added after the Pane screen's own is asked before it.
+  const zoomOut = () => {
+    setPicking(null);
+    setHeld(null);
+    commands.leaveView();
+    leaveZoomed();
+  };
   const closeWorkspaces = () => {
+    if (sheetAsked.current && !sheetTold.current) return unaskSheet();
     showSheet(false);
     reopenSheet();
   };
-  const backFromSheet = useEffectEvent(closeWorkspaces);
-  useEffect(() => {
-    if (!sheet) return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      backFromSheet();
+  // Android's Back button and gesture, decided in one place for the Workspace on top, from what is
+  // asked and shown as of the last event. The Workspaces sheet is a window of its own, which
+  // takes Back some frames after the sheet is asked for. Until then Back comes here, at the
+  // earliest before the ask has rendered, and takes the sheet away: the Workspace under it stays,
+  // and the Pane screen in it. With no sheet asked for, Back zooms out of a Pane screen as Zoom
+  // Out does. Where the Machine's state covers that screen, Back leaves the Workspace as the
+  // header's Back does, rather than pop the covered screen and its saved zoom. Anything else is
+  // left to the stack.
+  const back = useEffectEvent((): boolean => {
+    if (!navigation.isFocused()) return false;
+    if (sheetAsked.current) {
+      closeWorkspaces();
       return true;
+    }
+    if (showingNow.current == null) return false;
+    if (connected) zoomOut();
+    else navigation.goBack();
+    return true;
+  });
+  useEffect(() => {
+    // The listener added last is asked first. The navigation container adds its own, which pops
+    // a screen, after this effect in the commit a Workspace opened with the app mounts in. Added
+    // once that commit's effects have run, this one is asked before it.
+    let subscription: { remove: () => void } | null = null;
+    let left = false;
+    void Promise.resolve().then(() => {
+      if (left) return;
+      subscription = BackHandler.addEventListener("hardwareBackPress", () => back());
     });
-    return () => subscription.remove();
-  }, [sheet]);
+    return () => {
+      left = true;
+      subscription?.remove();
+    };
+  }, []);
 
   if (view.kind === "gone" || row === null) return null;
 
@@ -719,13 +759,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const canSplit = (source: Pane) =>
     connected && tab !== null && !commands.closing(tab.id) && !commands.closing(source.id);
-
-  const zoomOut = () => {
-    setPicking(null);
-    setHeld(null);
-    commands.leaveView();
-    leaveZoomed();
-  };
 
   const session: WorkspaceSession = {
     machineId,

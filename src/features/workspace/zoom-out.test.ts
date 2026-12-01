@@ -4,6 +4,7 @@ import type { PaneEnter } from "./session";
 import {
   gripped,
   paneTransition,
+  riseShows,
   shownTile,
   shrinkFrame,
   swipeCommits,
@@ -189,5 +190,23 @@ describe("the tile a zoom out lands on", () => {
   it("is none for a tile that is not laid out", () => {
     expect(shownTile(null, stage)).toBeNull();
     expect(shownTile({ x: 0, y: 0, width: 0, height: 0 }, stage)).toBeNull();
+  });
+});
+
+describe("a screen that comes up from below", () => {
+  // A stack of 800 points, the bottom 80 under the bar, a label 400 under the screen's top.
+  const page = { height: 800, bar: 80, ownFrom: 400 };
+
+  it("first shows as its edge passes the bar, over a page of text down to the bar", () => {
+    expect(riseShows({ ...page, coveredTo: 760 })).toBeCloseTo(0.1);
+  });
+
+  it("first shows as its edge reaches the last line, over text that ends above the bar", () => {
+    expect(riseShows({ ...page, coveredTo: 560 })).toBeCloseTo(0.3);
+  });
+
+  it("first shows as its own label passes the bar, over a prompt at the top of the page", () => {
+    expect(riseShows({ ...page, coveredTo: 40 })).toBeCloseTo(0.6);
+    expect(riseShows({ ...page, coveredTo: 0 })).toBeCloseTo(0.6);
   });
 });

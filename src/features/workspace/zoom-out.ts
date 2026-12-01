@@ -174,3 +174,26 @@ export function gripped(hold: Hold, grip: number): Hold {
   "worklet";
   return { x: hold.x * grip, y: hold.y * grip, scale: 1 + (hold.scale - 1) * grip };
 }
+
+/**
+ * How far up its way a screen that comes up from below first changes what shows, as a part of
+ * that way. The screen moves nothing else, and where the page under it is empty its rising edge
+ * does not show. On a stack of `height` whose bottom the bar covers by `bar`, the first change is
+ * the edge reaching `coveredTo`, how far down the page the text under it ends, or what the screen
+ * draws first, `ownFrom` under its top, rising past the bar: whichever comes first.
+ */
+export function riseShows({
+  height,
+  bar,
+  coveredTo,
+  ownFrom,
+}: {
+  height: number;
+  bar: number;
+  coveredTo: number;
+  ownFrom: number;
+}) {
+  const floor = height - bar;
+  const edge = Math.max(Math.min(coveredTo, floor), floor - ownFrom);
+  return 1 - edge / height;
+}

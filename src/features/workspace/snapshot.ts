@@ -27,6 +27,19 @@ export const PANE_TEXT_SCALE = 1.5;
 export const STATE_TEXT = { scale: 1.6, opacity: 0.55 };
 
 /**
+ * How far down its page a snapshot's last line with text ends, drawn as `text` at `scale`: 0 with
+ * no text.
+ */
+export function textBottom(
+  rows: readonly (readonly ScreenRun[])[] | undefined,
+  text: SnapshotText,
+  scale: number,
+) {
+  const last = rows?.findLastIndex((row) => row.some((run) => run.text.trim() !== "")) ?? -1;
+  return last < 0 ? 0 : (text.vertical + (last + 1) * text.lineHeight) * scale;
+}
+
+/**
  * How `run` is colored on the Terminal Theme's `colors`. A platform that draws no `backgrounds`
  * colors a filled run's text with its fill, so a highlight stays visible on the card.
  */

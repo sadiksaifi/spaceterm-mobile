@@ -8,18 +8,26 @@ import {
 } from "expo-router";
 import { use, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useWindowDimensions } from "react-native";
+import { useTransitionProgress } from "react-native-screens";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 
 import type { EdgeSwipeEvent, EdgeSwipeRef } from "@/modules/edge-swipe";
 
 import { useContentSlide, useSliding, type Swipe } from "./content-slide";
-import { HeaderInset } from "./frame-model";
+import { BarInset, HeaderInset } from "./frame-model";
 import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
-import { PANE_TEXT_SCALE } from "./snapshot";
-import { EDGE_SWIPE, paneTransition, swipeCommits, zoomOutWay, type PaneLeaving } from "./zoom-out";
+import { PANE_TEXT_SCALE, SNAPSHOT_TEXT, textBottom, TILE_TEXT } from "./snapshot";
+import {
+  EDGE_SWIPE,
+  paneTransition,
+  riseShows,
+  swipeCommits,
+  zoomOutWay,
+  type PaneLeaving,
+} from "./zoom-out";
 
 type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
 
@@ -29,12 +37,36 @@ type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
  * from anywhere on the screen.
  */
 /**
- * How long after its start a Split Down's screen is some way up: the header names its Pane then.
- * As it starts, the screen is a strip of the page's own color at the bottom, and what showed is
- * whole and still under a header that would name the new Pane. From recordings of the system's
- * slide, where what showed first changed 248 ms after the header on iOS and 131 ms on Android.
+ * How each platform draws a Pane's text on the whole page: on its screen, and as its Tab's `only`
+ * Pane on the canvas.
  */
-const HALF_UP = process.env.EXPO_OS === "ios" ? 250 : 130;
+const PAGE =
+  process.env.EXPO_OS === "ios"
+    ? { text: TILE_TEXT, screen: PANE_TEXT_SCALE, only: PANE_TEXT_SCALE }
+    : { text: SNAPSHOT_TEXT, screen: 2, only: 1.6 };
+
+/**
+ * How long the header takes to draw a name it is told as the stack reports its progress: the word
+ * comes to JS, renders, and the native header draws it, about three frames in all, measured at 20
+ * to 55 ms on recordings. A rising screen covers several lines of text in that time.
+ */
+const HEADER_DRAWS_IN = 45;
+/** A frame at 60 Hz, and the most of its way a slide of 400 ms or more covers in a millisecond. */
+const FRAME = 16;
+const FASTEST = 2 / 400;
+
+/**
+ * How far the native stack says the screen is on its way in, when it says: its transition's own
+ * progress, frame by frame. Outside a native stack's screen there is none.
+ */
+function useWayIn() {
+  try {
+    return useTransitionProgress().progress;
+  } catch {
+    return null;
+  }
+}
+
 const EDGE_ONLY = { unstable_dismissalBoundsRect: { fromLeftEdge: EDGE_SWIPE } };
 
 /**
@@ -169,9 +201,17 @@ export default function PaneRoute() {
   // The system's zoom dims the canvas as it starts and shows the tile's first growth two or three
   // frames on: named as it starts, the Pane would be in the header before anything grew.
   const grows = process.env.EXPO_OS === "ios" && opensFromTile(route);
-  // A screen that comes up from below covers what showed from the bottom, and moves nothing
-  // else: over a page in its own color, nothing shows of it until it is some way up.
-  const rising = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // A Split Down's screen comes up from below and moves nothing else. As it starts it is behind
+  // the bar, and what showed is whole under a header that would name the new Pane already. The
+  // header names it once the screen first changes what shows, by the stack's own word of how far
+  // up it is: see `riseShows`. The screen all the way in names it too, should the stack say
+  // nothing on the way.
+  const wayIn = useWayIn();
+  const rises = enter === "down" && wayIn !== null;
+  const bar = use(BarInset);
+  const { height } = useWindowDimensions();
+  const named = useRef(false);
+  const sample = useRef<{ progress: number; at: number } | null>(null);
   // The system zooms such a screen out by a swipe from the left edge too, with no word to the
   // Workspace but the screen starting out unasked. The view around the screen says, as the
   // finger lifts, whether the swipe was let go short; the stack says so once the screen is back.
@@ -190,8 +230,8 @@ export default function PaneRoute() {
         return;
       }
       if (grows) requestAnimationFrame(() => requestAnimationFrame(moving));
-      else if (enter === "down") rising.current = setTimeout(moving, HALF_UP);
-      else moving();
+      // A screen that comes up from below is named by how far up it is: see `risen`.
+      else if (!rises) moving();
     });
     const ends = navigation.addListener("transitionEnd", (event) => {
       if (!event.data.closing) shownIn();
@@ -203,9 +243,40 @@ export default function PaneRoute() {
       starts();
       ends();
       cancels();
-      clearTimeout(rising.current);
     };
-  }, [navigation, grows, enter]);
+  }, [navigation, grows, rises]);
+  const risen = useEffectEvent((progress: number) => {
+    if (named.current) return;
+    const { screens, named: over, only } = session;
+    // What shows under the rising screen: the Pane it split from, or its Tab's only Pane.
+    const under = over?.id === paneId ? null : (over ?? only);
+    const page = under === null ? PAGE.screen : over === null ? PAGE.only : PAGE.screen;
+    const own = textBottom(screens[paneId]?.rows, PAGE.text, PAGE.screen) > 0;
+    const shows = riseShows({
+      height,
+      bar,
+      coveredTo:
+        header + textBottom(under === null ? undefined : screens[under.id]?.rows, PAGE.text, page),
+      // Its text starts at its top; with none, its Session's state is in the middle of its page.
+      ownFrom: own ? header + PAGE.text.vertical * PAGE.screen : (header + height - bar) / 2,
+    });
+    // Where the screen will be once the header has drawn the name, at the pace it rises now. The
+    // stack's words can come two to a frame, which says nothing of the pace: it is taken over a
+    // frame at least, and looks no further ahead than the screen can rise in that time.
+    const at = performance.now();
+    const last = sample.current;
+    if (last === null || at - last.at >= FRAME) sample.current = { progress, at };
+    const pace = last === null ? 0 : (progress - last.progress) / Math.max(at - last.at, FRAME);
+    const ahead = Math.min(Math.max(0, pace) * HEADER_DRAWS_IN, FASTEST * HEADER_DRAWS_IN);
+    if (progress + ahead < shows) return;
+    named.current = true;
+    moving();
+  });
+  useEffect(() => {
+    if (!rises || wayIn === null) return;
+    const listener = wayIn.addListener(({ value }) => risen(value));
+    return () => wayIn.removeListener(listener);
+  }, [rises, wayIn]);
 
   // A screen the stage's picture takes away has no zoom of the system's to swipe out by. Its
   // swipe moves a picture of it the same way, over the canvas put under the screen meanwhile.

@@ -56,6 +56,74 @@ index 6d3806c8213034310a304287da1e609453d30243..267ecb4a1667085ac50bc29f5d3ea05e
      /**
       * Properties for the modal window behavior.
       */
+diff --git a/ios/BottomSheetView.swift b/ios/BottomSheetView.swift
+index b331018ac492033c951ab5d51add0a98292e0989..32f60138ffe78879d135aa8dc02d14ff42355ade 100644
+--- a/ios/BottomSheetView.swift
++++ b/ios/BottomSheetView.swift
+@@ -111,12 +111,18 @@ struct BottomSheetView: ExpoSwiftUI.View {
+     }
+   }
+ 
++  /// Whether the sheet's content is mounted. The sheet comes up with it only: the content carries the
++  /// sheet's detents, and a sheet presented before them would come up at full height first.
++  private var wanted: Bool {
++    props.isPresented && !(props.children?.withoutSlots().isEmpty ?? true)
++  }
++
+   var body: some View {
+     anchor
+       .sheet(isPresented: $isPresented, onDismiss: {
+         props.onDismiss()
+       }) {
+-        presentedContent
++        presentedContent.background(SheetGoingDown())
+       }
+       .onChange(of: isPresented, perform: { newIsPresented in
+         if props.isPresented == newIsPresented {
+@@ -126,11 +132,41 @@ struct BottomSheetView: ExpoSwiftUI.View {
+           "isPresented": newIsPresented
+         ])
+       })
+-      .onChange(of: props.isPresented) { newValue in
++      .onChange(of: wanted) { newValue in
+         isPresented = newValue
+       }
+       .onAppear {
+-        isPresented = props.isPresented
++        isPresented = wanted
+       }
+   }
+ }
++
++/// Lets touches outside the sheet through once it is on its way down for good. UIKit keeps a sheet's
++/// dimming view, which takes every touch outside the sheet, until the sheet is gone: a tap on what
++/// shows again around it, well before that, would be lost.
++private struct SheetGoingDown: UIViewControllerRepresentable {
++  func makeUIViewController(context: Context) -> Controller { Controller() }
++  func updateUIViewController(_ controller: Controller, context: Context) {}
++
++  final class Controller: UIViewController {
++    private func pass() {
++      guard let sheet = sheetPresentationController else { return }
++      // No dimming view at the height the sheet is at, nor under it.
++      sheet.largestUndimmedDetentIdentifier = sheet.selectedDetentIdentifier ?? sheet.detents.first?.identifier
++    }
++
++    override func viewWillAppear(_ animated: Bool) {
++      super.viewWillAppear(animated)
++      sheetPresentationController?.largestUndimmedDetentIdentifier = nil
++    }
++
++    override func viewWillDisappear(_ animated: Bool) {
++      super.viewWillDisappear(animated)
++      // A drag may still bring the sheet back up: it is going down once the drag ends that way.
++      guard let coordinator = transitionCoordinator, coordinator.isInteractive else { return pass() }
++      coordinator.notifyWhenInteractionChanges { [weak self] context in
++        if !context.isCancelled { self?.pass() }
++      }
++    }
++  }
++}
 diff --git a/src/jetpack-compose/ModalBottomSheet/index.tsx b/src/jetpack-compose/ModalBottomSheet/index.tsx
 index c3225b1d9c7c0636d366203e2b23f536fec9e54e..d11bdf1a23a5cad35c04ee5bbfd08365a4095d33 100644
 --- a/src/jetpack-compose/ModalBottomSheet/index.tsx

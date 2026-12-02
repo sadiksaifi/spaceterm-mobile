@@ -1,5 +1,6 @@
 import Metal
 import UIKit
+import os
 
 /**
  * The held highlight, drawn as a lens of clear glass over the capsule. It shows the names under
@@ -39,11 +40,35 @@ final class Lens: UIView {
   private let device = MTLCreateSystemDefaultDevice()
   private let queue: MTLCommandQueue?
   private var pipeline: MTLRenderPipelineState?
-  /** The names as drawn, four bytes a pixel, and the texture they are copied to. The lens reads
-   * only how much of each pixel a name covers. A symbol in a name draws wrong with no colors. */
+  /** The names as drawn, four bytes a pixel. The lens reads only how much of each pixel a name
+   * covers. A symbol in a name draws wrong with no colors. */
   private var ink: [UInt8] = []
-  private var names: MTLTexture?
+  /** The textures the names are copied to, and the one that has them as last drawn. More than
+   * one, so no texture is written to while a frame that reads it is still being drawn. */
+  private var sheets: [MTLTexture] = []
+  private var current = 0
+  /** How many frames still being drawn read each of `sheets`. */
+  private var reading = OSAllocatedUnfairLock(initialState: [Int]())
+  /** The names `sheets[current]` has, and the frame last shown. A frame like the last is not
+   * drawn again, and names like the last are not copied again. */
+  private var inked: [Mark]?
+  private var shown: Frame?
   private var link: CADisplayLink?
+
+  /** A name as drawn. */
+  private struct Mark: Equatable {
+    var text: NSAttributedString?
+    var frame: CGRect
+    var alpha: CGFloat
+  }
+
+  /** All that a frame's pixels come from. */
+  private struct Frame: Equatable {
+    var wide: Int
+    var high: Int
+    var values: Values?
+    var marks: [Mark]
+  }
 
   override class var layerClass: AnyClass { CAMetalLayer.self }
 
@@ -92,6 +117,7 @@ final class Lens: UIView {
     link?.invalidate()
     link = nil
     isHidden = true
+    shown = nil
   }
 
   override func willMove(toWindow next: UIWindow?) {
@@ -109,24 +135,27 @@ final class Lens: UIView {
     let size = CGSize(width: wide, height: high)
     if layer.contentsScale != scale { layer.contentsScale = scale }
     if layer.drawableSize != size { layer.drawableSize = size }
-    if names?.width != wide || names?.height != high {
+    if sheets.first?.width != wide || sheets.first?.height != high {
       let descriptor = MTLTextureDescriptor.texture2DDescriptor(
         pixelFormat: .rgba8Unorm, width: wide, height: high, mipmapped: false)
-      names = device.makeTexture(descriptor: descriptor)
+      sheets = (0..<3).compactMap { _ in device.makeTexture(descriptor: descriptor) }
+      // A new count: frames still being drawn count down the one their textures had.
+      reading = OSAllocatedUnfairLock(initialState: [Int](repeating: 0, count: sheets.count))
+      current = 0
+      inked = nil
       ink = [UInt8](repeating: 0, count: wide * high * 4)
     }
-    let look = self.look()
-    guard let names, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer()
-    else { return }
-    let pass = MTLRenderPassDescriptor()
-    pass.colorAttachments[0].texture = drawable.texture
-    pass.colorAttachments[0].loadAction = .clear
-    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-    pass.colorAttachments[0].storeAction = .store
-    guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
-    if let look, look.frame.width > 0, look.frame.height > 0 {
-      write(look, scale: scale, to: names)
-      var values = Values(
+    guard !sheets.isEmpty else { return }
+    var look = self.look()
+    if let seen = look?.frame.insetBy(dx: -Self.reach, dy: -Self.reach) {
+      // Only the names the lens can see are drawn.
+      look?.names.removeAll { !$0.frame.intersects(seen) }
+    }
+    if let size = look?.frame.size, size.width <= 0 || size.height <= 0 { look = nil }
+    var values: Values?
+    var marks: [Mark] = []
+    if let look {
+      values = Values(
         center: Self.pixels(CGPoint(x: look.frame.midX, y: look.frame.midY), scale),
         half: Self.pixels(CGPoint(x: look.frame.width / 2, y: look.frame.height / 2), scale),
         capsuleCenter: Self.pixels(CGPoint(x: look.capsule.midX, y: look.capsule.midY), scale),
@@ -138,23 +167,51 @@ final class Lens: UIView {
         glass: Float(min(max(look.glass, 0), 1)),
         scale: Float(scale),
         dark: traitCollection.userInterfaceStyle == .dark ? 1 : 0)
+      marks = look.names.map {
+        Mark(text: $0.label.attributedText, frame: $0.frame, alpha: $0.alpha)
+      }
+    }
+    // A lens that stays shows the frame it has.
+    let frame = Frame(wide: wide, high: high, values: values, marks: marks)
+    guard frame != shown else { return }
+    if let look, marks != inked {
+      // Into a texture no frame still being drawn reads. With none free, the next frame draws.
+      let counts = reading.withLock { $0 }
+      guard let free = sheets.indices.first(where: { counts[$0] == 0 }) else { return }
+      write(look, scale: scale, to: sheets[free])
+      current = free
+      inked = marks
+    }
+    guard let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer() else {
+      return
+    }
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = drawable.texture
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+    pass.colorAttachments[0].storeAction = .store
+    guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+    if var values {
       encoder.setRenderPipelineState(pipeline)
       encoder.setFragmentBytes(&values, length: MemoryLayout<Values>.stride, index: 0)
-      encoder.setFragmentTexture(names, index: 0)
+      encoder.setFragmentTexture(sheets[current], index: 0)
       encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+      let (reading, sheet) = (self.reading, current)
+      reading.withLock { $0[sheet] += 1 }
+      buffer.addCompletedHandler { _ in reading.withLock { $0[sheet] -= 1 } }
     }
     encoder.endEncoding()
     buffer.commit()
     buffer.waitUntilScheduled()
     drawable.present()
+    shown = frame
     isHidden = false
   }
 
-  /** Draws the names the lens can see into the texture, each where it is. */
+  /** Draws the look's names into the texture, each where it is. */
   private func write(_ look: Look, scale: CGFloat, to texture: MTLTexture) {
     let wide = texture.width
     let high = texture.height
-    let seen = look.frame.insetBy(dx: -Self.reach, dy: -Self.reach)
     ink.withUnsafeMutableBytes { bytes in
       guard let base = bytes.baseAddress else { return }
       memset(base, 0, bytes.count)
@@ -166,7 +223,7 @@ final class Lens: UIView {
         context.translateBy(x: 0, y: CGFloat(high))
         context.scaleBy(x: scale, y: -scale)
         UIGraphicsPushContext(context)
-        for name in look.names where name.frame.intersects(seen) {
+        for name in look.names {
           context.setAlpha(name.alpha)
           name.label.drawText(in: name.frame)
         }
@@ -183,7 +240,7 @@ final class Lens: UIView {
   }
 
   /** The shader's `Look`, field for field. */
-  private struct Values {
+  private struct Values: Equatable {
     var center: SIMD2<Float>
     var half: SIMD2<Float>
     var capsuleCenter: SIMD2<Float>

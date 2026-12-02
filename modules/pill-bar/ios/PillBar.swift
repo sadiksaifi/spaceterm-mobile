@@ -123,6 +123,13 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   /** Whether the trailing action was taken from its pill and what it adds has yet to come. The
    * pill stays and has the highlight until then. */
   private var pending = false
+  /** The pill that took the highlight from the trailing action's pill, until the selection
+   * follows. It may be another's pill, so the highlight goes back if the selection does not. */
+  private var adopted: String?
+  /** Counts the trailing action's takings from its pill. */
+  private var takes = 0
+  /** The lens's shape as last cut out of the row's names. */
+  private var cut: CGRect?
   /** Whether the lens is on its way down to the highlight's place, which may still move. */
   private var landing = false
   /** Each name's width in the font it was measured in. */
@@ -176,6 +183,11 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       let aim = min(abs(x - last.x) / passed / 5000, 0.14)
       rate += (320 * (aim - amount) - 22 * rate) * passed
       amount = min(max(amount + rate * passed, -0.05), 0.2)
+      // At rest once it is too small to see, so a still lens is the same from frame to frame.
+      if aim == 0, abs(amount) < 0.0005, abs(rate) < 0.01 {
+        amount = 0
+        rate = 0
+      }
       return amount
     }
   }
@@ -269,11 +281,15 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         // What the action adds takes the highlight from the action's pill, also when the
         // selection has yet to follow.
         pending = false
-        if next.selected == last.selected { lit = new.key }
+        if next.selected == last.selected {
+          lit = new.key
+          adopted = new.key
+        }
       } else if fresh || next.selected != last.selected || next.trailing?.disabled != false {
         pending = false
       }
     }
+    if let adopted, next.selected != last.selected || lit != adopted { self.adopted = nil }
     if let hold, fresh || !next.items.contains(where: { $0.key == hold.from }) { drop(picking: false) }
     // Before the bar has a size, its first layout places everything.
     guard laid != .zero else { return }
@@ -576,11 +592,18 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
    */
   private func activate(_ key: String) {
     guard key != lit else {
-      if key == content.selected { onReselect(key) }
+      if key == content.selected {
+        onReselect(key)
+      } else if key == adopted {
+        // Highlighted on a guess, which the tap makes a pick.
+        adopted = nil
+        onSelect(key)
+      }
       return
     }
     lit = key
     pending = false
+    adopted = nil
     onSelect(key)
     guard hold == nil else { return }
     move {
@@ -597,12 +620,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     case .began:
       lift(at: point)
     case .changed:
-      guard let start = hold?.start else { return }
-      hold?.now = point
-      if hold?.moved == false,
-        abs(point.x - start.x) >= Self.slop || abs(point.y - start.y) >= Self.slop
-      {
-        hold?.moved = true
+      guard hold != nil else { return }
+      if finger(at: point) {
         widen()
         // The lens comes under the finger from wherever the widening capsule took its pill.
         UIView.animate(
@@ -614,10 +633,26 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       }
       push()
     case .ended:
+      // Where the finger lifts decides, which may be off where it last moved to.
+      if hold != nil {
+        _ = finger(at: point)
+        track()
+      }
       drop(picking: true)
     default:
       drop(picking: false)
     }
+  }
+
+  /** Takes the held finger's place. Returns whether this move is the one that makes it a drag. */
+  private func finger(at point: CGPoint) -> Bool {
+    guard let start = hold?.start else { return false }
+    hold?.now = point
+    guard hold?.moved == false,
+      abs(point.x - start.x) >= Self.slop || abs(point.y - start.y) >= Self.slop
+    else { return false }
+    hold?.moved = true
+    return true
   }
 
   /** Lifts the highlight into the lens under a finger that landed on it. */
@@ -761,19 +796,26 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     if picking, hold.acts {
       // The lens lands on the action's pill, which keeps the highlight for what the action adds.
       pending = true
+      adopted = nil
+      takes += 1
+      let take = takes
       onTrailing()
       offset = nil
+      // The selection says what the action added. Without its word, the highlight goes back.
       DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [weak self] in
-        guard let self, self.pending, self.turns == turn else { return }
+        guard let self, self.takes == take, self.pending || self.adopted != nil else { return }
         self.pending = false
+        if self.lit == self.adopted { self.lit = self.content.selected }
+        self.adopted = nil
         self.move {
           self.layout()
-          self.center()
+          if self.hold == nil { self.center() }
         }
       }
     } else if picking, !hold.moved {
       // A tap on the highlighted pill is its own event; a drag, even back to the pill, is not.
-      if lit == content.selected { onReselect(lit) }
+      // Nor is a tap on a pill the selection left while it was held.
+      if hold.from == lit, lit == content.selected { onReselect(lit) }
     } else if picking, keys.contains(hold.over) {
       if hold.over != lit {
         lit = hold.over
@@ -804,6 +846,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     landing = false
     lens.stop()
     line.layer.mask = nil
+    cut = nil
   }
 
   /**
@@ -821,17 +864,20 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let spare = CGSize(width: frame.width * more / 2, height: -frame.height * more / 6)
     frame = frame.insetBy(dx: -spare.width, dy: -spare.height)
     let shape = at.convert(at.bounds, to: row).insetBy(dx: -spare.width, dy: -spare.height)
-    let path = CGMutablePath()
-    path.addRect(row.bounds.insetBy(dx: -1000, dy: -1000))
-    let round = min(shape.width, shape.height) / 2
-    if round > 0 { path.addRoundedRect(in: shape, cornerWidth: round, cornerHeight: round) }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    hole.path = path
-    // From the lens's first frame its names take over from the row's, which they match until
-    // the lens grows.
-    if line.layer.mask !== hole { line.layer.mask = hole }
-    CATransaction.commit()
+    if shape != cut || line.layer.mask !== hole {
+      let path = CGMutablePath()
+      path.addRect(row.bounds.insetBy(dx: -1000, dy: -1000))
+      let round = min(shape.width, shape.height) / 2
+      if round > 0 { path.addRoundedRect(in: shape, cornerWidth: round, cornerHeight: round) }
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      hole.path = path
+      // From the lens's first frame its names take over from the row's, which they match until
+      // the lens grows.
+      if line.layer.mask !== hole { line.layer.mask = hole }
+      CATransaction.commit()
+      cut = shape
+    }
 
     let zoom = place.zoom
     // Each as much as its pill shows now. The trailing action's pill, faint in the row, shows

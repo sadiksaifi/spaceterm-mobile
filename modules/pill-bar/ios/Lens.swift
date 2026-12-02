@@ -20,10 +20,10 @@ final class Lens: UIView {
     var zoom: CGFloat
     /** How far the lens is lifted, from 0 to 1: how much its rim bends. */
     var lift: CGFloat
-    /** How much of the glass shows, from 0 to 1. The names show in full. */
+    /** How much of the glass shows, from 0 to 1. The names do not fade with it. */
     var glass: CGFloat
-    /** The row's names and where each is. */
-    var names: [(label: UILabel, frame: CGRect)]
+    /** The row's names, where each is, and how much of each shows, from 0 to 1. */
+    var names: [(label: UILabel, frame: CGRect, alpha: CGFloat)]
   }
 
   /** How far past the bar the lens can draw. */
@@ -39,7 +39,8 @@ final class Lens: UIView {
   private let device = MTLCreateSystemDefaultDevice()
   private let queue: MTLCommandQueue?
   private var pipeline: MTLRenderPipelineState?
-  /** The names' coverage, a byte a pixel, and the texture it is copied to. */
+  /** The names as drawn, four bytes a pixel, and the texture they are copied to. The lens reads
+   * only how much of each pixel a name covers. A symbol in a name draws wrong with no colors. */
   private var ink: [UInt8] = []
   private var names: MTLTexture?
   private var link: CADisplayLink?
@@ -110,9 +111,9 @@ final class Lens: UIView {
     if layer.drawableSize != size { layer.drawableSize = size }
     if names?.width != wide || names?.height != high {
       let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-        pixelFormat: .r8Unorm, width: wide, height: high, mipmapped: false)
+        pixelFormat: .rgba8Unorm, width: wide, height: high, mipmapped: false)
       names = device.makeTexture(descriptor: descriptor)
-      ink = [UInt8](repeating: 0, count: wide * high)
+      ink = [UInt8](repeating: 0, count: wide * high * 4)
     }
     let look = self.look()
     guard let names, let drawable = layer.nextDrawable(), let buffer = queue.makeCommandBuffer()
@@ -158,20 +159,22 @@ final class Lens: UIView {
       guard let base = bytes.baseAddress else { return }
       memset(base, 0, bytes.count)
       if let context = CGContext(
-        data: base, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: wide,
-        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
+        data: base, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: wide * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
       {
         context.translateBy(x: 0, y: CGFloat(high))
         context.scaleBy(x: scale, y: -scale)
         UIGraphicsPushContext(context)
         for name in look.names where name.frame.intersects(seen) {
+          context.setAlpha(name.alpha)
           name.label.drawText(in: name.frame)
         }
         UIGraphicsPopContext()
       }
       texture.replace(
         region: MTLRegionMake2D(0, 0, wide, high), mipmapLevel: 0, withBytes: base,
-        bytesPerRow: wide)
+        bytesPerRow: wide * 4)
     }
   }
 
@@ -279,7 +282,7 @@ final class Lens: UIView {
         past += share * gone;
         brim += share * saturate(1.0 - abs(out) / (0.5 * point));
         float2 q = at + grown + curved * (1.0 + rainbow * hue);
-        ink += share * names.sample(pick, q / look.size).r * (1.0 - gone);
+        ink += share * names.sample(pick, q / look.size).a * (1.0 - gone);
         total += share;
       }
       ink /= total;

@@ -10,6 +10,11 @@ import UIKit
  * finger near either side of the capsule scrolls the row toward that side. The pill under the
  * lens is picked and centered when the finger lifts. `Lens` draws the lens.
  *
+ * While the held capsule has the buttons' room, the trailing button's action lies at the row's
+ * end as a pill of its symbol. A finger that comes onto that pill takes the lens there in one
+ * jump, and lifting there does what a tap on the button does. The highlight then stays on that
+ * pill until the pill the action adds takes its place.
+ *
  * Every view lies where `layout()` puts it, from the content, the bar's size, and the held finger.
  * A change is that layout inside one spring. Springs add up, so a change that comes while another
  * is under way bends the motion and starts nothing over.
@@ -73,6 +78,13 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   private static let stay: TimeInterval = 0.15
   /** A touch that moves less than this is a tap. */
   private static let slop: CGFloat = 10
+  /** How far onto the trailing action's pill a finger comes before the lens jumps there, and how
+   * far off it before the lens jumps back. */
+  private static let latch: CGFloat = 6
+  /** How much of the trailing action's pill shows beside the lens. In the lens it shows in full. */
+  private static let faint: CGFloat = 0.55
+  /** How long the highlight stays on the trailing action's pill for what the action adds. */
+  private static let patience: TimeInterval = 2
 
   private let leading = SideButton()
   private let trailing = SideButton()
@@ -91,9 +103,13 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   private let float = UIView()
   private let place = Place()
   private let lens = Lens()
+  /** The trailing button's action as a pill at the row's end, while held. */
+  private lazy var extra = PillView(font: font) {}
   private let tap = UITapGestureRecognizer()
   private let press = UILongPressGestureRecognizer()
   private let feedback = UISelectionFeedbackGenerator()
+  /** For the lens's jump onto the trailing action's pill. */
+  private let thud = UIImpactFeedbackGenerator(style: .medium)
 
   private var content = Content()
   /** The highlighted pill: the selection, or a pill picked a moment ago that it has yet to follow. */
@@ -102,6 +118,13 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   /** The pills laid out now and where, in the row's points. */
   private var keys: [String] = []
   private var frames: [CGRect] = []
+  /** Where the trailing action's pill lies in the row, while it does. */
+  private var added: CGRect?
+  /** Whether the trailing action was taken from its pill and what it adds has yet to come. The
+   * pill stays and has the highlight until then. */
+  private var pending = false
+  /** Whether the lens is on its way down to the highlight's place, which may still move. */
+  private var landing = false
   /** Each name's width in the font it was measured in. */
   private var measured: [String: CGFloat] = [:]
   private var hold: Hold?
@@ -132,6 +155,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     var moved = false
     /** Whether the capsule has taken the buttons' room: once the finger moves or stays. */
     var wide = false
+    /** Whether the lens is on the trailing action's pill. */
+    var acts = false
   }
 
   /**
@@ -181,6 +206,10 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     float.isUserInteractionEnabled = false
     hole.fillRule = .evenOdd
     place.alpha = 0
+    // The button is the action's control for assistive technologies.
+    extra.isAccessibilityElement = false
+    extra.isUserInteractionEnabled = false
+    extra.alpha = 0
     lens.look = { [weak self] in self?.sight() }
 
     addSubview(glass)
@@ -188,6 +217,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     pane.addSubview(scroll)
     scroll.addSubview(fill)
     scroll.addSubview(line)
+    line.addSubview(extra)
     addSubview(float)
     float.addSubview(place)
     addSubview(leading)
@@ -233,6 +263,17 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     leading.side = next.leading
     trailing.side = next.trailing
     let fresh = next.row != last.row
+    if pending {
+      let had = Set(last.items.map(\.key))
+      if let new = next.items.last(where: { !had.contains($0.key) }), !fresh {
+        // What the action adds takes the highlight from the action's pill, also when the
+        // selection has yet to follow.
+        pending = false
+        if next.selected == last.selected { lit = new.key }
+      } else if fresh || next.selected != last.selected || next.trailing?.disabled != false {
+        pending = false
+      }
+    }
     if let hold, fresh || !next.items.contains(where: { $0.key == hold.from }) { drop(picking: false) }
     // Before the bar has a size, its first layout places everything.
     guard laid != .zero else { return }
@@ -334,7 +375,11 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let names = items.map { width(of: $0.name, in: font) }
     // The pills lie clear of the capsule's ends by the highlight's room there.
     let margin = Self.inset + Self.spill
-    let row = max(box.width - 2 * margin, 0)
+    // The trailing action's pill takes its width from the row's end: while the capsule is wide,
+    // and while what the action adds is awaited.
+    let action = wide || pending ? content.trailing.flatMap { $0.disabled ? nil : $0 } : nil
+    let acting = action.map { extra.show(symbol: $0.symbol, font: font) + 2 * Self.pad }
+    let row = max(box.width - 2 * margin - (acting ?? 0), 0)
     // The widest a pill grows: the row at rest less a peek of a pill on each side, so the pills
     // keep their widths while held. Never under half the row, so a narrow one still shows a name.
     let resting = max(rest.width - 2 * margin, 0)
@@ -343,7 +388,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     // highlight's room at the ends is the names' to use. Otherwise each takes its own width, cut
     // to `widest` and to the row.
     let cut = names.map { min($0 + 2 * Self.pad, widest, row) }
-    let share = max(box.width - 2 * Self.inset, 0) / CGFloat(max(cut.count, 1))
+    let share = max(box.width - 2 * Self.inset - (acting ?? 0), 0) / CGFloat(max(cut.count, 1))
     let shares = cut.allSatisfy { $0 <= share }
     let widths = shares ? cut.map { _ in row / CGFloat(cut.count) } : cut
     var x = margin
@@ -352,6 +397,25 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       return CGRect(x: x, y: Self.inset, width: width, height: max(high - 2 * Self.inset, 0))
     }
     keys = items.map(\.key)
+    if let acting, !frames.isEmpty {
+      let frame = CGRect(x: x, y: Self.inset, width: acting, height: max(high - 2 * Self.inset, 0))
+      // It comes in at its place.
+      if added == nil {
+        UIView.performWithoutAnimation { extra.place(frame, text: acting - 2 * Self.pad) }
+      }
+      extra.place(frame, text: acting - 2 * Self.pad)
+      extra.alpha = pending ? 1 : Self.faint
+      added = frame
+      x += acting
+    } else {
+      // Quickly, so it is gone before the pill that takes its place has come in.
+      if added != nil {
+        UIView.animate(withDuration: 0.1, delay: 0, options: .beginFromCurrentState) {
+          self.extra.alpha = 0
+        }
+      }
+      added = nil
+    }
     scroll.contentSize = CGSize(width: x + margin, height: high)
     line.frame = CGRect(origin: .zero, size: scroll.contentSize)
 
@@ -391,13 +455,22 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     }
     scroll.accessibilityElements = items.compactMap { pills[$0.key] }
 
-    if let index = keys.firstIndex(of: hold?.over ?? lit) {
+    if pending, hold == nil, let added {
+      fill.isHidden = false
+      fill.frame = added.insetBy(dx: -Self.spill, dy: 0)
+    } else if let index = keys.firstIndex(of: hold?.over ?? lit) {
       fill.isHidden = false
       fill.frame = spot(index)
     } else {
       fill.isHidden = true
     }
-    if hold != nil { track() }
+    if hold != nil {
+      track()
+    } else if landing, !fill.isHidden {
+      // A lens on its way down lands where the highlight is now.
+      place.center = CGPoint(x: fill.frame.midX, y: bounds.height / 2)
+      place.resize(fill.frame.size)
+    }
   }
 
   /** Where the highlight lies on the pill at `index`: past it at either side. */
@@ -431,6 +504,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
 
   /** Brings the highlighted pill to the middle, as far as the row's ends allow. */
   private func center() {
+    // The trailing action's pill, at the row's end, while it has the highlight.
+    if pending, added != nil { return slide(to: end) }
     guard let index = keys.firstIndex(of: lit) else { return slide(to: 0) }
     slide(to: frames[index].midX - scroll.bounds.width / 2)
   }
@@ -505,6 +580,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       return
     }
     lit = key
+    pending = false
     onSelect(key)
     guard hold == nil else { return }
     move {
@@ -551,6 +627,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let frame = spot(index)
     let middle = CGPoint(x: frame.midX, y: bounds.height / 2)
     turns += 1
+    pending = false
+    landing = false
     UIView.performWithoutAnimation {
       place.center = middle
       place.resize(frame.size)
@@ -562,6 +640,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       start: point, now: point, from: lit, over: lit,
       grab: point.x - (rest.minX + frame.midX - offset), origin: offset, base: offset - rest.minX)
     feedback.prepare()
+    thud.prepare()
     // A lens that cannot draw leaves the highlight as it is, to move from pill to pill.
     if lens.ready {
       stretch = Stretch()
@@ -609,6 +688,31 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     else { return }
     let offset = hold.wide ? clamped(hold.base + hold.scrolled) : hold.origin
     if scroll.contentOffset.x != offset { scroll.contentOffset.x = offset }
+
+    // A finger that comes onto the trailing action's pill takes the lens there in one jump, and
+    // one that comes off it takes the lens back under it.
+    let finger = hold.now.x - box.minX + offset
+    let acts =
+      hold.moved
+      && added.map { finger > $0.minX + (hold.acts ? -Self.latch : Self.latch) } == true
+    if acts != hold.acts {
+      self.hold?.acts = acts
+      if acts { thud.impactOccurred() } else { feedback.selectionChanged() }
+      feedback.prepare()
+      thud.prepare()
+      UIView.animate(
+        springDuration: 0.3, bounce: 0.32, options: [.allowUserInteraction, .beginFromCurrentState]
+      ) { self.track() }
+      return
+    }
+    if acts, let added {
+      let frame = added.insetBy(dx: -Self.spill, dy: 0)
+      place.center = CGPoint(x: frame.midX, y: bounds.height / 2)
+      place.resize(CGSize(width: frame.width + Self.grow, height: frame.height + Self.grow))
+      UIView.performWithoutAnimation { fill.frame = frame }
+      return
+    }
+
     let under = hold.now.x - hold.grab - box.minX + offset
     var middle = min(max(hold.moved ? under : frames[from].midX, first.midX), last.midX)
     var span = self.span(at: middle)
@@ -627,14 +731,12 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     place.center = shown
     place.resize(size)
 
+    UIView.performWithoutAnimation { fill.frame = spot(span.over) }
     let over = keys[span.over]
     guard over != hold.over else { return }
     self.hold?.over = over
     feedback.selectionChanged()
     feedback.prepare()
-    UIView.performWithoutAnimation {
-      if let index = keys.firstIndex(of: over) { fill.frame = spot(index) }
-    }
   }
 
   /** The pill a lens with its middle at `x` of the row is over, and its width there: between the
@@ -654,7 +756,22 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     ticker?.invalidate()
     ticker = nil
     var offset: CGFloat? = hold.origin
-    if picking, !hold.moved {
+    turns += 1
+    let turn = turns
+    if picking, hold.acts {
+      // The lens lands on the action's pill, which keeps the highlight for what the action adds.
+      pending = true
+      onTrailing()
+      offset = nil
+      DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [weak self] in
+        guard let self, self.pending, self.turns == turn else { return }
+        self.pending = false
+        self.move {
+          self.layout()
+          self.center()
+        }
+      }
+    } else if picking, !hold.moved {
       // A tap on the highlighted pill is its own event; a drag, even back to the pill, is not.
       if lit == content.selected { onReselect(lit) }
     } else if picking, keys.contains(hold.over) {
@@ -664,16 +781,10 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       }
       offset = nil
     }
-    turns += 1
-    let turn = turns
+    landing = true
     spring {
       self.layout()
       if let offset { self.slide(to: offset) } else { self.center() }
-      if let index = self.keys.firstIndex(of: self.lit) {
-        let frame = self.spot(index)
-        self.place.center = CGPoint(x: frame.midX, y: self.bounds.height / 2)
-        self.place.resize(frame.size)
-      }
       self.place.magnify(1)
     }
     // The glass gives way to the fill once the lens has shrunk onto the pill, where its names
@@ -690,6 +801,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
 
   /** Ends the lens's drawing and gives the names back to the row. */
   private func land() {
+    landing = false
     lens.stop()
     line.layer.mask = nil
   }
@@ -722,10 +834,16 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     CATransaction.commit()
 
     let zoom = place.zoom
-    let names = keys.compactMap { key -> (label: UILabel, frame: CGRect)? in
-      guard let label = pills[key]?.label, let shown = label.layer.presentation() else {
+    // Each as much as its pill shows now. The trailing action's pill, faint in the row, shows
+    // in full.
+    let names = (keys.compactMap { pills[$0] } + [extra]).compactMap {
+      pill -> (label: UILabel, frame: CGRect, alpha: CGFloat)? in
+      let label = pill.label
+      guard let shown = label.layer.presentation(), let whole = pill.layer.presentation() else {
         return nil
       }
+      let alpha = CGFloat(whole.opacity) / (pill === extra ? Self.faint : 1)
+      guard alpha > 0.01 else { return nil }
       // The name as laid out, where its middle is now.
       let middle = shown.convert(CGPoint(x: shown.bounds.midX, y: shown.bounds.midY), to: onto)
       let size = label.bounds.size
@@ -733,7 +851,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         label,
         CGRect(
           x: middle.x - size.width / 2, y: middle.y - size.height / 2, width: size.width,
-          height: size.height)
+          height: size.height),
+        min(alpha, 1)
       )
     }
     return Lens.Look(
@@ -836,6 +955,18 @@ private final class PillView: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
+  }
+
+  /** Shows an SF Symbol in place of a name, for a pill that is an action. Returns its width. */
+  func show(symbol: String, font: UIFont) -> CGFloat {
+    let text = NSMutableAttributedString()
+    let size = UIImage.SymbolConfiguration(font: font)
+    if let image = UIImage(systemName: symbol, withConfiguration: size) {
+      text.append(NSAttributedString(attachment: NSTextAttachment(image: image)))
+    }
+    text.addAttribute(.font, value: font, range: NSRange(location: 0, length: text.length))
+    if label.attributedText != text { label.attributedText = text }
+    return ceil(text.size().width)
   }
 
   /** Lies at `frame` in the row, with its name `text` wide in the middle. */

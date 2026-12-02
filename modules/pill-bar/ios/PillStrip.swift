@@ -5,19 +5,27 @@ import UIKit
  * The pills as the system's tab bar, so the highlight is the system's own: a touch and hold lifts
  * it into the lens that magnifies and bends what it passes over, as in the system's apps. The tab
  * bar cannot scroll, so a row too wide for the capsule sits in a scroll view, and a finger holding
- * the lens near either side scrolls the row toward that side.
+ * the lens near either side scrolls the row toward that side. The strip lies under the buttons
+ * beside the capsule and keeps clear of them at rest; while the lens is held it takes their room.
  */
 struct PillStrip: UIViewRepresentable {
   var pills: [Pill]
   var selected: String
+  /** The room the buttons take at either end at rest. */
+  var leading: CGFloat
+  var trailing: CGFloat
   var onSelect: (String) -> Void
   var onReselect: (String) -> Void
+  /** The lens lifted under a finger, or came to rest. */
+  var onHold: (Bool) -> Void
 
   func makeUIView(context: Context) -> StripView { StripView() }
 
   func updateUIView(_ view: StripView, context: Context) {
     view.onSelect = onSelect
     view.onReselect = onReselect
+    view.onHold = onHold
+    view.rooms = StripView.Rooms(leading: leading, trailing: trailing)
     view.show(pills.map { StripView.Item(key: $0.key, name: $0.name) }, selected: selected)
   }
 }
@@ -26,6 +34,11 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   struct Item: Equatable {
     var key: String
     var name: String
+  }
+
+  struct Rooms: Equatable {
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
   }
 
   /** The capsule's height, which the tab bar draws its glass to. */
@@ -37,24 +50,34 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   /** The space around a name in its tab, and around the tabs in the glass. */
   private static let padding: CGFloat = 44
   private static let inset: CGFloat = 4
-  /** How far the lens stands past the capsule at its top and bottom. */
-  private static let overhang: CGFloat = 12
+  /** How far past the capsule the lifted lens may show, and how far past its own frame it draws. */
+  private static let reach: CGFloat = 24
+  private static let rim: CGFloat = 3
   /** How much of the pills beside the widest pill shows at rest, on each side of it. */
   private static let peek: CGFloat = 44
   /** Near this distance from either side of the capsule, a held lens scrolls the row. */
   private static let edge: CGFloat = 44
   /** How fast the row scrolls with the finger at the capsule's side, in points a second. */
   private static let speed: CGFloat = 520
+  /** The spring the capsule takes and gives back the buttons' room with. */
+  private static let response: CGFloat = 0.34
+  private static let damping: CGFloat = 0.78
 
   var onSelect: (String) -> Void = { _ in }
   var onReselect: (String) -> Void = { _ in }
+  var onHold: (Bool) -> Void = { _ in }
+  var rooms = Rooms() {
+    didSet { if rooms != oldValue { setNeedsLayout() } }
+  }
 
-  private let window_ = UIView()
+  /** Holds the row and cuts it to the capsule. */
+  private let stage = UIView()
   private let scroll = UIScrollView()
   private let bar = UITabBar()
   private let touch = Touch()
   private let edges = CAShapeLayer()
-  private var link: CADisplayLink?
+  /** Runs each frame while the lens is held, the capsule changes width, or the pick centers. */
+  private var ticker: CADisplayLink?
   /** The row coasting after a swipe. */
   private var glide: CADisplayLink?
   /** The row's offset when the touch came down. */
@@ -64,26 +87,34 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   /** The pill the bar highlights: the selection, or a pill a tap or the lens picked since. */
   private var lit = ""
   private var selected = ""
-  /** The titles the bar shows, cut to fit. */
+  /** The titles the bar shows, cut to fit, and the width of the row that shows each whole. */
   private var titles: [String] = []
+  private var natural: CGFloat = 0
+  /** Whether the row is wider than the capsule, so it scrolls. */
+  private var scrolls = false
   /** Whether the row has been scrolled to the highlight once it laid out. */
   private var placed = false
   /** Whether the row scrolls the highlight into view once it lays out, and with what motion. */
   private var recenter: Bool?
   /** Whether the touch now came down on the highlighted tab, so it moves the lens. */
   private var holding = false
+  /** How much of the buttons' room the capsule has taken, from 0 at rest to 1, and how fast that
+   * changes. */
+  private var taken: CGFloat = 0
+  private var taking: CGFloat = 0
+  /** Whether the row is moving the highlight to the capsule's middle. */
+  private var centering = false
+  private weak var lens: UIView?
+  private weak var platter: UIView?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(window_)
-    window_.addSubview(scroll)
+    addSubview(stage)
+    stage.addSubview(scroll)
     scroll.addSubview(bar)
     scroll.showsHorizontalScrollIndicator = false
     scroll.showsVerticalScrollIndicator = false
     scroll.clipsToBounds = false
-    scroll.alwaysBounceHorizontal = false
-    // A touch reaches the tabs at once, so the lens lifts without waiting to see if the row scrolls.
-    scroll.delaysContentTouches = false
     scroll.contentInsetAdjustmentBehavior = .never
     // The row's own drag is the strip's touch, which can tell a drag of the lens from a swipe.
     scroll.panGestureRecognizer.isEnabled = false
@@ -110,6 +141,13 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
    * the screen leaves the row alone. The swipe from the screen's edge stays the system's. */
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    if window == nil {
+      ticker?.invalidate()
+      ticker = nil
+      glide?.invalidate()
+      glide = nil
+      return
+    }
     var responder: UIResponder? = self
     while let next = responder?.next {
       if let navigation = (next as? UIViewController)?.navigationController {
@@ -118,6 +156,11 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       }
       responder = next
     }
+  }
+
+  /** The strip lies under the buttons, so only the capsule takes touches. */
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    capsule.contains(point)
   }
 
   func show(_ next: [Item], selected next_: String) {
@@ -146,60 +189,120 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: size))
   }
 
+  /** The capsule in the strip: clear of the buttons at rest, and over their room as it takes it. */
+  private var capsule: CGRect {
+    let leading = rooms.leading * (1 - taken)
+    let trailing = rooms.trailing * (1 - taken)
+    return CGRect(
+      x: leading, y: 0, width: max(bounds.width - leading - trailing, 0), height: Self.height)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
-    let width = bounds.width
-    guard width > 0 else { return }
-    window_.frame = bounds
-    scroll.frame = window_.bounds
+    let rest = bounds.width - rooms.leading - rooms.trailing
+    guard rest > 0 else { return }
     let font = font
-    // The widest a pill grows: the row less a peek of a pill on each side, never under half of it.
-    let widest = items.count > 1 ? max(width - 2 * Self.peek, width / 2) : width
+    // The widest a pill grows: the capsule at rest less a peek of a pill on each side, never under
+    // half of it. The names keep their cut while the capsule is wider, held.
+    let widest = items.count > 1 ? max(rest - 2 * Self.peek, rest / 2) : rest
     let longest = max(widest - Self.padding - 2 * Self.inset, 1)
     let names = items.map { Self.cut($0.name, to: longest, font: font) }
     if names != titles {
       setItems(names, font: font)
       titles = names
+      natural =
+        names.reduce(0) { $0 + ceil(($1 as NSString).size(withAttributes: [.font: font]).width) }
+        + CGFloat(names.count) * Self.padding + 2 * Self.inset
     }
-    // The tabs share the capsule when each name fits; otherwise each takes its name and the row
-    // scrolls.
-    let needed =
-      names.reduce(0) { $0 + ceil(($1 as NSString).size(withAttributes: [.font: font]).width) }
-      + CGFloat(names.count) * Self.padding + 2 * Self.inset
-    let row = max(width, needed)
-    let height = Self.height
-    bar.frame = CGRect(
-      x: -Self.side, y: 0, width: row + 2 * Self.side, height: height + Self.below)
-    scroll.contentSize = CGSize(width: row, height: height)
-    scroll.isScrollEnabled = row > width + 0.5
-    if !scroll.isScrollEnabled { scroll.contentOffset = .zero }
-    clip(scrolls: scroll.isScrollEnabled)
+    arrange()
     if let animated = recenter, bar.window != nil {
-      bar.layoutIfNeeded()
       recenter = nil
-      center(animated: animated && placed)
+      if animated && placed && ticker != nil {
+        centering = true
+      } else {
+        center(animated: animated && placed)
+      }
       placed = true
     }
   }
 
-  /** A scrolling row is cut to the capsule at its ends, and only there, so the lens still stands
-   * past the capsule above and below. A row that fits is not cut at all. */
-  private func clip(scrolls: Bool) {
+  /** Lays the row out in the capsule as wide as it is now. The tabs share the capsule when each
+   * name fits; otherwise each takes its name and the row scrolls. */
+  private func arrange() {
+    let capsule = capsule
+    guard capsule.width > 0 else { return }
+    stage.frame = bounds
+    scroll.frame = capsule
+    let row = max(capsule.width, natural)
+    bar.frame = CGRect(
+      x: -Self.side, y: 0, width: row + 2 * Self.side, height: Self.height + Self.below)
+    scroll.contentSize = CGSize(width: row, height: Self.height)
+    scrolls = row > capsule.width + 0.5
+    scroll.contentOffset.x = clamped(scroll.contentOffset.x)
+    bar.layoutIfNeeded()
+    clip()
+  }
+
+  /**
+   * Cuts a scrolling row to the capsule, and lets the lifted lens show past it, so the lens floats
+   * over the capsule's ends as it does over a row that fits. The tab bar stretches its glass under
+   * a finger, and the cut stretches with it. A row that fits is not cut at all.
+   */
+  private func clip() {
     guard scrolls else {
-      window_.layer.mask = nil
+      stage.layer.mask = nil
       return
     }
-    let size = window_.bounds.size
-    let radius = size.height / 2
-    let path = UIBezierPath(roundedRect: window_.bounds, cornerRadius: radius)
-    path.append(
-      UIBezierPath(
-        rect: CGRect(
-          x: radius, y: -Self.overhang, width: max(size.width - 2 * radius, 0),
-          height: size.height + 2 * Self.overhang)))
-    edges.frame = window_.bounds
+    let onto = stage.layer.presentation() ?? stage.layer
+    var shape = capsule
+    if let platter = part("Platter", kept: &platter), let shown = platter.layer.presentation() {
+      let model = platter.convert(platter.bounds, to: stage)
+      let live = shown.convert(shown.bounds, to: onto)
+      if model.width > 0, model.height > 0 {
+        let wide = live.width / model.width
+        let tall = live.height / model.height
+        if (0.9...1.3).contains(wide), (0.9...1.3).contains(tall) {
+          shape = CGRect(
+            x: live.minX + (shape.minX - model.minX) * wide,
+            y: live.minY + (shape.minY - model.minY) * tall,
+            width: shape.width * wide, height: shape.height * tall)
+        }
+      }
+    }
+    let path = UIBezierPath(roundedRect: shape, cornerRadius: shape.height / 2)
+    // Once the finger lifts, the lens is let past the capsule less and less as the capsule gives
+    // the buttons' room back, so the highlight it lands as stays inside.
+    let reach = Self.reach * (holding ? 1 : min(max(taken, 0), 1))
+    if reach > 0, let lens = part("LiquidLens", kept: &lens), let shown = lens.layer.presentation()
+    {
+      let frame = shown.convert(shown.bounds, to: onto)
+        .insetBy(dx: -Self.rim, dy: -Self.rim)
+        .intersection(shape.insetBy(dx: -reach, dy: -reach))
+      if !frame.isNull, frame.width > 0, frame.height > 0 {
+        path.append(UIBezierPath(roundedRect: frame, cornerRadius: frame.height / 2))
+      }
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    edges.frame = stage.bounds
     edges.path = path.cgPath
-    window_.layer.mask = edges
+    CATransaction.commit()
+    if stage.layer.mask !== edges { stage.layer.mask = edges }
+  }
+
+  /** The tab bar's view whose kind is named `name`, which it has no API for. Nil when the tab bar
+   * draws itself some other way; the row is then cut to the capsule alone. */
+  private func part(_ name: String, kept: inout UIView?) -> UIView? {
+    if let kept, kept.window != nil { return kept }
+    func find(_ view: UIView) -> UIView? {
+      for child in view.subviews {
+        if String(describing: type(of: child)).contains(name) { return child }
+        if let found = find(child) { return found }
+      }
+      return nil
+    }
+    kept = find(bar)
+    return kept
   }
 
   private func setItems(_ names: [String], font: UIFont) {
@@ -277,15 +380,22 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     return group.map { $0.convert($0.bounds, to: scroll) }.sorted { $0.minX < $1.minX }
   }
 
-  private func center(animated: Bool) {
-    guard scroll.isScrollEnabled, let index = items.firstIndex(where: { $0.key == lit }) else {
-      return
-    }
+  /** The row's offset that puts the highlight in the capsule's middle, as far as the row's ends
+   * allow. Nil for a row that fits. */
+  private var centered: CGFloat? {
+    guard scrolls, let index = items.firstIndex(where: { $0.key == lit }) else { return nil }
     let frames = tabs
-    guard index < frames.count else { return }
-    let most = max(scroll.contentSize.width - scroll.bounds.width, 0)
-    let x = min(max(frames[index].midX - scroll.bounds.width / 2, 0), most)
-    scroll.setContentOffset(CGPoint(x: x, y: 0), animated: animated)
+    guard index < frames.count else { return nil }
+    return clamped(frames[index].midX - scroll.bounds.width / 2)
+  }
+
+  private func center(animated: Bool) {
+    guard let centered else { return }
+    scroll.setContentOffset(CGPoint(x: centered, y: 0), animated: animated)
+  }
+
+  private func clamped(_ x: CGFloat) -> CGFloat {
+    min(max(x, 0), max(scroll.contentSize.width - scroll.bounds.width, 0))
   }
 
   // MARK: Touch
@@ -305,7 +415,11 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     lit = key
     highlight()
     onSelect(key)
-    DispatchQueue.main.async { [weak self] in self?.center(animated: true) }
+    if ticker != nil {
+      centering = true
+    } else {
+      DispatchQueue.main.async { [weak self] in self?.center(animated: true) }
+    }
   }
 
   func gestureRecognizer(
@@ -322,12 +436,11 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     case .possible where touch.began:
       glide?.invalidate()
       glide = nil
-      let point = touch.start
       let frames = tabs
       let index = items.firstIndex { $0.key == lit }
-      let start = bar.convert(point, to: scroll)
+      let start = bar.convert(touch.start, to: scroll)
       holding = index.map { $0 < frames.count && frames[$0].contains(start) } ?? false
-      touch.scrolls = !holding && scroll.isScrollEnabled
+      touch.scrolls = !holding && scrolls
       // The tab bar moves the lens with a drag from any tab. A row that scrolls keeps that for the
       // highlighted tab, so a drag from another tab scrolls the row, and a tap on it picks it.
       if touch.scrolls {
@@ -335,10 +448,10 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
           recognizer.isEnabled = false
         }
       }
-      if holding && scroll.isScrollEnabled && link == nil {
-        let link = CADisplayLink(target: self, selector: #selector(push))
-        link.add(to: .main, forMode: .common)
-        self.link = link
+      if holding {
+        centering = false
+        onHold(true)
+        run()
       }
       grabbed = scroll.contentOffset.x
     case .began, .changed:
@@ -356,8 +469,11 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   }
 
   private func end() {
-    holding = false
-    stopPushing()
+    if holding {
+      holding = false
+      centering = true
+      onHold(false)
+    }
     for recognizer in bar.gestureRecognizers ?? [] { recognizer.isEnabled = true }
   }
 
@@ -370,10 +486,6 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       }), index < items.count
     else { return }
     pick(items[index].key)
-  }
-
-  private func clamped(_ x: CGFloat) -> CGFloat {
-    min(max(x, 0), max(scroll.contentSize.width - scroll.bounds.width, 0))
   }
 
   /** The row coasts on after a swipe and slows as a scroll view does. */
@@ -392,41 +504,84 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     self.glide = glide
   }
 
-  private func stopPushing() {
-    link?.invalidate()
-    link = nil
+  // MARK: While held
+
+  private func run() {
+    guard ticker == nil else { return }
+    let ticker = CADisplayLink(target: Glide { [weak self] link in
+      self?.tick(CGFloat(link.targetTimestamp - link.timestamp)) ?? false
+    }, selector: #selector(Glide.step))
+    ticker.add(to: .main, forMode: .common)
+    self.ticker = ticker
   }
 
   /**
-   * Scrolls the row one frame toward the side the held finger is near: faster the nearer it is.
-   * The finger stays still while the row moves under it, so the tab bar is told of the touch again
-   * and moves the lens to the tab now under the finger.
+   * One frame of a held lens and of what follows its release. The capsule takes the buttons' room
+   * on a spring, and gives it back, while the row stays where it is on screen. A finger near
+   * either side scrolls the row, and once the finger lifts the row moves the pick to the middle.
+   * The row moves under a finger that stays still, so the tab bar is told of the touch again and
+   * keeps the lens under the finger. Returns whether another frame is due.
    */
-  @objc private func push(_ link: CADisplayLink) {
-    guard holding, let point = touch.point else {
-      stopPushing()
-      return
+  private func tick(_ elapsed: CGFloat) -> Bool {
+    let elapsed = min(max(elapsed, 0), 1 / 30)
+    let goal: CGFloat = holding ? 1 : 0
+    var moving = abs(taken - goal) > 0.001 || abs(taking) > 0.01
+    if moving {
+      let left = capsule.minX
+      let stiffness = pow(2 * .pi / Self.response, 2)
+      let friction = 4 * .pi * Self.damping / Self.response
+      var remaining = elapsed
+      while remaining > 0 {
+        let step = min(remaining, 1 / 240)
+        taking += (-stiffness * (taken - goal) - friction * taking) * step
+        taken += taking * step
+        remaining -= step
+      }
+      if abs(taken - goal) <= 0.001 && abs(taking) <= 0.01 {
+        taken = goal
+        taking = 0
+        moving = false
+      }
+      scroll.contentOffset.x += capsule.minX - left
+      arrange()
     }
-    let x = bar.convert(point, to: self).x
-    let width = bounds.width
+    let before = scroll.contentOffset.x
+    if holding { push(elapsed) }
+    if centering {
+      if let centered {
+        let x = scroll.contentOffset.x
+        let next = x + (centered - x) * (1 - exp(-elapsed * 14))
+        scroll.contentOffset.x = abs(centered - next) < 0.5 ? centered : next
+        if !moving && scroll.contentOffset.x == centered { centering = false }
+      } else if !moving {
+        centering = false
+      }
+    }
+    if holding && (moving || scroll.contentOffset.x != before) { touch.resend(to: bar) }
+    clip()
+    if holding || moving || centering { return true }
+    ticker = nil
+    return false
+  }
+
+  /** Scrolls the row toward the side the held finger is near: faster the nearer it is. */
+  private func push(_ elapsed: CGFloat) {
+    guard scrolls, let point = touch.point else { return }
+    let capsule = capsule
+    let x = bar.convert(point, to: self).x - capsule.minX
     let into: CGFloat
     let direction: CGFloat
     if x < Self.edge {
       into = Self.edge - x
       direction = -1
-    } else if x > width - Self.edge {
-      into = x - (width - Self.edge)
+    } else if x > capsule.width - Self.edge {
+      into = x - (capsule.width - Self.edge)
       direction = 1
     } else {
       return
     }
-    let step =
-      direction * min(max(into / Self.edge, 0.5), 1) * Self.speed
-      * CGFloat(link.targetTimestamp - link.timestamp)
-    let next = clamped(scroll.contentOffset.x + step)
-    guard next != scroll.contentOffset.x else { return }
-    scroll.contentOffset.x = next
-    touch.resend(to: bar)
+    let step = direction * min(max(into / Self.edge, 0.5), 1) * Self.speed * elapsed
+    scroll.contentOffset.x = clamped(scroll.contentOffset.x + step)
   }
 }
 

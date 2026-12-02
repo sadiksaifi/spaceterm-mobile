@@ -37,9 +37,10 @@ final class PillBarProps: UIBaseViewProps {
  * round buttons. The pills share the width when every name fits its share; otherwise each takes
  * its name's width and the row scrolls. A long name is cut short so that, at rest, the pills beside
  * any pill still show. A tap moves the highlight to a pill, and a tap on the selected pill reports a
- * reselect of it. A touch and hold on the highlight lifts it into the system's lens, which a drag
- * moves over the row and which picks the pill under it when the finger lifts. A finger holding the
- * lens near either side of the capsule scrolls the row toward that side.
+ * reselect of it. A touch and hold on the highlight lifts it into the system's lens, and the
+ * capsule takes the buttons' room. A drag moves the lens over the row, and a finger near either
+ * side of the capsule scrolls the row toward that side. The pill under the lens is picked when the
+ * finger lifts.
  */
 struct PillBarView: ExpoSwiftUI.View {
   @ObservedObject var props: PillBarProps
@@ -48,25 +49,45 @@ struct PillBarView: ExpoSwiftUI.View {
   private static let height: CGFloat = 48
   /** The space between a button and the capsule. */
   private static let gap: CGFloat = 12
+  /** The buttons slide off with the spring the capsule takes their room with. */
+  private static let motion = Animation.spring(response: 0.34, dampingFraction: 0.78)
+
+  /** Whether the lens is lifted under a finger. */
+  @State private var held = false
 
   var body: some View {
-    HStack(spacing: Self.gap) {
-      if let leading = props.leading {
-        button(leading) { props.onLeading() }
-      }
-      // The buttons stay as the row changes, so a touch on one lasts through the change.
+    let room = Self.height + Self.gap
+    return ZStack {
+      // The strip lies under the buttons, so a held capsule widens into their room. The buttons
+      // stay as the row changes, so a touch on one lasts through the change.
       PillStrip(
         pills: props.pills,
         selected: props.selected,
+        leading: props.leading == nil ? 0 : room,
+        trailing: props.trailing == nil ? 0 : room,
         onSelect: { props.onSelect(["key": $0]) },
-        onReselect: { props.onReselect(["key": $0]) }
+        onReselect: { props.onReselect(["key": $0]) },
+        onHold: { held = $0 }
       )
-      .frame(height: Self.height)
       .id(props.row)
-      if let trailing = props.trailing {
-        button(trailing) { props.onTrailing() }
+      // A held capsule takes the buttons' room, so they slide off to the sides.
+      HStack(spacing: 0) {
+        if let leading = props.leading {
+          button(leading) { props.onLeading() }
+            .offset(x: held ? -room : 0)
+            .opacity(held ? 0 : 1)
+        }
+        Spacer(minLength: 0)
+        if let trailing = props.trailing {
+          button(trailing) { props.onTrailing() }
+            .offset(x: held ? room : 0)
+            .opacity(held ? 0 : 1)
+        }
       }
+      .allowsHitTesting(!held)
+      .animation(Self.motion, value: held)
     }
+    .onChange(of: props.row) { held = false }
     .frame(maxWidth: .infinity)
     .frame(height: Self.height)
     .padding(.horizontal, props.side)

@@ -37,11 +37,11 @@ final class PillBarProps: UIBaseViewProps {
  * share the width when every name fits its share; otherwise each takes its name's width and the
  * row scrolls. A long name is cut short so that, at rest, the pills beside any pill still show. A
  * tap moves the highlight to a pill, and a tap on the selected pill reports a reselect of it. Under a
- * finger the highlight lifts into a glass lens that floats on the capsule's glass and stands past its
- * top and bottom, and the capsule takes the buttons' room. A drag moves the lens with the finger
- * over the row, and a finger near either side of the capsule scrolls the row toward that side. The
- * lens takes the width of the name under it, and the pill under it is picked and centered when the
- * finger lifts.
+ * finger the highlight lifts at once into a glass lens over the names, which floats on the capsule's
+ * glass, bends the names under its rim, and stands past the capsule on every side, and the capsule
+ * takes the buttons' room. A drag moves the lens with the finger over the row, and a finger near
+ * either side of the capsule scrolls the row toward that side. The lens takes the width of the name
+ * under it, and the pill under it is picked and centered when the finger lifts.
  */
 struct PillBarView: ExpoSwiftUI.View {
   @ObservedObject var props: PillBarProps
@@ -50,8 +50,10 @@ struct PillBarView: ExpoSwiftUI.View {
   private static let inset: CGFloat = 6
   /** An edge with pills past it fades over this width. */
   private static let fade: CGFloat = 14
-  /** How far the held lens stands past the capsule's top and bottom. */
+  /** How far the held lens stands past the capsule, at its top and bottom and at either end. */
   private static let overhang: CGFloat = 5
+  /** The lens's rim, where the glass bends the names under it rather than showing them sharp. */
+  private static let rim: CGFloat = 7
   /** How much the held lens outgrows the highlight in each direction: it fills the capsule's
    * height and stands `overhang` past it. */
   private static let lift: CGFloat = 2 * (inset + overhang)
@@ -60,7 +62,14 @@ struct PillBarView: ExpoSwiftUI.View {
   /** The space between a button and the capsule. */
   private static let gap: CGFloat = 12
   private static let motion = Animation.spring(response: 0.34, dampingFraction: 0.78)
+  /** The lens's growth out of the fill, quicker and springier than the bar's other motion. */
+  private static let rise = Animation.spring(response: 0.26, dampingFraction: 0.66)
+  /** The fill gives way to the lens this quickly, so the highlight never goes away. */
+  private static let swap = Animation.easeOut(duration: 0.08)
+  /** The lens gives way to the fill once it has shrunk onto the picked pill. */
+  private static let settle = Animation.easeInOut(duration: 0.14).delay(0.16)
   private static let row = "pills"
+  private static let capsuleSpace = "capsule"
   /** How much of the pills beside the widest pill shows at rest, on each side of it. */
   private static let peek: CGFloat = 44
   /** Near this distance from either side of the capsule, a held finger scrolls the row. */
@@ -72,6 +81,8 @@ struct PillBarView: ExpoSwiftUI.View {
 
   /** Each pill's frame in the row. */
   @State private var frames: [String: CGRect] = [:]
+  /** The row's left edge in the capsule, which moves as the row scrolls. */
+  @State private var rowLeft: CGFloat = 0
   /** Each pill's width with its whole name, before the row shares or cuts it. */
   @State private var naturals: [String: CGFloat] = [:]
   /** A pill a tap or a drag picked, highlighted until `selected` follows. */
@@ -196,21 +207,21 @@ struct PillBarView: ExpoSwiftUI.View {
             pillView(pill)
           }
         }
-        .background(alignment: .topLeading) {
-          // The names stay on top of the lens, since a wide lens over them blurs them.
-          ZStack(alignment: .topLeading) {
-            fill
-            lens
-          }
-        }
+        .background(alignment: .topLeading) { fill }
+        // The row draws past the scroll view, so the names and the fill are cut to the capsule
+        // here, and the lens over them is not.
+        .mask(alignment: .topLeading) { window }
+        .overlay(alignment: .topLeading) { lens }
         .coordinateSpace(.named(Self.row))
-        // The inset and the overhang sit inside the scroll view, so the lifted highlight grows into
-        // them unclipped.
-        .padding(.vertical, Self.inset + Self.overhang)
+        .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .named(Self.capsuleSpace)).minX }) {
+          rowLeft = $0
+        }
+        .padding(.vertical, Self.inset)
       }
+      .scrollClipDisabled()
       .scrollIndicators(.hidden)
-      // The inset sits inside the scroll view too, so it clips at the capsule's edge and the lens
-      // can grow up to it.
+      // The inset sits inside the scroll view too, so the first and last pills stay that far from
+      // the capsule's ends.
       .contentMargins(.horizontal, Self.inset, for: .scrollContent)
       .scrollPosition($position)
       .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
@@ -225,11 +236,10 @@ struct PillBarView: ExpoSwiftUI.View {
       } action: { _, now in
         past = now
       }
-      .mask { edges }
-      .clipShape(.capsule)
-      // The scroll view stands past the capsule by the overhang, so the held lens is cut only at
-      // the capsule's ends, where it stops.
-      .padding(.vertical, -Self.overhang)
+      .coordinateSpace(.named(Self.capsuleSpace))
+      // A touch on the resting pill lands here, over the scroll view, so the scroll view never
+      // holds it back while it waits to see whether the touch scrolls.
+      .overlay(alignment: .topLeading) { holdArea }
       // The selected pill stays in view when it first lays out and when other pills change
       // around it, such as a rename that makes the row scroll.
       .onChange(of: frames[props.selected]) { old, _ in
@@ -260,9 +270,9 @@ struct PillBarView: ExpoSwiftUI.View {
         }
       }
     }
-    // The capsule stays glass while held, with the lens as glass on top of it, as the system's
-    // tab bar does.
-    .glassEffect(.regular, in: .capsule)
+    // The capsule's glass is a layer of its own under the names, so the lens over them shows them
+    // bent at its rim. The capsule stays glass while held, as the system's tab bar does.
+    .background { Color.clear.glassEffect(.regular, in: .capsule) }
     .sensoryFeedback(.selection, trigger: drag?.over) { old, new in old != nil && new != nil }
   }
 
@@ -291,11 +301,10 @@ struct PillBarView: ExpoSwiftUI.View {
       }
     return Group {
       if pill.key == resting {
-        // A touch goes to the slide, which tells a tap from a drag; the action is VoiceOver's and
-        // Full Keyboard Access's activation, which is a tap.
+        // A touch goes to the hold area over it, which tells a tap from a drag; the action is
+        // VoiceOver's and Full Keyboard Access's activation, which is a tap.
         Button { reselect() } label: { name }
           .buttonStyle(.plain)
-          .highPriorityGesture(slide)
       } else {
         Button { pick(pill.key) } label: { name }
           .buttonStyle(.plain)
@@ -316,33 +325,107 @@ struct PillBarView: ExpoSwiftUI.View {
         .fill(Color(uiColor: .tertiarySystemFill))
         .frame(width: frame.width, height: frame.height)
         .offset(x: frame.minX, y: frame.minY)
-        .opacity(drag == nil ? 1 : 0)
         .animation(Self.motion, value: resting)
         .animation(Self.motion, value: frame)
-        .animation(Self.motion, value: drag == nil)
+        .opacity(drag == nil ? 1 : 0)
+        .animation(drag == nil ? Self.settle : Self.swap, value: drag == nil)
     }
   }
 
-  /** The held highlight: glass on the capsule's glass, growing out of the fill past the capsule's
-   * top and bottom. */
+  /** The capsule, in the row's space wherever the row has scrolled, with its ends faded where
+   * pills go on past them. It reads the capsule as each frame draws, so it keeps up with the row's
+   * scroll and with the capsule's width as the buttons slide in and out. */
+  private var window: some View {
+    let laid = max(width, 1)
+    return edges
+      .frame(width: laid, height: Self.height)
+      .clipShape(.capsule)
+      .visualEffect { content, proxy in
+        let capsule = proxy.bounds(of: .named(PillBarView.capsuleSpace)) ?? .zero
+        return content
+          .scaleEffect(x: capsule.width / laid, y: 1, anchor: .topLeading)
+          .offset(x: capsule.minX, y: capsule.minY)
+      }
+  }
+
+  /** Where a touch lifts the lens: over the resting pill, above the scroll view. */
+  @ViewBuilder
+  private var holdArea: some View {
+    if let frame = frames[resting] {
+      Color.clear
+        .contentShape(.capsule)
+        .frame(width: frame.width, height: frame.height)
+        .offset(x: rowLeft + frame.minX, y: Self.inset + frame.minY)
+        .gesture(slide)
+        .accessibilityHidden(true)
+    }
+  }
+
+  /** The held highlight: glass over the names, growing out of the fill past the capsule on every
+   * side. The names show sharp inside its rim and bent under it. */
   @ViewBuilder
   private var lens: some View {
     if let frame = frames[resting] {
       let grow = drag == nil ? 0 : Self.lift
       let width = (drag?.width ?? frame.width) + grow
       let height = frame.height + grow
-      // Its point of the row, kept as far inside the capsule as the grown lens needs.
       let half = width / 2
-      let middle = drag.map { min(max($0.middle, $0.left + half), $0.left + self.width - half) }
-        ?? frame.midX
-      Capsule()
-        .fill(.clear)
-        .glassEffect(.clear, in: .capsule)
-        .frame(width: width, height: height)
-        .offset(x: middle - half, y: frame.midY - height / 2)
-        .opacity(drag == nil ? 0 : 1)
-        .allowsHitTesting(false)
-        .animation(Self.motion, value: drag == nil)
+      let middle = drag?.middle ?? frame.midX
+      let left = middle - half
+      let top = frame.midY - height / 2
+      ZStack(alignment: .topLeading) {
+        Capsule()
+          .fill(.clear)
+          .glassEffect(.clear, in: .capsule)
+          .frame(width: width, height: height)
+          .offset(x: left, y: top)
+          .visualEffect { content, proxy in
+            content.offset(x: PillBarView.pin(left, width: width, in: proxy))
+          }
+        // Glass blurs what it covers, so the names show again on top of it, sharp, inside the rim.
+        // As tall as the row, since the grown glass beside it makes the stack taller.
+        names
+          .frame(height: frame.height)
+          .mask(alignment: .topLeading) {
+            Capsule()
+              .frame(width: max(width - 2 * Self.rim, 0), height: max(height - 2 * Self.rim, 0))
+              .offset(x: left + Self.rim, y: top + Self.rim)
+              .visualEffect { content, proxy in
+                content.offset(x: PillBarView.pin(left, width: width, in: proxy))
+              }
+          }
+      }
+      .animation(Self.rise, value: drag == nil)
+      .opacity(drag == nil ? 0 : 1)
+      .animation(drag == nil ? Self.settle : Self.swap, value: drag == nil)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+    }
+  }
+
+  /**
+   * How far to move a lens `width` wide at `left` of the row so it stands past neither end of the
+   * capsule by more than the overhang. The proxy is that of a view laid out at the row's origin,
+   * since an offset leaves layout where it was. It reads the capsule as each frame draws, so the
+   * lens keeps inside it as it widens, narrows, and scrolls.
+   */
+  nonisolated private static func pin(_ left: CGFloat, width: CGFloat, in proxy: GeometryProxy)
+    -> CGFloat
+  {
+    guard let capsule = proxy.bounds(of: .named(capsuleSpace)) else { return 0 }
+    let low = capsule.minX - overhang
+    let high = capsule.maxX + overhang - width
+    return high < low ? 0 : min(max(left, low), high) - left
+  }
+
+  /** The names as the row lays them out, for the lens to show over the row's own. */
+  private var names: some View {
+    PillsLayout(width: width - 2 * Self.inset, widest: widest) {
+      ForEach(props.pills, id: \.key) { pill in
+        label(pill)
+          .foregroundStyle((drag?.over ?? resting) == pill.key ? .primary : .secondary)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
     }
   }
 

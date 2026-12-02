@@ -231,7 +231,7 @@ final class Lens: UIView {
 
     // The glass bends what is under it outward: by `bend` points at the lens's edge, and by
     // less farther in, down to nothing `deep` points in.
-    constant float bend = 6.0;
+    constant float bend = 3.0;
     constant float deep = 30.0;
     // The names are larger in the middle. Over a rim this wide they come back to their own size
     // and place at the edge, and bend with the glass.
@@ -264,7 +264,7 @@ final class Lens: UIView {
       float edge = saturate(1.0 - depth / rim);
       float2 grown = p * (1.0 / look.zoom - 1.0) * (1.0 - edge * edge);
       float2 curved =
-        p * (1.0 - 1.0 / look.zoom) * edge * edge + normal * 0.6 * bend * edge * edge * look.lift * point;
+        p * (1.0 - 1.0 / look.zoom) * edge * edge + normal * 1.2 * bend * edge * edge * look.lift * point;
 
       float3 ink = float3(0.0);
       float3 past = float3(0.0);

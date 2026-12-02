@@ -233,11 +233,6 @@ export function useSliding(): boolean {
   return (use(SlideContext).stage?.slide ?? null) !== null;
 }
 
-/** Whether a picture of a Pane screen is shrinking into its tile, or fading, over the canvas. */
-export function useShrinking(): boolean {
-  return use(SlideContext).stage?.slide?.kind === "shrink";
-}
-
 /** Marks the view a Pane's screen zooms out into: its tile's snapshot. */
 export function useZoomTarget(pane: string): (view: ViewHandle | null) => (() => void) | undefined {
   const tiles = use(SlideContext).tiles;

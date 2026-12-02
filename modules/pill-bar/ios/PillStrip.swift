@@ -62,6 +62,10 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   /** The spring the capsule takes and gives back the buttons' room with. */
   private static let response: CGFloat = 0.34
   private static let damping: CGFloat = 0.78
+  /** How long the pills must stay unchanged before a change to them is shown, and the longest a
+   * change waits, in seconds. */
+  private static let quiet: TimeInterval = 0.12
+  private static let patience: TimeInterval = 0.3
 
   var onSelect: (String) -> Void = { _ in }
   var onReselect: (String) -> Void = { _ in }
@@ -111,11 +115,17 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   private var taking: CGFloat = 0
   /** Whether the row is moving the highlight to the capsule's middle. */
   private var centering = false
+  /** The pills and selection yet to be shown, when the first of them came, and what shows them. */
+  private var waiting: (items: [Item], selected: String)?
+  private var waited: CFTimeInterval = 0
+  private var settling: DispatchWorkItem?
   /** Whether the highlight has moved to another pill since the row last laid out. */
   private var departed = false
   /** The row following the highlight to a tab the selection moved to: the row's offset when the
    * highlight left, the highlight's middle in the row at the first frame since, and when it left. */
   private var trip: (from: CGFloat, glass: CGFloat?, since: CFTimeInterval)?
+  /** Where the highlight showed in the row a frame ago, while the row follows it. */
+  private var seen: CGRect?
   /** Where the finger is in the strip, or was when it lifted, while the tab bar's glass is bent. */
   private var finger: CGFloat?
   /** How far the row is drawn from where it lies, against the tab bar's lean. */
@@ -158,6 +168,7 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil {
+      settle()
       ticker?.invalidate()
       ticker = nil
       glide?.invalidate()
@@ -191,7 +202,38 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     capsule.contains(point)
   }
 
+  /**
+   * Shows the pills and the selection. A change to the pills waits until they have stayed the same
+   * for a moment. SpaceTerm Desktop opens a Tab in a burst: it adds a Tab named "Terminal",
+   * selects it, and renames it for its shell, in no fixed order and within a tenth of a second.
+   * The tab bar moves its tabs and its highlight at each change and cannot be told where the next
+   * one leads, so shown one by one they send the highlight toward a tab that then changes width.
+   */
   func show(_ next: [Item], selected next_: String) {
+    if let waiting, waiting.items == next, waiting.selected == next_ { return }
+    guard placed, window != nil, waiting != nil || next != items else {
+      return apply(next, selected: next_)
+    }
+    let now = CACurrentMediaTime()
+    if waiting == nil { waited = now }
+    waiting = (next, next_)
+    settling?.cancel()
+    let work = DispatchWorkItem { [weak self] in self?.settle() }
+    settling = work
+    let wait = max(min(Self.quiet, waited + Self.patience - now), 0)
+    DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+  }
+
+  /** Shows what waits to be shown. */
+  private func settle() {
+    settling?.cancel()
+    settling = nil
+    guard let waiting else { return }
+    self.waiting = nil
+    apply(waiting.items, selected: waiting.selected)
+  }
+
+  private func apply(_ next: [Item], selected next_: String) {
     let changed = next != items
     let was = lit
     items = next
@@ -274,7 +316,8 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
         centering = true
       } else if animated && placed && scrolls && (travels || trip != nil) {
         // A row already following the highlight goes on from where both are now.
-        trip = (scroll.contentOffset.x, trip == nil ? nil : glass, CACurrentMediaTime())
+        trip = (scroll.contentOffset.x, trip == nil ? nil : glass?.midX, CACurrentMediaTime())
+        seen = nil
         run()
       } else {
         center(animated: animated && placed)
@@ -507,21 +550,29 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   }
 
   /**
-   * The tab nearest the capsule's middle in a row that scrolls, by its pill, and how far into the
-   * capsule its middle lies. The tab bar gives each tab a share of the row that depends on every
-   * name, so a new or renamed pill moves all the others a little, and those at the row's far end
-   * the most. The row is put back after such a change so that this tab stays where it was.
+   * The tab a row that scrolls keeps in place when its pills change, by its pill, and how far into
+   * the capsule its middle lies: the highlighted tab while its middle is in the capsule, since the
+   * eye is on the highlight, and otherwise the tab nearest the capsule's middle. The tab bar gives
+   * each tab a share of the row that depends on every name, so a new or renamed pill moves all the
+   * others a little, and those at the row's far end the most.
    */
   private var anchor: (key: String, at: CGFloat)? {
     guard placed, scrolls else { return nil }
     let frames = frames(laid.count)
-    let middle = scroll.contentOffset.x + scroll.bounds.width / 2
+    let offset = scroll.contentOffset.x
+    let middle = offset + scroll.bounds.width / 2
     guard frames.count == laid.count,
-      let index = frames.indices.min(by: {
+      let nearest = frames.indices.min(by: {
         abs(frames[$0].midX - middle) < abs(frames[$1].midX - middle)
       })
     else { return nil }
-    return (laid[index], frames[index].midX - scroll.contentOffset.x)
+    var index = nearest
+    if let lit = bar.selectedItem?.tag, lit < frames.count,
+      (offset...offset + scroll.bounds.width).contains(frames[lit].midX)
+    {
+      index = lit
+    }
+    return (laid[index], frames[index].midX - offset)
   }
 
   /** The row's offset that puts the highlight in the capsule's middle, as far as the row's ends
@@ -533,13 +584,13 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     return clamped(frames[index].midX - scroll.bounds.width / 2)
   }
 
-  /** The middle of the tab bar's highlight in the row, where it shows now. Nil when the tab bar
-   * draws it some other way. */
-  private var glass: CGFloat? {
+  /** The tab bar's highlight in the row, where it shows now. Nil when the tab bar draws it some
+   * other way. */
+  private var glass: CGRect? {
     guard let lens = part("LiquidLens", kept: &lens), let shown = lens.layer.presentation(),
       let row = scroll.layer.presentation()
     else { return nil }
-    return shown.convert(shown.bounds, to: row).midX
+    return shown.convert(shown.bounds, to: row)
   }
 
   /** The tab bar's highlight while it shows somewhere other than where it lies: on its way to a
@@ -559,7 +610,10 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
    * Returns whether the highlight is still on its way.
    */
   private func follow() -> Bool {
-    guard let trip else { return false }
+    guard let trip else {
+      seen = nil
+      return false
+    }
     let frames = tabs
     guard let centered, let glass, let index = items.firstIndex(where: { $0.key == lit }),
       index < frames.count, CACurrentMediaTime() - trip.since < 0.6
@@ -570,7 +624,8 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     }
     // The highlight shows where the tab bar last laid it out only from the frame after.
     guard let start = trip.glass else {
-      self.trip?.glass = glass
+      self.trip?.glass = glass.midX
+      seen = glass
       return true
     }
     let whole = frames[index].midX - start
@@ -579,8 +634,18 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       center(animated: true)
       return false
     }
-    let done = min(max((glass - start) / whole, 0), 1)
-    scroll.contentOffset.x = trip.from + (centered - trip.from) * done
+    // The tab bar moves the highlight on once more before the frame is drawn, so the row goes
+    // where the highlight will be: as far again as it came since the frame before.
+    let low = glass.minX + (glass.minX - (seen ?? glass).minX)
+    let high = glass.maxX + (glass.maxX - (seen ?? glass).maxX)
+    seen = glass
+    let done = min(max(((low + high) / 2 - start) / whole, 0), 1)
+    var next = trip.from + (centered - trip.from) * done
+    // The highlight stretches ahead of its middle, so the row also keeps both its ends in view.
+    let least = high + Self.inset - scroll.bounds.width
+    let most = low - Self.inset
+    if least <= most { next = min(max(next, least), most) }
+    scroll.contentOffset.x = clamped(next)
     guard done < 0.995 else {
       self.trip = nil
       scroll.contentOffset.x = centered

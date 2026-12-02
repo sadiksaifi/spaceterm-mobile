@@ -108,6 +108,10 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   private var taking: CGFloat = 0
   /** Whether the row is moving the highlight to the capsule's middle. */
   private var centering = false
+  /** Where the finger is in the strip, or was when it lifted, while the tab bar's glass is bent. */
+  private var finger: CGFloat?
+  /** How far the row is drawn from where it lies, against the tab bar's lean. */
+  private var lean: CGFloat = 0
   private weak var lens: UIView?
   private weak var platter: UIView?
 
@@ -158,6 +162,8 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       taken = 0
       taking = 0
       centering = false
+      finger = nil
+      draw(leaning: 0)
       setNeedsLayout()
       return
     }
@@ -273,32 +279,24 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       stage.layer.mask = nil
       return
     }
-    let onto = stage.layer.presentation() ?? stage.layer
+    // The row's own points lie this far from the strip's, and are drawn `lean` farther.
+    let origin = scroll.frame.minX - scroll.contentOffset.x + lean
     var shape = capsule
     // Only under a finger: the tab bar also moves its glass as its tabs change, which is no stretch.
-    if holding || taken > 0.001, let platter = part("Platter", kept: &platter),
-      let shown = platter.layer.presentation()
-    {
-      let model = platter.convert(platter.bounds, to: stage)
-      let live = shown.convert(shown.bounds, to: onto)
-      if model.width > 0, model.height > 0 {
-        let wide = live.width / model.width
-        let tall = live.height / model.height
-        if (0.9...1.3).contains(wide), (0.9...1.3).contains(tall) {
-          shape = CGRect(
-            x: live.minX + (shape.minX - model.minX) * wide,
-            y: live.minY + (shape.minY - model.minY) * tall,
-            width: shape.width * wide, height: shape.height * tall)
-        }
-      }
+    if holding || taken > 0.001 || lean != 0, let bend {
+      shape = CGRect(
+        x: origin + bend.shown(shape.minX - origin + lean), y: bend.shown(y: shape.minY),
+        width: shape.width * bend.wide, height: shape.height * bend.tall)
     }
     let path = UIBezierPath(roundedRect: shape, cornerRadius: shape.height / 2)
     // Once the finger lifts, the lens is let past the capsule less and less as the capsule gives
     // the buttons' room back, so the highlight it lands as stays inside.
     let reach = Self.reach * (holding ? 1 : min(max(taken, 0), 1))
-    if reach > 0, let lens = part("LiquidLens", kept: &lens), let shown = lens.layer.presentation()
+    if reach > 0, let lens = part("LiquidLens", kept: &lens), let shown = lens.layer.presentation(),
+      let row = scroll.layer.presentation()
     {
-      let frame = shown.convert(shown.bounds, to: onto)
+      let frame = shown.convert(shown.bounds, to: row)
+        .offsetBy(dx: origin, dy: 0)
         .insetBy(dx: -Self.rim, dy: -Self.rim)
         .intersection(shape.insetBy(dx: -reach, dy: -reach))
       if !frame.isNull, frame.width > 0, frame.height > 0 {
@@ -311,6 +309,64 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     edges.path = path.cgPath
     CATransaction.commit()
     if stage.layer.mask !== edges { stage.layer.mask = edges }
+  }
+
+  /** How the tab bar shows its glass against where it lays it out, in the row's points. */
+  private struct Bend {
+    var laid: CGRect
+    var live: CGRect
+    var wide: CGFloat { live.width / laid.width }
+    var tall: CGFloat { live.height / laid.height }
+    /** Where the glass shows the point it lays out at `x`. */
+    func shown(_ x: CGFloat) -> CGFloat { live.minX + (x - laid.minX) * wide }
+    func shown(y: CGFloat) -> CGFloat { live.minY + (y - laid.minY) * tall }
+  }
+
+  /** The tab bar bends its glass under a finger: it narrows it, makes it taller, and leans it
+   * toward the drag. Nil when it draws itself some other way or shows nothing yet. */
+  private var bend: Bend? {
+    guard let platter = part("Platter", kept: &platter), let shown = platter.layer.presentation(),
+      let row = scroll.layer.presentation()
+    else { return nil }
+    let bend = Bend(
+      laid: platter.convert(platter.bounds, to: scroll), live: shown.convert(shown.bounds, to: row))
+    guard bend.laid.width > 0, bend.laid.height > 0, (0.9...1.3).contains(bend.wide),
+      (0.9...1.3).contains(bend.tall)
+    else { return nil }
+    return bend
+  }
+
+  /**
+   * Draws the row back against the part of the tab bar's lean that comes of the row's width. The
+   * tab bar leans and narrows its glass by a share of the glass's width, and its glass is the whole
+   * row. A row twice the capsule's width would slide twice as far under the finger as a bar the
+   * capsule's width does, so the strip takes the excess back at the finger. The row is only drawn
+   * there: it lies where it did, so the tab bar still finds the finger where it is. Returns whether
+   * the glass is still bent.
+   */
+  private func steady() -> Bool {
+    var next: CGFloat = 0
+    var bent = false
+    if let finger, let bend {
+      let at = finger - (scroll.frame.minX - scroll.contentOffset.x)
+      let moved = bend.shown(at) - at
+      bent = abs(moved) > 0.3 || abs(bend.wide - 1) > 0.002
+      next = -moved * (1 - min(capsule.width / bend.laid.width, 1))
+    }
+    draw(leaning: next)
+    return bent
+  }
+
+  private func draw(leaning next: CGFloat) {
+    guard next != lean else { return }
+    lean = next
+    guard next != 0 else { return stage.layer.removeAnimation(forKey: "lean") }
+    // An animation that holds one value shows the row there and leaves it lying where it was.
+    let hold = CABasicAnimation(keyPath: "sublayerTransform")
+    hold.fromValue = CATransform3DMakeTranslation(next, 0, 0)
+    hold.toValue = hold.fromValue
+    hold.duration = 1_000_000
+    stage.layer.add(hold, forKey: "lean")
   }
 
   /** The tab bar's view whose kind is named `name`, which it has no API for. Nil when the tab bar
@@ -586,14 +642,21 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
         let x = scroll.contentOffset.x
         let next = x + (centered - x) * (1 - exp(-elapsed * 14))
         scroll.contentOffset.x = abs(centered - next) < 0.5 ? centered : next
-        if !moving && scroll.contentOffset.x == centered { centering = false }
+        // The scroll view keeps its offset to whole pixels, so it may never equal the middle.
+        if !moving && abs(scroll.contentOffset.x - centered) < 0.5 { centering = false }
       } else if !moving {
         centering = false
       }
     }
     if holding && (moving || scroll.contentOffset.x != before) { touch.resend(to: bar) }
-    let due = holding || moving || centering
-    if !due { ticker = nil }
+    if holding, let place = touch.place(in: self) { finger = place.x }
+    let bent = steady()
+    let due = holding || moving || centering || bent
+    if !due {
+      ticker = nil
+      finger = nil
+      draw(leaning: 0)
+    }
     clip()
     return due
   }
@@ -620,9 +683,9 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
 
   /** Scrolls the row toward the side the held finger is near: faster the nearer it is. */
   private func push(_ elapsed: CGFloat) {
-    guard scrolls, let point = touch.point else { return }
+    guard scrolls, let place = touch.place(in: self) else { return }
     let capsule = capsule
-    let x = bar.convert(point, to: self).x - capsule.minX
+    let x = place.x - capsule.minX
     let into: CGFloat
     let direction: CGFloat
     if x < Self.edge {
@@ -665,6 +728,7 @@ private final class Touch: UIGestureRecognizer {
   /** Where the touch came down and where it is, in the tab bar, while one is down. */
   private(set) var start: CGPoint = .zero
   var point: CGPoint? { touches.first.map { $0.location(in: view) } }
+  func place(in view: UIView) -> CGPoint? { touches.first.map { $0.location(in: view) } }
   /** Whether the latest change was the touch coming down. */
   private(set) var began = false
   /** Whether the touch lifted without moving `slop` or farther. */

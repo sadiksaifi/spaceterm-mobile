@@ -244,6 +244,8 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     let fits = whole <= rest + 0.5
     var kept: (key: String, at: CGFloat)?
     let relaid = names != titles || fits != shares || (fits && spread != bounds.width)
+    // The highlight on its way to a tab, which new pills may move.
+    let flying = relaid && !holding ? flight : nil
     if relaid {
       kept = anchor
       titles = names
@@ -256,6 +258,7 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     // The tab bar sends the highlight to where its tab lies when it is picked, so the tab is
     // picked only now that it lies in its place.
     if relaid { highlight() }
+    if let flying, flying.window != nil { land(flying) }
     if let kept, let index = items.firstIndex(where: { $0.key == kept.key }) {
       let frames = tabs
       if index < frames.count {
@@ -269,8 +272,9 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       departed = false
       if animated && placed && ticker != nil && trip == nil {
         centering = true
-      } else if animated && placed && travels && scrolls {
-        trip = (scroll.contentOffset.x, nil, CACurrentMediaTime())
+      } else if animated && placed && scrolls && (travels || trip != nil) {
+        // A row already following the highlight goes on from where both are now.
+        trip = (scroll.contentOffset.x, trip == nil ? nil : glass, CACurrentMediaTime())
         run()
       } else {
         center(animated: animated && placed)
@@ -538,6 +542,16 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     return shown.convert(shown.bounds, to: row).midX
   }
 
+  /** The tab bar's highlight while it shows somewhere other than where it lies: on its way to a
+   * tab. Nil at rest. */
+  private var flight: UIView? {
+    guard let lens = part("LiquidLens", kept: &lens), let shown = lens.layer.presentation(),
+      abs(shown.position.x - lens.center.x) > 0.5
+        || abs(shown.bounds.width - lens.bounds.width) > 0.5
+    else { return nil }
+    return lens
+  }
+
   /**
    * Scrolls the row as far toward the highlight's tab as the highlight has come toward it. The tab
    * bar springs its highlight to a tab the selection moves to, faster than a scroll view scrolls,
@@ -764,10 +778,11 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   }
 
   /**
-   * Lands the lens on its tab where the tab is now. Once the finger lifts, the tab bar springs the
-   * lens to where the tab was at that moment and looks at the tab's place again only when that
-   * spring ends, so the highlight would trail tabs that move as the capsule gives the buttons'
-   * room back. The lens springs from where it shows instead, each frame its tab moves.
+   * Lands the lens on its tab where the tab is now. The tab bar springs the lens to where its tab
+   * was when the finger lifted or the tab was picked, and looks at the tab's place again only when
+   * that spring ends. The highlight would trail tabs that move as the capsule gives the buttons'
+   * room back, and miss a tab whose name changes on the way. The lens springs from where it shows
+   * instead, each time its tab moves.
    */
   private func land(_ lens: UIView) {
     guard #available(iOS 18.0, *), let shown = lens.layer.presentation() else { return }

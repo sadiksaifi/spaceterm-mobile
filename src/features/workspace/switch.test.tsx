@@ -574,11 +574,7 @@ describe("a Workspace left zoomed into a Pane", () => {
     await act(async () => sessions.get("b")!.zoomOut());
     await nextFrame();
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
-    // Back takes the place of Zoom Out, and does nothing until the Pane screen has been out a
-    // moment: a second tap on Zoom Out stays in the Workspace.
-    await act(async () => sessions.get("b")!.onBack());
-    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
-    await act(async () => jest.advanceTimersByTime(400));
+    // Back takes the place of Zoom Out, and works at once.
     await act(async () => sessions.get("b")!.onBack());
     expect(screen).toHavePathname("/");
   });

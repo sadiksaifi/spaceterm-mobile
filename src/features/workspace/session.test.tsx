@@ -898,40 +898,23 @@ describe("a swipe from the left edge on a Pane screen its tile opened", () => {
   });
 
   it("names the Pane again once a swipe let go short has brought the screen back", async () => {
-    jest.useFakeTimers();
-    try {
-      await open(tabs, view);
-      await startsOut();
-      await comesBack();
-      expect(session.named?.id).toBe("a1");
-      expect(session.zoomed?.id).toBe("a1");
-
-      // Zoom Out is back where Back was: a tap meant for it comes within a moment.
-      expect(mockBack.held).toBe(true);
-      await act(async () => jest.advanceTimersByTime(400));
-      expect(mockBack.held).toBe(false);
-    } finally {
-      jest.useRealTimers();
-    }
+    await open(tabs, view);
+    await startsOut();
+    await comesBack();
+    expect(session.named?.id).toBe("a1");
+    expect(session.zoomed?.id).toBe("a1");
+    expect(mockBack.held).toBe(false);
   });
 
   it("zooms the Tab out once the swipe has taken the screen away", async () => {
-    jest.useFakeTimers();
-    try {
-      await open(tabs, view);
-      await startsOut();
-      // The stack takes the route away, and the canvas is on top.
-      await act(async () => session.onShow(null));
-      expect(session.zoomed).toBeNull();
-      expect(session.named).toBeNull();
-      expect(mockNavigation.dispatch).not.toHaveBeenCalled();
-
-      expect(mockBack.held).toBe(true);
-      await act(async () => jest.advanceTimersByTime(400));
-      expect(mockBack.held).toBe(false);
-    } finally {
-      jest.useRealTimers();
-    }
+    await open(tabs, view);
+    await startsOut();
+    // The stack takes the route away, and the canvas is on top, with Back working at once.
+    await act(async () => session.onShow(null));
+    expect(session.zoomed).toBeNull();
+    expect(session.named).toBeNull();
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+    expect(mockBack.held).toBe(false);
   });
 
   it("ends a split that waits for its Pane, as Zoom Out does", async () => {
@@ -1106,44 +1089,31 @@ describe("a Pane screen that slides in from the side its Pane split to", () => {
 describe("Back, where Zoom Out was", () => {
   const tabs = [tab("t1", "a1", "a2")];
 
-  it("is held from Zoom Out until a moment after the Pane screen starts out", async () => {
-    jest.useFakeTimers();
-    try {
-      await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
-      expect(mockBack.held).toBe(false);
+  it("is held from Zoom Out until the Pane screen starts out", async () => {
+    await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
+    expect(mockBack.held).toBe(false);
 
-      await act(async () => session.zoomOut());
-      await act(async () => session.onShow(null));
-      expect(mockBack.held).toBe(true);
-      await act(async () => session.canvasBack());
-      // The header shows Back from here on, as the Pane screen moves away.
-      expect(session.named).toBeNull();
-      expect(mockBack.held).toBe(true);
-
-      // iOS reports the end of its zoom out late, and Back does not wait for it.
-      await act(async () => jest.advanceTimersByTime(300));
-      expect(mockBack.held).toBe(true);
-      await act(async () => jest.advanceTimersByTime(100));
-      expect(mockBack.held).toBe(false);
-    } finally {
-      jest.useRealTimers();
-    }
+    await act(async () => session.zoomOut());
+    await act(async () => session.onShow(null));
+    expect(mockBack.held).toBe(true);
+    // The header shows Back from here on, as the Pane screen moves away, and Back works at once:
+    // it waits neither for the zoom out's end, which iOS reports late, nor for a double tap.
+    await act(async () => session.canvasBack());
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(false);
   });
 
-  // The system starts a zoom out once the zoom in before it has settled. A tap on a tile
-  // meanwhile finds the Pane screen, and the tap after it comes where Zoom Out would be.
-  it("is held as much longer as the zoom out started late", async () => {
+  // The system starts a zoom out once the zoom in before it has settled.
+  it("is held while a zoom out has yet to start", async () => {
     jest.useFakeTimers();
     try {
       await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
       await act(async () => session.zoomOut());
       await act(async () => jest.advanceTimersByTime(400));
       await act(async () => session.onShow(null));
-      await act(async () => session.canvasBack());
-
-      await act(async () => jest.advanceTimersByTime(700));
       expect(mockBack.held).toBe(true);
-      await act(async () => jest.advanceTimersByTime(100));
+
+      await act(async () => session.canvasBack());
       expect(mockBack.held).toBe(false);
     } finally {
       jest.useRealTimers();

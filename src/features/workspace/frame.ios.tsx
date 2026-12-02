@@ -9,7 +9,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-cont
 import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
 import { Unreachable } from "@/features/home/components/ios/states/unreachable";
 import { NavigationSubtitle } from "@/modules/navigation-subtitle";
-import { PillBar } from "@/modules/pill-bar/swift-ui";
+import { PillBar } from "@/modules/pill-bar/ui-kit";
 import { useColors } from "@/shared/theme/colors";
 
 import { RemovalAlertsView } from "./components/ios/removal-alerts";
@@ -33,8 +33,8 @@ let headerBar = 54;
 const INTO_SAFE_AREA = 6;
 const MIN_BOTTOM = 16;
 const SIDE = 28;
-/** Room above the bar for the held pill, which grows past the capsule. */
-const LIFT = 12;
+/** The bar sits this far above `bottom`, where the stack it was in once put it. */
+const RAISE = 8;
 
 /**
  * The Workspace's header and bar around its routes, which stay as a Pane screen zooms in and out.
@@ -179,37 +179,14 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
             </SlideStage>
           </Insets>
         </SafeAreaProvider>
+        {/* The sheet and the alerts, which draw nothing in the screen itself. */}
         <Host
-          style={[styles.bar, { height: BAR_HEIGHT + bottom + LIFT }]}
+          style={[styles.bar, { height: BAR_HEIGHT + bottom }]}
           ignoreSafeArea="all"
           pointerEvents="box-none"
         >
           {alertsView(!sheet)(
             <VStack modifiers={[frame({ maxWidth: FILL, maxHeight: FILL, alignment: "bottom" })]}>
-              {/* Another Workspace's pills come in placed, not moving from this one's. The bar
-                  stays, or a tap on Workspaces under way as the Workspace changes is lost. */}
-              <PillBar
-                row={row.key}
-                pills={commands.grid.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
-                selected={session.tab?.id ?? ""}
-                leading={{
-                  systemImage: "rectangle.stack",
-                  label: text.workspaces,
-                  // The sheet covers the button most of its way down, where a tap brings it back.
-                  underSheet: true,
-                  onPress: session.openWorkspaces,
-                }}
-                trailing={{
-                  systemImage: "plus",
-                  label: text.newTab,
-                  disabled: !connected,
-                  onPress: commands.newTab,
-                }}
-                onSelect={session.switchTab}
-                onReselect={session.reselectTab}
-                bottom={bottom}
-                side={SIDE}
-              />
               <WorkspacesSheet
                 open={sheet}
                 onClose={session.closeWorkspaces}
@@ -218,6 +195,29 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
             </VStack>,
           )}
         </Host>
+        {/* Another Workspace's pills come in placed, not moving from this one's. The bar stays,
+            or a tap on Workspaces under way as the Workspace changes is lost. */}
+        <PillBar
+          style={[styles.pills, { bottom: bottom + RAISE, height: BAR_HEIGHT }]}
+          row={row.key}
+          pills={commands.grid.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
+          selected={session.tab?.id ?? ""}
+          leading={{
+            systemImage: "rectangle.stack",
+            label: text.workspaces,
+            // The sheet covers the button most of its way down, where a tap brings it back.
+            underSheet: true,
+            onPress: session.openWorkspaces,
+          }}
+          trailing={{
+            systemImage: "plus",
+            label: text.newTab,
+            disabled: !connected,
+            onPress: commands.newTab,
+          }}
+          onSelect={session.switchTab}
+          onReselect={session.reselectTab}
+        />
       </View>
     </>
   );
@@ -245,6 +245,7 @@ function Insets({ status, bar, children }: { status: number; bar: number; childr
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   bar: { position: "absolute", left: 0, right: 0, bottom: 0 },
+  pills: { position: "absolute", left: SIDE, right: SIDE },
 });
 
 WorkspaceFrame satisfies typeof FrameContract;

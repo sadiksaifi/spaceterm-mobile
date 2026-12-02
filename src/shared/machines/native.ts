@@ -261,8 +261,10 @@ export function createNativeClient(
       const tab = await native.newTab(machineId, id, root, worktree?.path ?? null, again);
       return tab === null ? { kind: "failed" } : { kind: "done", tab };
     },
-    newPane: async (machineId, { id }, tab, source, again) =>
-      done(await native.newPane(machineId, id, tab.id, source.id, again)),
+    newPane: async (machineId, { id }, tab, source, side, again) => {
+      const pane = await native.newPane(machineId, id, tab.id, source.id, side === "down", again);
+      return pane === null ? { kind: "failed" } : { kind: "done", pane };
+    },
     moveTab: async (machineId, { id }, tab, beside, side) =>
       done(await native.moveTab(machineId, id, tab.id, beside.id, side === "after")),
     closeTab: async (machineId, { id }, tab, asked) => {
@@ -275,7 +277,9 @@ export function createNativeClient(
     },
     panePreviews: async (machineId, panes) => {
       const screens = await native.panePreviews(machineId, [...panes]).catch(() => []);
-      return Object.fromEntries(screens.map(({ pane, rows }) => [pane, { rows }]));
+      return Object.fromEntries(
+        screens.map(({ pane, session, rows }) => [pane, { session, rows }]),
+      );
     },
     worktreeContext: (machineId, repository) => native.worktreeContext(machineId, repository.root),
     worktreeLocation: ({ template, home, root }, branch) =>

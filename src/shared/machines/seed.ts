@@ -67,14 +67,29 @@ export const macbook: MockMachine = {
       name: "spaceterm-mobile",
       directory: "~/Projects/spaceterm-mobile",
       branch: "main",
-      terminalSessions: 5,
-      // The mockups' example: Claude Code, a Tab of three Panes, and an idle shell.
+      terminalSessions: 14,
+      // The mockups' example: Claude Code, a Tab of three Panes, and an idle shell. Between them,
+      // SpaceTerm Desktop's split from its screenshots, wider than a phone, and a column of Panes
+      // taller than one.
       tabs: [
         tab("t-claude", MOBILE, [pane("p-claude", "Claude Code", { running: true })]),
         tab("t-expo", MOBILE, [
           pane("p-expo", "expo start", { running: true }),
           pane("p-tests", "zsh", { source: "p-expo", side: "right" }),
           pane("p-log", "git log", { source: "p-tests", side: "down", running: true }),
+        ]),
+        tab("t-nvim", MOBILE, [
+          pane("p-nvim-edit", "nvim", { running: true }),
+          pane("p-nvim-tests", "tests", { source: "p-nvim-edit", side: "right" }),
+          pane("p-nvim-zsh", "zsh", { source: "p-nvim-tests", side: "down" }),
+          pane("p-nvim-log", "git log", { source: "p-nvim-tests", side: "right" }),
+        ]),
+        tab("t-logs", MOBILE, [
+          pane("p-logs-tail", "logs", { running: true }),
+          pane("p-logs-api", "api", { source: "p-logs-tail", side: "right" }),
+          pane("p-logs-worker", "worker", { source: "p-logs-api", side: "down" }),
+          pane("p-logs-db", "db", { source: "p-logs-worker", side: "down" }),
+          pane("p-logs-zsh", "zsh", { source: "p-logs-db", side: "down" }),
         ]),
         tab("t-zsh", MOBILE, [pane("p-zsh", "zsh")]),
       ],

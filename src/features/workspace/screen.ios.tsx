@@ -1,223 +1,359 @@
 import { Host } from "@expo/ui";
-import { ScrollView, VStack, ZStack } from "@expo/ui/swift-ui";
+import { Button, Image, Text, ZStack } from "@expo/ui/swift-ui";
 import {
+  accessibilityLabel,
+  background,
+  buttonStyle,
+  clipShape,
+  contentShape,
+  disabled,
+  font,
+  foregroundStyle,
   frame,
-  ignoreSafeArea,
+  glassEffect,
+  lineLimit,
+  onAppear,
+  onDisappear,
   padding,
-  scrollEdgeEffectStyle,
-  useScrollGeometryChange,
+  shapes,
+  strokeBorder,
 } from "@expo/ui/swift-ui/modifiers";
-import { Stack } from "expo-router";
-import { useRef, useState, type ReactNode } from "react";
-import { StyleSheet, useWindowDimensions } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { Link, useNavigation, type NativeStackNavigationProp } from "expo-router";
+import { use, useEffect, useState } from "react";
+import { Pressable, StyleSheet, View } from "react-native";
 
-import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
-import { Unreachable } from "@/features/home/components/ios/states/unreachable";
-import { NavigationSubtitle } from "@/modules/navigation-subtitle";
+import type { SplitSide } from "@/shared/machines/model";
+import { useColors } from "@/shared/theme/colors";
 
-import { moves } from "./grid";
-import { splitOf } from "./layout";
-import type { WorkspaceScreenProps } from "./props";
-import { CardGrid, type Card } from "./components/ios/card-grid";
-import { HeaderPill } from "./components/ios/header-pill";
-import { PanesSheet } from "./components/ios/panes-sheet";
-import { RemovalAlertsView } from "./components/ios/removal-alerts";
-import { TabAlertsView } from "./components/ios/tab-alerts";
-import { BAR_HEIGHT, menuItem, WorkspaceBar } from "./components/ios/workspace-bar";
-import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
+import { CANVAS } from "./canvas";
+import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
+import { PaneSnapshot } from "./components/ios/pane-snapshot";
+import { useTileDrawn, useZoomTarget } from "./content-slide";
+import { BarInset, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
-import { useSwipeToClose } from "./swipe-close";
+import type { WorkspaceSession } from "./session";
+import { PANE_TEXT_SCALE, TILE_TEXT, type SnapshotText } from "./snapshot";
+import { useTerminalColors } from "./terminal";
 import { text } from "./text";
-import { headerTitle, worktreeMenu } from "./worktree-menu";
+import { TILE_CORNER } from "./zoom-out";
 
-/** The bar's bottom edge sits this far into the bottom safe area, as the mockups place it. */
-const INTO_SAFE_AREA = 6;
-const MIN_BOTTOM = 16;
+/** The tile's metrics from the mockups. */
+const CORNER = TILE_CORNER;
+const CLOSE_SIZE = 30;
+const CLOSE_INSET = 8;
+/** Longer than the system's zoom out, which reports its end late. */
+const ZOOM_OUT = 600;
 
-export default function WorkspaceScreen(props: WorkspaceScreenProps) {
-  const { view, rows, row, commands, alerts } = props;
-  const insets = useSafeAreaInsets();
-  const [sheet, setSheet] = useState(false);
-  const scroll = useScrolled();
-  const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
-  const window = useWindowDimensions();
-  const barTop = window.height - bottom - BAR_HEIGHT;
-  const connected = view.kind === "tabs";
-  const panes = connected ? commands.panes : null;
-  const title = headerTitle(view, worktreeMenu(props));
+/**
+ * Where a tile of `width` by `height` lands on the Pane screen when the zoom has grown it: at the
+ * top-left corner of the Pane screen's snapshot, below the `header`, `PANE_TEXT_SCALE` times
+ * larger, so the tile's text meets the Pane screen's and one snapshot shows on the way.
+ */
+function zoomAlignment(width: number, height: number, header: number) {
+  return {
+    x: 0,
+    y: header,
+    width: width * PANE_TEXT_SCALE,
+    height: height * PANE_TEXT_SCALE,
+  };
+}
 
-  // A system alert shows over the topmost view: an open sheet, else the screen. Each view always
-  // carries the alerts, so a sheet that closes leaves every view in place.
-  const alertsView = (active: boolean) => (children: ReactNode) => (
-    <RowAlertsView alerts={alerts} active={active}>
-      <TabAlertsView commands={commands} active={active}>
-        <RemovalAlertsView removal={props.removal} machine={row.machineName} active={active}>
-          {children}
-        </RemovalAlertsView>
-      </TabAlertsView>
-    </RowAlertsView>
-  );
-  const onScreen = !sheet && panes === null;
-  const cards: Card[] = commands.grid.tabs.map((tab) => {
-    const move = moves(commands.grid, tab);
-    return {
-      key: tab.id,
-      name: tab.name,
-      split: splitOf(tab.panes),
-      onPress: () => commands.openTab(tab),
-      closeLabel: text.closeTab,
-      asks: commands.asks(tab),
-      onClose: () => commands.closeTab(tab),
-      menu: (
-        <>
-          {menuItem(text.newTab, "plus.square.on.square", { onPress: commands.newTab })}
-          {menuItem(text.moveTabLeft, "arrow.left", {
-            onPress: move.left ? () => commands.moveTab(tab, -1) : undefined,
-          })}
-          {menuItem(text.moveTabRight, "arrow.right", {
-            onPress: move.right ? () => commands.moveTab(tab, 1) : undefined,
-          })}
-          {menuItem(text.closeTab, "xmark", { onPress: () => commands.closeTab(tab) }, true)}
-        </>
-      ),
-    };
-  });
-  // Each Workspace's own, as the screen stays mounted when it changes Workspace.
-  const swipes = useSwipeToClose(cards, commands.closing, row.key);
-
-  const content = connected ? (
-    // A hard edge under the header once the grid scrolls: the soft one barely covers it over a
-    // SwiftUI scroll view, so a card scrolled under it would cross the title. At rest the hard
-    // edge would draw a band and a line over nothing.
-    <ScrollView
-      modifiers={[
-        ...(scroll.modifier ? [scroll.modifier] : []),
-        scrollEdgeEffectStyle(scroll.scrolled ? "hard" : "soft", "top"),
-      ]}
-    >
-      <VStack modifiers={[padding({ top: 10, bottom: bottom + BAR_HEIGHT + 24 })]}>
-        <CardGrid screens={props.screens} swipes={swipes} />
-      </VStack>
-    </ScrollView>
-  ) : (
-    <Unreachable
-      view={{ kind: "unreachable", state: view.state, machine: view.machine }}
-      actions={{
-        onTryAgain: props.onTryAgain,
-        onMachineSettings: props.onMachineSettings,
-        onGetDesktop: () => {},
-      }}
+/**
+ * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars, or a
+ * Tab of several as the canvas of their tiles. The frame covers both with the Machine's state
+ * while it is not connected.
+ */
+export default function CanvasScreen({ session }: { session: WorkspaceSession }) {
+  const { tab, only } = session;
+  const inset = use(BarInset);
+  const header = use(HeaderInset);
+  const terminal = useTerminalColors();
+  const zooming = useZooming(session);
+  if (tab === null) return <View style={styles.fill} />;
+  if (only !== null) {
+    // The whole page, in the terminal's background, with the text between the bars.
+    return (
+      <View
+        style={[
+          styles.fill,
+          { paddingTop: header, paddingBottom: inset, backgroundColor: terminal.background },
+        ]}
+      >
+        <Snapshot session={session} paneId={only.id} scale={1.6} framed={false} />
+      </View>
+    );
+  }
+  return (
+    <CanvasView
+      key={tab.id}
+      tab={tab}
+      covered={session.settled}
+      onEmpty={() => session.pickSplit(null)}
+      renderTile={(props) => (
+        <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />
+      )}
     />
   );
+}
 
-  const body = (
-    // The grid starts below the header and scrolls under it; the bar sits in the bottom safe area.
-    <ZStack
-      alignment="bottom"
-      modifiers={[frame({ maxWidth: FILL, maxHeight: FILL }), ignoreSafeArea({ edges: "bottom" })]}
-    >
-      <WorkspaceBar
-        rows={rows}
-        selected={row.key}
-        alerts={alerts}
-        bottom={bottom}
-        onSwitch={props.onSwitch}
-        onWorkspaces={() => setSheet(true)}
-        onNewTab={connected ? commands.newTab : undefined}
+/** The Pane whose screen is on top, then, after it zooms out, until the zoom has ended. */
+function useZooming(session: WorkspaceSession): string | null {
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
+  // On its way out the header still names the Pane, until its screen starts back.
+  const zoomed = session.zoomed?.id ?? session.named?.id ?? null;
+  const [returning, setReturning] = useState<string | null>(null);
+  if (zoomed !== null && zoomed !== returning) setReturning(zoomed);
+  useEffect(() => {
+    if (zoomed !== null || returning === null) return;
+    const timer = setTimeout(() => setReturning(null), ZOOM_OUT);
+    const stop = navigation.addListener("transitionEnd", (event) => {
+      if (!event.data.closing) setReturning(null);
+    });
+    return () => {
+      clearTimeout(timer);
+      stop();
+    };
+  }, [navigation, zoomed, returning]);
+  return returning;
+}
+
+/** A Pane's snapshot as large as the view it is in, in a rounded frame unless not `framed`. */
+function Snapshot({
+  session,
+  paneId,
+  scale = 1,
+  text: type,
+  hidden,
+  framed = true,
+  onDrawn,
+}: {
+  session: WorkspaceSession;
+  paneId: string;
+  scale?: number;
+  text?: SnapshotText;
+  /** In a tile, whose Pane name speaks for it. */
+  hidden?: boolean;
+  framed?: boolean;
+  /** The system has put the snapshot on screen, or taken it off. */
+  onDrawn?: (shows: boolean) => void;
+}) {
+  const colors = useColors();
+  const terminal = useTerminalColors();
+  return (
+    // Another Pane's screen in its place comes in a host of its own. SwiftUI keeps the text a
+    // view drew, and moves a view taken out of a host it keeps.
+    <Host key={paneId} style={styles.fill} ignoreSafeArea="all">
+      <ZStack
+        modifiers={[
+          frame({ maxWidth: FILL, maxHeight: FILL }),
+          background(terminal.background),
+          ...(onDrawn ? [onAppear(() => onDrawn(true)), onDisappear(() => onDrawn(false))] : []),
+          ...(framed
+            ? [
+                clipShape("roundedRectangle", CORNER),
+                strokeBorder({
+                  content: colors.separator,
+                  style: { lineWidth: 1 },
+                  shape: "roundedRectangle",
+                  cornerRadius: CORNER,
+                }),
+              ]
+            : []),
+        ]}
       >
-        {content}
-      </WorkspaceBar>
-      <WorkspacesSheet
-        open={sheet}
-        onClose={() => setSheet(false)}
-        rows={rows}
-        selected={row.key}
-        alerts={alerts}
-        alertsView={alertsView(sheet)}
-        onSwitch={props.onSwitch}
-        onNewWorkspace={props.onNewWorkspace}
-      />
-      <PanesSheet
-        screens={props.screens}
-        tab={panes}
-        within={connected ? row.key : null}
-        commands={commands}
-        alertsView={alertsView(panes !== null && !sheet)}
-      />
-    </ZStack>
+        <PaneSnapshot
+          screen={session.screens[paneId]}
+          terminal={terminal}
+          scale={scale}
+          text={type}
+          hidden={hidden}
+        />
+      </ZStack>
+    </Host>
   );
+}
+
+/**
+ * A Pane's tile: its snapshot, with Close at the top right and its name under it. A tap zooms
+ * into the Pane's screen; touch and hold for Split Right and Split Down. While a split waits for
+ * its Pane, the half the new Pane takes shows over each tile, and a tap splits that Pane.
+ */
+function Tile({
+  tile,
+  snapshotHeight,
+  nameHidden,
+  session,
+  zooming,
+}: TileProps & {
+  session: WorkspaceSession;
+  /** This tile's Pane screen is on top or zooming in or out. */
+  zooming: boolean;
+}) {
+  const { pane } = tile;
+  const { tab, commands, picking } = session;
+  const header = use(HeaderInset);
+  const closing = commands.closing(pane.id);
+  const splits = session.canSplit(pane);
+  const [touch, setTouch] = useState<"none" | "down" | "up">("none");
+  // A tap zooms after the touch ends, and the Pane screen counts as on top a little later.
+  useEffect(() => {
+    if (touch !== "up") return;
+    const timer = setTimeout(() => setTouch("none"), ZOOM_OUT);
+    return () => clearTimeout(timer);
+  }, [touch]);
+  const size = { width: tile.width, height: snapshotHeight };
+  // A Pane screen that came in another way than from this tile zooms out into it all the same.
+  const target = useZoomTarget(pane.id);
+  const drawn = useTileDrawn(pane.id);
+  const snapshot = (
+    <View ref={target} style={size}>
+      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden onDrawn={drawn} />
+    </View>
+  );
+  // The system hides the zoom's source while it zooms, so a copy under it keeps the tile in place:
+  // the Pane screen grows out of the tile and shrinks back into it. It comes with the touch, which
+  // gives its view time to draw before the zoom starts.
+  const copy = (touch !== "none" || zooming) && picking === null && (
+    <View style={[styles.copy, size]} pointerEvents="none" accessibilityElementsHidden>
+      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden />
+    </View>
+  );
+  const body =
+    picking !== null ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={pane.name}
+        disabled={!splits}
+        onPress={() => session.split(pane, picking)}
+      >
+        {snapshot}
+        {splits && <SplitOverlay side={picking} width={tile.width} height={snapshotHeight} />}
+      </Pressable>
+    ) : (
+      <Link href={session.paneHref(pane)} asChild>
+        <Link.Trigger>
+          <Link.AppleZoom alignmentRect={zoomAlignment(tile.width, snapshotHeight, header)}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={pane.name}
+              style={styles.source}
+              onPressIn={() => setTouch("down")}
+              onPressOut={() => setTouch("up")}
+            >
+              {snapshot}
+            </Pressable>
+          </Link.AppleZoom>
+        </Link.Trigger>
+        <Link.Menu>
+          <Link.MenuAction
+            icon="rectangle.split.2x1"
+            disabled={!splits}
+            onPress={() => session.split(pane, "right")}
+          >
+            {text.splitRight}
+          </Link.MenuAction>
+          <Link.MenuAction
+            icon="rectangle.split.1x2"
+            disabled={!splits}
+            onPress={() => session.split(pane, "down")}
+          >
+            {text.splitDown}
+          </Link.MenuAction>
+        </Link.Menu>
+      </Link>
+    );
 
   return (
-    <>
-      {/* The swipe back starts above the bar only, so a swipe on the bar stays there. The title
-          names the screen in the back button of the screens above it. */}
-      <Stack.Screen
-        options={{
-          title: view.workspace.name,
-          gestureResponseDistance: { bottom: barTop },
-        }}
-      />
-      {/* With Worktrees, the title is a pill that opens their menu. Without, it is the system's,
-          with the branch under it. */}
-      {title.kind === "pill" ? (
-        <Stack.Title asChild>
-          <HeaderPill name={title.name} menu={title.menu} />
-        </Stack.Title>
-      ) : (
-        <Stack.Title>{title.name}</Stack.Title>
+    <View style={styles.fill}>
+      {copy}
+      {body}
+      {picking === null && (
+        <Host style={styles.close} ignoreSafeArea="all">
+          <Button
+            onPress={() => tab && commands.closePane(tab, pane)}
+            modifiers={[
+              buttonStyle("plain"),
+              disabled(closing),
+              accessibilityLabel(`${text.closePane}, ${pane.name}`),
+            ]}
+          >
+            <Image
+              systemName="xmark"
+              modifiers={[
+                font({ size: 12, weight: "bold" }),
+                frame({ width: CLOSE_SIZE, height: CLOSE_SIZE }),
+                glassEffect({ glass: { variant: "regular", interactive: true }, shape: "circle" }),
+                contentShape(shapes.circle()),
+              ]}
+            />
+          </Button>
+        </Host>
       )}
-      <NavigationSubtitle text={title.kind === "plain" ? title.subtitle : null} />
-      <WorkspaceMenu {...props} />
-      <Host style={styles.fill}>{alertsView(onScreen)(body)}</Host>
-    </>
+      {/* The tile already says the name to VoiceOver. */}
+      <Host
+        style={[styles.name, nameHidden && styles.hidden]}
+        ignoreSafeArea="all"
+        pointerEvents="none"
+        accessibilityElementsHidden
+      >
+        <Text
+          modifiers={[
+            font({ textStyle: "subheadline", weight: "medium" }),
+            lineLimit(1),
+            frame({ maxWidth: FILL, alignment: "leading" }),
+            padding({ horizontal: 4 }),
+          ]}
+        >
+          {pane.name}
+        </Text>
+      </Host>
+    </View>
   );
 }
 
-/** The Workspace menu: Rename Workspace and Kill Workspace. The Worktrees have their own menu. */
-function WorkspaceMenu({ view, row, alerts }: WorkspaceScreenProps) {
-  const connected = view.kind === "tabs";
-  const available = connected && alerts.underway.get(row.key) === undefined;
-  const { onRenameWorkspace, onKillWorkspace } = alerts.handlers;
+/** The half of a tile that Split Right or Split Down gives the new Pane, with a plus in it. */
+function SplitOverlay({ side, width, height }: { side: SplitSide; width: number; height: number }) {
+  const colors = useColors();
+  const half = splitHalf(side, width, height);
+  const box = { left: half.x, top: half.y, width: half.width, height: half.height };
   return (
-    <Stack.Toolbar placement="right">
-      <Stack.Toolbar.Menu icon="ellipsis" accessibilityLabel={text.more}>
-        <Stack.Toolbar.MenuAction
-          icon="pencil"
-          disabled={!available || !onRenameWorkspace}
-          onPress={() => onRenameWorkspace?.(row)}
-        >
-          {text.renameWorkspace}
-        </Stack.Toolbar.MenuAction>
-        <Stack.Toolbar.MenuAction
-          icon="xmark"
-          destructive
-          disabled={!available || !onKillWorkspace}
-          onPress={() => onKillWorkspace?.(row)}
-        >
-          {text.killWorkspace}
-        </Stack.Toolbar.MenuAction>
-      </Stack.Toolbar.Menu>
-    </Stack.Toolbar>
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <View style={[styles.half, box, { backgroundColor: colors.tint }]} />
+      <View style={[styles.halfEdge, box, { borderColor: colors.tint }]} />
+      <Host style={[styles.plus, box]} ignoreSafeArea="all">
+        <Image
+          systemName="plus"
+          modifiers={[
+            font({ size: 24, weight: "semibold" }),
+            foregroundStyle({ type: "color", color: colors.tint }),
+            // Fills the half, which centers the plus in it.
+            frame({ maxWidth: FILL, maxHeight: FILL }),
+          ]}
+        />
+      </Host>
+    </View>
   );
 }
 
-/** Whether a scroll view has scrolled from where it first rested, with the modifier that tells. */
-function useScrolled() {
-  const [scrolled, setScrolled] = useState(false);
-  const rest = useRef<number | null>(null);
-  const modifier = useScrollGeometryChange(({ contentOffsetY }) => {
-    rest.current ??= contentOffsetY;
-    setScrolled(contentOffsetY > rest.current + 1);
-  });
-  return { scrolled, modifier };
-}
-
-/** Lets a frame take all the space its container offers, like SwiftUI's `.infinity`. */
 const FILL = Number.POSITIVE_INFINITY;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  close: {
+    position: "absolute",
+    top: CLOSE_INSET,
+    right: CLOSE_INSET,
+    width: CLOSE_SIZE,
+    height: CLOSE_SIZE,
+  },
+  name: { position: "absolute", left: 0, right: 0, bottom: 0, height: CANVAS.label - 4 },
+  hidden: { opacity: 0 },
+  copy: { position: "absolute", top: 0, left: 0 },
+  // The zoom's mask starts and ends with the tile's corners.
+  source: { borderRadius: CORNER, overflow: "hidden" },
+  plus: { position: "absolute" },
+  half: { position: "absolute", borderRadius: CORNER, opacity: 0.22 },
+  halfEdge: { position: "absolute", borderRadius: CORNER, borderWidth: 2 },
 });
 
-WorkspaceScreen satisfies typeof ScreenContract;
+CanvasScreen satisfies typeof ScreenContract;

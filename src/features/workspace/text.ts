@@ -1,4 +1,4 @@
-import type { WorktreeRemovalFailure } from "@/shared/machines/model";
+import type { PaneSession, WorktreeRemovalFailure } from "@/shared/machines/model";
 import { cased } from "@/shared/text";
 
 import type { RemovalAlert } from "./use-remove-worktree";
@@ -10,20 +10,20 @@ export const text = {
   /** What TalkBack says for the check beside the active Worktree. */
   selected: "Selected",
   worktree: "Worktree",
-  /** What VoiceOver says after the header's name and branch, where it opens the Worktree menu. */
-  pickWorktreeHint: "Picks a Worktree.",
   newWorktree: "New Worktree",
   removeWorktree: "Remove Worktree",
   ok: "OK",
   renameWorkspace: "Rename Workspace",
   killWorkspace: "Kill Workspace",
   newTab: "New Tab",
-  newPane: "New Pane",
   closeTab: "Close Tab",
   closePane: "Close Pane",
-  moveTabLeft: cased("Move Tab Left", "Move Tab left"),
-  moveTabRight: cased("Move Tab Right", "Move Tab right"),
-  panes: "Panes",
+  splitRight: cased("Split Right", "Split right"),
+  splitDown: cased("Split Down", "Split down"),
+  /** The subtitle while Split Right or Split Down waits for a Pane. */
+  tapPaneToSplit: "Tap the Pane to split",
+  cancelSplit: cased("Cancel Split", "Cancel split"),
+  zoomOut: cased("Zoom Out", "Zoom out"),
   workspaces: "Workspaces",
   newWorkspace: "New Workspace",
   cancelSearch: cased("Cancel Search", "Cancel search"),
@@ -34,6 +34,17 @@ export const text = {
   /** What screen readers say for the checked Workspace in the sheet. */
   current: "Current",
 };
+
+/**
+ * What a Pane with no screen says in its place: where its Terminal Session is. A Session that is
+ * live has its own screen, empty or not.
+ */
+export function sessionText(session: PaneSession): string | null {
+  if (session === "not-started") {
+    return cased("Terminal Session Not Started", "Terminal Session not started");
+  }
+  return session === "ended" ? cased("Terminal Session Ended", "Terminal Session ended") : null;
+}
 
 /**
  * The alert that asks before a close, on both platforms. It names the Tab or Pane, as Home's
@@ -75,8 +86,6 @@ export function failureText(failure: TabFailure): string {
       return cased("Couldn’t Open a New Tab", "Couldn’t open a new Tab");
     case "new-pane":
       return cased("Couldn’t Open a New Pane", "Couldn’t open a new Pane");
-    case "move-tab":
-      return cased("Couldn’t Move This Tab", "Couldn’t move this Tab");
     case "switch":
       return cased(
         `Couldn’t Switch to “${failure.worktree.name}”`,

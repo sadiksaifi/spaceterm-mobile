@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["StillModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.still.StillModule"]
+  }
+}

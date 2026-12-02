@@ -1,0 +1,465 @@
+diff --git a/android/src/fabric/java/com/swmansion/rnscreens/NativeProxy.kt b/android/src/fabric/java/com/swmansion/rnscreens/NativeProxy.kt
+index 2f29874425956850371b9d6ef96a7666ca5eb366..cb73954a2af645e115213eaaa6060f8786ffab36 100644
+--- a/android/src/fabric/java/com/swmansion/rnscreens/NativeProxy.kt
++++ b/android/src/fabric/java/com/swmansion/rnscreens/NativeProxy.kt
+@@ -3,10 +3,15 @@ package com.swmansion.rnscreens
+ import android.util.Log
+ import com.facebook.jni.HybridData
+ import com.facebook.proguard.annotations.DoNotStrip
++import com.facebook.react.bridge.UIManager
++import com.facebook.react.bridge.UIManagerListener
++import com.facebook.react.common.annotations.UnstableReactNativeAPI
+ import com.facebook.react.fabric.FabricUIManager
+ import java.lang.ref.WeakReference
+ import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.ConcurrentLinkedQueue
+ 
++@OptIn(UnstableReactNativeAPI::class)
+ class NativeProxy {
+     @DoNotStrip
+     @Suppress("unused")
+@@ -43,6 +48,35 @@ class NativeProxy {
+         fun clearMapOnInvalidate() {
+             viewsMap.clear()
+         }
++
++        // The screens a pulled transaction removes, until their removal transitions have started.
++        // Written on the thread that pulls the transaction, drained on the UI thread.
++        private val removedScreens = ConcurrentLinkedQueue<WeakReference<Screen>>()
++
++        /**
++         * Starts the removal transitions of the screens a pulled transaction removes, as the UI
++         * thread is about to mount. A transaction removes a screen's descendants before the screen
++         * itself, and they stay drawn through the transition only if it started before that. The
++         * `post` in `notifyScreenRemoved` alone can run after the mount, which blanks the screen
++         * on its way out.
++         */
++        val mountListener: UIManagerListener =
++            object : UIManagerListener {
++                override fun willMountItems(uiManager: UIManager) {
++                    while (true) {
++                        val screen = removedScreens.poll() ?: return
++                        screen.get()?.startRemovalTransition()
++                    }
++                }
++
++                override fun willDispatchViewUpdates(uiManager: UIManager) = Unit
++
++                override fun didMountItems(uiManager: UIManager) = Unit
++
++                override fun didDispatchMountItems(uiManager: UIManager) = Unit
++
++                override fun didScheduleMountItems(uiManager: UIManager) = Unit
++            }
+     }
+ 
+     // Called from native. Currently this method is called from MountingCoordinator thread,
+@@ -68,6 +102,7 @@ class NativeProxy {
+             // To prevent `Screen.isBeingRemoved` from being read as false during teardown,
+             // we must set this flag synchronously here.
+             screen.markAsBeingRemoved()
++            removedScreens.add(weakScreeRef)
+             val isScheduled =
+                 screen.post {
+                     screen.startRemovalTransition()
+diff --git a/android/src/main/java/com/swmansion/rnscreens/ScreensModule.kt b/android/src/main/java/com/swmansion/rnscreens/ScreensModule.kt
+index dfe947a9d1e694a2fc0f8ae0b4d047c949110aaa..13ef3683c473c5e45edde6f502d85301a774cf97 100644
+--- a/android/src/main/java/com/swmansion/rnscreens/ScreensModule.kt
++++ b/android/src/main/java/com/swmansion/rnscreens/ScreensModule.kt
+@@ -5,6 +5,7 @@ import com.facebook.proguard.annotations.DoNotStrip
+ import com.facebook.react.bridge.LifecycleEventListener
+ import com.facebook.react.bridge.ReactApplicationContext
+ import com.facebook.react.bridge.UiThreadUtil
++import com.facebook.react.common.annotations.UnstableReactNativeAPI
+ import com.facebook.react.fabric.FabricUIManager
+ import com.facebook.react.module.annotations.ReactModule
+ import com.facebook.react.uimanager.UIManagerHelper
+@@ -12,6 +13,7 @@ import com.facebook.react.uimanager.common.UIManagerType
+ import com.swmansion.rnscreens.events.ScreenTransitionProgressEvent
+ import java.util.concurrent.atomic.AtomicBoolean
+ 
++@OptIn(UnstableReactNativeAPI::class)
+ @ReactModule(name = ScreensModule.NAME)
+ class ScreensModule(
+     private val reactContext: ReactApplicationContext,
+@@ -20,6 +22,7 @@ class ScreensModule(
+     private var topScreenId: Int = -1
+     private val isActiveTransition = AtomicBoolean(false)
+     private var proxy: NativeProxy? = null
++    private var fabricUIManager: FabricUIManager? = null
+ 
+     init {
+         try {
+@@ -43,6 +46,8 @@ class ScreensModule(
+         super.invalidate()
+         proxy?.invalidateNative()
+         proxy = null
++        fabricUIManager?.removeUIManagerEventListener(NativeProxy.mountListener)
++        fabricUIManager = null
+         reactContext.removeLifecycleEventListener(this)
+         nativeUninstall()
+     }
+@@ -64,6 +69,8 @@ class ScreensModule(
+         proxy?.apply {
+             nativeAddMutationsListener(uiManager as FabricUIManager)
+         }
++        fabricUIManager = uiManager as FabricUIManager
++        uiManager.addUIManagerEventListener(NativeProxy.mountListener)
+     }
+ 
+     override fun getName(): String = NAME
+diff --git a/ios/RNSScreenStack.mm b/ios/RNSScreenStack.mm
+index 5da11964f5932cb44e1131c44a2480803c0a62b5..f8ccee32cd89790b2f571c1388efbdf822e5f685 100644
+--- a/ios/RNSScreenStack.mm
++++ b/ios/RNSScreenStack.mm
+@@ -261,6 +261,15 @@ @implementation RNSScreenStackView {
+   RNSPercentDrivenInteractiveTransition *_interactionController;
+   __weak RNSScreenStackManager *_manager;
+   BOOL _updateScheduled;
++  // The animated transition under way, and whether a gesture has driven it.
++  __weak id<UIViewControllerTransitionCoordinator> _shownCoordinator;
++  BOOL _shownInteractive;
++  // The controller this stack pushed or popped last with animation, and whether it pushed it.
++  __weak UIViewController *_moved;
++  BOOL _movedIn;
++  // The controllers of the last transition this stack animated with an animator of its own.
++  __weak UIViewController *_customFrom;
++  __weak UIViewController *_customTo;
+ }
+ 
+ - (instancetype)initWithFrame:(CGRect)frame
+@@ -330,6 +339,7 @@ - (void)navigationController:(UINavigationController *)navigationController
+       willShowViewController:(UIViewController *)viewController
+                     animated:(BOOL)animated
+ {
++  [self noteTransition:animated ? navigationController.transitionCoordinator : nil];
+   if (![viewController.view isKindOfClass:[RNSScreenView class]] ||
+       static_cast<RNSScreenView *>(viewController.view).isInvalidated) {
+     // if the screen was already deleted by React, its config was already removed
+@@ -665,7 +675,14 @@ - (void)setModalViewControllers:(NSArray<UIViewController *> *)controllers
+ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+ {
+   // when there is no change we return immediately
+-  if ([_controller.viewControllers isEqualToArray:controllers]) {
++  //
++  // A pop a gesture drives is the exception. UIKit takes the popped controller off its list as the gesture
++  // starts, and puts it back only as the transition ends, when the gesture was let go short. Until then the
++  // list says nothing of what is on the stack: a screen React takes away meanwhile would look gone already,
++  // and stay once UIKit has put it back. The update waits for that transition's end, as below.
++  id<UIViewControllerTransitionCoordinator> driven = _controller.transitionCoordinator;
++  BOOL unsettled = driven != nil && driven.initiallyInteractive;
++  if (!unsettled && [_controller.viewControllers isEqualToArray:controllers]) {
+     return;
+   }
+ 
+@@ -680,11 +697,17 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+   // When the transition is ongoing the property won't be updated immediatly. We therefore avoid
+   // making any updated when transition is ongoing and schedule updates for when the transition
+   // is complete.
+-  if (_controller.transitionCoordinator != nil) {
++  //
++  // A zoom from a tap is the exception: UIKit takes a push or pop during it, ends it as the controllers
++  // change, as it does for any transition the stack is set during, and starts the next from where the zoom
++  // is on screen. Held until the zoom's end, which UIKit reports about 0.8 s after it starts, a tap in that
++  // time would act late, and the tap after it would land on what the first has not yet put on screen.
++  id<UIViewControllerTransitionCoordinator> coordinator = _controller.transitionCoordinator;
++  if (coordinator != nil && ![self zoomsFromTap:coordinator]) {
+     if (!_updateScheduled) {
+       _updateScheduled = YES;
+       __weak RNSScreenStackView *weakSelf = self;
+-      [_controller.transitionCoordinator
++      [coordinator
+           animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
+             // do nothing here, we only want to be notified when transition is complete
+           }
+@@ -721,6 +744,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+         // _UIParallaxDimmingView instead). At the moment of RN 0.74 we can't queue the unmounts for such situation
+         // either, so we need to turn off animations, when the view is not yet mounted, but it will appear after the
+         // transition of previous replacement.
++        [self noteMove:top in:YES];
+         [_controller setViewControllers:controllers animated:previousTop.view.window != nil];
+       } else {
+         // last top controller is no longer on stack
+@@ -738,6 +762,8 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+ #endif // !TARGET_OS_TV
+ 
+         [_controller setViewControllers:newControllers animated:NO];
++        [self leaveByOwnAnimation:previousTop];
++        [self noteMove:previousTop in:NO];
+         [_controller popViewControllerAnimated:YES];
+       }
+     } else if (![_controller.viewControllers containsObject:top]) {
+@@ -748,6 +774,7 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+       [newControllers removeLastObject];
+ 
+       [_controller setViewControllers:newControllers animated:NO];
++      [self noteMove:top in:YES];
+       [_controller pushViewController:top animated:YES];
+     } else {
+       // don't really know what this case could be, but may need to handle it
+@@ -760,6 +787,67 @@ - (void)setPushViewControllers:(NSArray<UIViewController *> *)controllers
+   }
+ }
+ 
++/// Takes from `controller`, about to be popped, the zoom it prefers, when its screen's animation is one of this
++/// stack's own. UIKit asks for no animator when it zooms, so a screen told to leave at once, or to fade, after it
++/// zoomed in would zoom out all the same.
++- (void)leaveByOwnAnimation:(UIViewController *)controller
++{
++  if (![controller isKindOfClass:[RNSScreen class]]) {
++    return;
++  }
++  if (@available(iOS 18.0, *)) {
++    RNSScreenView *screen = ((RNSScreen *)controller).screenView;
++    if (screen != nil && [RNSScreenStackAnimator isCustomAnimation:screen.stackAnimation]) {
++      controller.preferredTransition = nil;
++    }
++  }
++}
++
++/// Notes the animated transition under way, or nil when the controllers change without one.
++- (void)noteTransition:(id<UIViewControllerTransitionCoordinator>)coordinator
++{
++  _shownCoordinator = coordinator;
++  _shownInteractive = coordinator.initiallyInteractive;
++  if (coordinator == nil) {
++    return;
++  }
++  __weak RNSScreenStackView *weakSelf = self;
++  __weak id<UIViewControllerTransitionCoordinator> weakCoordinator = coordinator;
++  [coordinator notifyWhenInteractionChangesUsingBlock:^(id<UIViewControllerTransitionCoordinatorContext> _Nonnull context) {
++    RNSScreenStackView *strongSelf = weakSelf;
++    if (strongSelf != nil && strongSelf->_shownCoordinator == weakCoordinator) {
++      strongSelf->_shownInteractive = YES;
++    }
++  }];
++}
++
++/// Notes the controller this stack is about to push, or pop when not `pushed`, with animation.
++- (void)noteMove:(UIViewController *)controller in:(BOOL)pushed
++{
++  _moved = controller;
++  _movedIn = pushed;
++}
++
++/// Whether the transition under way is this stack's zoom from a tap, which no gesture has driven.
++- (BOOL)zoomsFromTap:(id<UIViewControllerTransitionCoordinator>)coordinator
++{
++  if (coordinator == nil || coordinator != _shownCoordinator || _shownInteractive || coordinator.isInteractive ||
++      coordinator.initiallyInteractive) {
++    return NO;
++  }
++  UIViewController *from = [coordinator viewControllerForKey:UITransitionContextFromViewControllerKey];
++  UIViewController *to = [coordinator viewControllerForKey:UITransitionContextToViewControllerKey];
++  // UIKit zooms by the preference of the controller that moves: the pushed one, or the popped one.
++  UIViewController *moved = _movedIn ? to : from;
++  if (moved == nil || moved != _moved || (from == _customFrom && to == _customTo)) {
++    return NO;
++  }
++  if (@available(iOS 18.0, *)) {
++    return moved.preferredTransition != nil;
++  }
++  return NO;
++}
++
+ - (void)updateContainer
+ {
+   NSMutableArray<UIViewController *> *pushControllers = [NSMutableArray new];
+@@ -848,15 +936,21 @@ - (void)layoutSubviews
+   }
+   BOOL shouldCancelDismiss = [self shouldCancelDismissFromView:(RNSScreenView *)fromVC.view
+                                                         toView:(RNSScreenView *)toVC.view];
++  id<UIViewControllerAnimatedTransitioning> animator = nil;
+   if (screen != nil &&
+       // when preventing the native dismiss with back button, we have to return the animator.
+       // Also, we need to return the animator when full width swiping even if the animation is not custom,
+       // otherwise the screen will be just popped immediately due to no animation
+       ((operation == UINavigationControllerOperationPop && shouldCancelDismiss) || _isFullWidthSwipingWithPanGesture ||
+        [RNSScreenStackAnimator isCustomAnimation:screen.stackAnimation] || _customAnimation)) {
+-    return [[RNSScreenStackAnimator alloc] initWithOperation:operation];
++    animator = [[RNSScreenStackAnimator alloc] initWithOperation:operation];
+   }
+-  return nil;
++  // Measured on iOS 27: UIKit asks for no animator when it zooms. One of ours means this transition is no zoom.
++  if (animator != nil) {
++    _customFrom = fromVC;
++    _customTo = toVC;
++  }
++  return animator;
+ }
+ 
+ - (void)cancelTouchesInParent
+diff --git a/ios/RNSScreenStackAnimator.mm b/ios/RNSScreenStackAnimator.mm
+index 90792c3dd5c231d65462e0051b1ee0dd93b4acc5..29bc1f6c2acbf0a2a66d2cbb555d2c200bdd7b3b 100644
+--- a/ios/RNSScreenStackAnimator.mm
++++ b/ios/RNSScreenStackAnimator.mm
+@@ -473,10 +473,17 @@ - (void)animateWithNoAnimation:(id<UIViewControllerContextTransitioning>)transit
+   } else if (_operation == UINavigationControllerOperationPop) {
+     [[transitionContext containerView] insertSubview:toViewController.view belowSubview:fromViewController.view];
+ 
++    // Measured on iOS 27: an animation block that changes nothing ends at once, and the pop with it, though
++    // the transition is held open. A view no one sees changes in it, so the transition lasts until it is let go.
++    UIView *held = [[UIView alloc] initWithFrame:CGRectZero];
++    held.userInteractionEnabled = NO;
++    [[transitionContext containerView] addSubview:held];
+     [UIView animateWithDuration:[self transitionDuration:transitionContext]
+         animations:^{
++          held.alpha = 0.0;
+         }
+         completion:^(BOOL finished) {
++          [held removeFromSuperview];
+           [transitionContext completeTransition:![transitionContext transitionWasCancelled]];
+         }];
+   }
+diff --git a/ios/RNSScreenStackHeaderConfig.mm b/ios/RNSScreenStackHeaderConfig.mm
+index 12f2272070030a771ca521140d99a3cfc854bf5f..7003848f673d145403543cc01a45cfc0c5e90eaf 100644
+--- a/ios/RNSScreenStackHeaderConfig.mm
++++ b/ios/RNSScreenStackHeaderConfig.mm
+@@ -63,6 +63,8 @@ @implementation RNSScreenStackHeaderConfig {
+   /// Consumed & reset in `mountingTransactionDidMount:withSurfaceTelemetry:`.
+   bool _needsViewControllerUpdateInCurrentTransaction;
+   RCTImageLoader *_imageLoader;
++  // The bar button items made from `headerLeftBarButtonItems` and `headerRightBarButtonItems`, by their config.
++  NSDictionary<NSDictionary *, UIBarButtonItem *> *_madeBarButtonItems;
+ }
+ 
+ - (instancetype)initWithFrame:(CGRect)frame
+@@ -676,8 +678,10 @@ + (void)updateViewController:(UIViewController *)vc
+   navitem.leftItemsSupplementBackButton = config.backButtonInCustomView;
+ #endif
+   navitem.titleView = nil;
+-  navitem.leftBarButtonItems = nil;
+-  navitem.rightBarButtonItems = nil;
++  // The bar's items stay while this update leaves them as they are: an item made or set again loses the touch
++  // on it, and an update comes for any change of the header, the title under a finger on a button too.
++  NSMutableArray<UIBarButtonItem *> *leftItems = [NSMutableArray new];
++  NSMutableArray<UIBarButtonItem *> *rightItems = [NSMutableArray new];
+ 
+ #if !TARGET_OS_TV
+   // We want to set navitem.searchController to nil only if we are sure
+@@ -690,17 +694,11 @@ + (void)updateViewController:(UIViewController *)vc
+     // `- [RNSScreenStackHeaderConfig replaceNavigationBarViewsWithSnapshotOfSubview:]` method.
+     switch (subview.type) {
+       case RNSScreenStackHeaderSubviewTypeLeft: {
+-        NSArray<UIBarButtonItem *> *currentItems = navitem.leftBarButtonItems ?: @[];
+-        NSMutableArray<UIBarButtonItem *> *mutableItems = [currentItems mutableCopy];
+-        [mutableItems addObject:[subview getUIBarButtonItem]];
+-        navitem.leftBarButtonItems = mutableItems;
++        [leftItems addObject:[subview getUIBarButtonItem]];
+         break;
+       }
+       case RNSScreenStackHeaderSubviewTypeRight: {
+-        NSArray<UIBarButtonItem *> *currentItems = navitem.rightBarButtonItems ?: @[];
+-        NSMutableArray<UIBarButtonItem *> *mutableItems = [currentItems mutableCopy];
+-        [mutableItems addObject:[subview getUIBarButtonItem]];
+-        navitem.rightBarButtonItems = mutableItems;
++        [rightItems addObject:[subview getUIBarButtonItem]];
+         break;
+       }
+       case RNSScreenStackHeaderSubviewTypeCenter:
+@@ -765,10 +763,20 @@ + (void)updateViewController:(UIViewController *)vc
+   // This assignment should be done after `navitem.titleView = ...` assignment (iOS 16.0 bug).
+   // See: https://github.com/software-mansion/react-native-screens/issues/1570 (comments)
+   navitem.title = config.title;
+-  navitem.leftBarButtonItems = [config barButtonItemsFromConfigs:config.headerLeftBarButtonItems
+-                                                withCurrentItems:navitem.leftBarButtonItems];
+-  navitem.rightBarButtonItems = [config barButtonItemsFromConfigs:config.headerRightBarButtonItems
+-                                                 withCurrentItems:navitem.rightBarButtonItems];
++  NSMutableDictionary<NSDictionary *, UIBarButtonItem *> *made = [NSMutableDictionary new];
++  NSArray<UIBarButtonItem *> *left = [config barButtonItemsFromConfigs:config.headerLeftBarButtonItems
++                                                      withCurrentItems:leftItems
++                                                                  made:made];
++  NSArray<UIBarButtonItem *> *right = [config barButtonItemsFromConfigs:config.headerRightBarButtonItems
++                                                       withCurrentItems:rightItems
++                                                                   made:made];
++  config->_madeBarButtonItems = made;
++  if (![left isEqualToArray:navitem.leftBarButtonItems ?: @[]]) {
++    navitem.leftBarButtonItems = left.count > 0 ? left : nil;
++  }
++  if (![right isEqualToArray:navitem.rightBarButtonItems ?: @[]]) {
++    navitem.rightBarButtonItems = right.count > 0 ? right : nil;
++  }
+ 
+   // Setting navigation bar visibility is split to mitigate iOS 26 bug with bar button items
+   // (setting nav bar visibility should be done after `navitem.*BarButtonItems`).
+@@ -899,8 +907,11 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+   }
+ }
+ 
++/// The items of one side of the bar: `currentItems`, with an item for each of `dicts` at its index. An item made
++/// before from the same config is used again. Each item used is put in `made` by its config.
+ - (NSArray<UIBarButtonItem *> *)barButtonItemsFromConfigs:(NSArray<NSDictionary<NSString *, id> *> *)dicts
+                                          withCurrentItems:(NSArray<UIBarButtonItem *> *)currentItems
++                                                     made:(NSMutableDictionary<NSDictionary *, UIBarButtonItem *> *)made
+ {
+   if (dicts.count == 0) {
+     return currentItems;
+@@ -909,11 +920,27 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+   [items addObjectsFromArray:currentItems];
+   for (NSUInteger i = 0; i < dicts.count; i++) {
+     NSDictionary *dict = dicts[i];
+-    if (dict[@"buttonId"] || dict[@"menu"]) {
++    UIBarButtonItem *kept = made[dict] == nil ? _madeBarButtonItems[dict] : nil;
++    if (kept != nil) {
++      made[dict] = kept;
++      NSNumber *index = dict[@"index"];
++      if (index.integerValue < items.count) {
++        [items insertObject:kept atIndex:index.integerValue];
++      } else {
++        [items addObject:kept];
++      }
++    } else if (dict[@"buttonId"] || dict[@"menu"]) {
++      // The config keeps its items in `_madeBarButtonItems`, and an item keeps its handlers: a handler that kept the
++      // config would keep all three for good.
++      __weak RNSScreenStackHeaderConfig *weakSelf = self;
+       RNSBarButtonItem *item = [[RNSBarButtonItem alloc] initWithConfig:dict
+           action:^(NSString *buttonId) {
++            RNSScreenStackHeaderConfig *strongSelf = weakSelf;
++            if (strongSelf == nil) {
++              return;
++            }
+             auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
+-                self->_eventEmitter);
++                strongSelf->_eventEmitter);
+             if (eventEmitter && buttonId) {
+               eventEmitter->onPressHeaderBarButtonItem(
+                   facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonItem{
+@@ -921,8 +948,12 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+             }
+           }
+           menuAction:^(NSString *menuId) {
++            RNSScreenStackHeaderConfig *strongSelf = weakSelf;
++            if (strongSelf == nil) {
++              return;
++            }
+             auto eventEmitter = std::static_pointer_cast<const facebook::react::RNSScreenStackHeaderConfigEventEmitter>(
+-                self->_eventEmitter);
++                strongSelf->_eventEmitter);
+             if (eventEmitter && menuId) {
+               eventEmitter->onPressHeaderBarButtonMenuItem(
+                   facebook::react::RNSScreenStackHeaderConfigEventEmitter::OnPressHeaderBarButtonMenuItem{
+@@ -930,6 +961,7 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+             }
+           }
+           imageLoader:_imageLoader];
++      made[dict] = item;
+       NSNumber *index = dict[@"index"];
+       if (index.integerValue < items.count) {
+         [items insertObject:item atIndex:index.integerValue];
+@@ -942,6 +974,7 @@ - (void)applySemanticContentAttributeIfNeededToNavCtrl:(UINavigationController *
+                                                                             action:nil];
+       NSNumber *spacingValue = dict[@"spacing"];
+       item.width = [spacingValue doubleValue];
++      made[dict] = item;
+       NSNumber *index = dict[@"index"];
+       if (index.integerValue < items.count) {
+         [items insertObject:item atIndex:index.integerValue];
+@@ -1109,6 +1142,8 @@ - (void)prepareForRecycle
+ {
+   [super prepareForRecycle];
+   _initialPropsSet = NO;
++  // The items made for the screen this config leaves are not the next screen's.
++  _madeBarButtonItems = nil;
+ 
+   _lastSendState = react::RNSScreenStackHeaderConfigState(react::Size{}, react::EdgeInsets{}, react::Point{});
+ }

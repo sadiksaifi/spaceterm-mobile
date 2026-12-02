@@ -1,12 +1,11 @@
-@file:OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
 
 package expo.modules.pillbar
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.absoluteOffset
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,11 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -87,21 +81,10 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/** An entry of a pill's menu. */
-@OptimizedRecord
-data class PillAction(
-  @Field val id: String = "",
-  @Field val label: String = "",
-  @Field val disabled: Boolean = false,
-  /** A divider goes above it. */
-  @Field val divided: Boolean = false
-) : Record
-
 @OptimizedRecord
 data class Pill(
   @Field val key: String = "",
-  @Field val name: String = "",
-  @Field val actions: List<PillAction> = emptyList()
+  @Field val name: String = ""
 ) : Record
 
 @OptimizedComposeProps
@@ -116,7 +99,7 @@ data class PillBarProps(
 
 data class PillSelectEvent(@Field val key: String = "") : Record
 
-data class PillActionEvent(@Field val key: String = "", @Field val action: String = "") : Record
+data class PillReselectEvent(@Field val key: String = "") : Record
 
 /** The bar's height, that of the buttons beside the capsule. */
 private val HEIGHT = 56.dp
@@ -140,11 +123,6 @@ private const val SPEED = 520f
  * pill even if the indicator went less far. */
 private const val FLICK_TIME = 250L
 private val FLICK_DISTANCE = 16.dp
-/** How far new content comes in from the side. */
-private val ARRIVAL = 56.dp
-private val MENU_CORNER = 16.dp
-private val MENU_ELEVATION = 3.dp
-private val MENU_WIDTH = 196.dp
 
 /**
  * Pills in a capsule with one of them on an indicator, between the views of the `leading` and
@@ -153,28 +131,21 @@ private val MENU_WIDTH = 196.dp
  * pill. A sideways drag anywhere on the capsule carries the indicator, which grows a little under
  * the finger, takes the width of the name under it, and picks the pill under it when the finger
  * lifts; a finger near either side scrolls the row toward that side, and a quick flick moves on a
- * pill. Touch and hold a pill for its menu. The indicator moves on Material's expressive springs.
- *
- * The `content` slot, when given, is the selected pill's content, and the bar sits over it at
- * the bottom. When the selection changes, the content comes in from the side of the newly
- * selected pill, so it follows the indicator.
+ * pill. A tap on the pill on the indicator reports a reselect. The indicator moves on Material's
+ * expressive springs.
  */
 @Composable
 fun FunctionalComposableScope.PillBarContent(
   props: PillBarProps,
   onSelect: (String) -> Unit,
-  onAction: (String, String) -> Unit
+  onReselect: (String) -> Unit
 ) {
-  val content = findChildSlotView(view, "content")
   val leading = findChildSlotView(view, "leading")
   val trailing = findChildSlotView(view, "trailing")
 
   Box(
     ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
   ) {
-    if (content != null) {
-      Arriving(props.pills, props.selected) { content.renderSlot() }
-    }
     Row(
       modifier = Modifier
         .align(Alignment.BottomCenter)
@@ -189,45 +160,13 @@ fun FunctionalComposableScope.PillBarContent(
         props.pills,
         props.selected,
         onSelect,
-        onAction,
+        onReselect,
         Modifier
           .weight(1f)
           .fillMaxHeight()
       )
       trailing?.renderSlot()
     }
-  }
-}
-
-/** The selected pill's content, which comes in from the side of a newly selected pill. */
-@Composable
-private fun Arriving(pills: List<Pill>, selected: String, content: @Composable () -> Unit) {
-  val motion = MaterialTheme.motionScheme
-  val arrival = with(LocalDensity.current) { ARRIVAL.toPx() }
-  // 1 while the content is away at the side, 0 once it is in place.
-  val away = remember { Animatable(0f) }
-  var side by remember { mutableStateOf(0f) }
-  var last by remember { mutableStateOf(selected) }
-
-  LaunchedEffect(selected) {
-    val from = pills.indexOfFirst { it.key == last }
-    val to = pills.indexOfFirst { it.key == selected }
-    last = selected
-    if (from == -1 || to == -1 || from == to) return@LaunchedEffect
-    side = if (to > from) 1f else -1f
-    away.snapTo(1f)
-    away.animateTo(0f, motion.defaultSpatialSpec())
-  }
-
-  Box(
-    Modifier
-      .fillMaxSize()
-      .graphicsLayer {
-        translationX = away.value * side * arrival
-        alpha = (1f - away.value * 0.6f).coerceIn(0f, 1f)
-      }
-  ) {
-    content()
   }
 }
 
@@ -250,7 +189,7 @@ private fun Pills(
   pills: List<Pill>,
   selected: String,
   onSelect: (String) -> Unit,
-  onAction: (String, String) -> Unit,
+  onReselect: (String) -> Unit,
   modifier: Modifier
 ) {
   val colors = MaterialTheme.colorScheme
@@ -261,12 +200,12 @@ private fun Pills(
   val scope = rememberCoroutineScope()
   val measurer = rememberTextMeasurer()
   val currentOnSelect by rememberUpdatedState(onSelect)
+  val currentOnReselect by rememberUpdatedState(onReselect)
 
   /** A pill a tap or a drag picked, on the indicator until `selected` follows. */
   var picked by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(selected) { picked = null }
   val resting = picked?.takeIf { key -> pills.any { it.key == key } } ?: selected
-  var menu by remember { mutableStateOf<String?>(null) }
   var drag by remember { mutableStateOf<Drag?>(null) }
 
   Surface(modifier = modifier, shape = CircleShape, color = colors.surfaceContainerHigh) {
@@ -310,14 +249,28 @@ private fun Pills(
       val lensMiddle = remember { Animatable(0f) }
       val lensWidth = remember { Animatable(0f) }
       var placed by remember { mutableStateOf(false) }
+      /** The pill the indicator rests on. */
+      var rested by remember { mutableStateOf<String?>(null) }
       val held by animateFloatAsState(if (drag == null) 0f else 1f, motion.fastSpatialSpec())
+      // Whether the indicator has no place to come from: before its first frame, and once its own
+      // pill is gone. The effect below then puts it on the resting pill, but only after the frame
+      // that shows the row. That frame draws it there already, and the row scrolled to it.
+      val unplaced = pills.isNotEmpty() && (!placed || (rested != null && pills.none { it.key == rested }))
+      val scrolled = { if (unplaced) centered(restingIndex) else scroll.value }
+      val lensAt = { if (unplaced) middleOf(restingIndex) else lensMiddle.value }
+      val lensWide = { if (unplaced) widths[restingIndex] else lensWidth.value }
 
       // At rest, the indicator springs to the resting pill and the row centers it, as far as its
-      // ends allow. A rename that changes the widths moves them the same way.
-      LaunchedEffect(resting, widths, viewport, drag == null) {
+      // ends allow. A rename that changes the widths moves them the same way, and so does a new
+      // order that moves the resting pill among pills as wide as it. An indicator with no place to
+      // come from is put on the resting pill, not left where no pill is, or on another pill, on
+      // its way there.
+      LaunchedEffect(resting, restingIndex, widths, viewport, drag == null) {
         if (drag != null || pills.isEmpty() || viewport <= 0f) return@LaunchedEffect
         val index = restingIndex
-        if (!placed) {
+        val gone = rested != null && pills.none { it.key == rested }
+        rested = pills[index].key
+        if (!placed || gone) {
           scroll.snapTo(centered(index))
           lensMiddle.snapTo(middleOf(index))
           lensWidth.snapTo(widths[index])
@@ -348,7 +301,6 @@ private fun Pills(
       }
 
       fun pick(key: String) {
-        menu = null
         if (key == resting) return
         picked = key
         currentOnSelect(key)
@@ -397,7 +349,6 @@ private fun Pills(
               change.consume()
             } ?: return@awaitEachGesture
             if (pills.isEmpty()) return@awaitEachGesture
-            menu = null
             // From where the finger came down, so the indicator keeps up with it past the slop. A
             // finger that took over before the slop starts from where it was before its last move.
             val start = fromStart(if (crossed.id == down.id) down.position.x else crossed.previousPosition.x)
@@ -451,8 +402,10 @@ private fun Pills(
           .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
           .drawWithContent {
             drawContent()
-            val left = if (rtl) total - scroll.value - size.width > 0.5f else scroll.value > 0.5f
-            val right = if (rtl) scroll.value > 0.5f else total - scroll.value - size.width > 0.5f
+            val start = scrolled() > 0.5f
+            val end = total - scrolled() - size.width > 0.5f
+            val left = if (rtl) end else start
+            val right = if (rtl) start else end
             if (left) {
               drawRect(
                 Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), endX = px.fade),
@@ -471,15 +424,15 @@ private fun Pills(
             }
           }
           .drawBehind {
-            if (!placed) return@drawBehind
+            if (pills.isEmpty() || viewport <= 0f) return@drawBehind
             val grow = held * px.grow
-            val width = lensWidth.value + 2 * grow
+            val width = lensWide() + 2 * grow
             val height = size.height - 2 * (px.inset - grow)
             drawRoundRect(
               color = colors.primaryContainer,
               // Kept inside the capsule, so a grown indicator at either end shows whole.
               topLeft = Offset(
-                leftOf(lensMiddle.value - scroll.value - width / 2, width)
+                leftOf(lensAt() - scrolled() - width / 2, width)
                   .coerceIn(0f, (size.width - width).coerceAtLeast(0f)),
                 px.inset - grow
               ),
@@ -497,7 +450,7 @@ private fun Pills(
           Box(
             Modifier
               .absoluteOffset {
-                val start = starts.getOrElse(index) { 0f } - scroll.value
+                val start = starts.getOrElse(index) { 0f } - scrolled()
                 IntOffset(leftOf(start, widths.getOrElse(index) { 0f }).roundToInt(), 0)
               }
               .width(with(density) { widths.getOrElse(index) { 0f }.toDp() })
@@ -508,10 +461,14 @@ private fun Pills(
               Modifier
                 .fillMaxSize()
                 .clip(CircleShape)
-                .combinedClickable(
+                .clickable(
                   role = Role.Tab,
-                  onClick = { pick(pill.key) },
-                  onLongClick = { menu = pill.key }
+                  // A tap on the selected pill is its own event; a drag that ends on it is not.
+                  // A tap on a pill picked a moment ago, which `selected` has yet to follow, is
+                  // neither: the pill is not selected yet, and it is picked already.
+                  onClick = {
+                    if (pill.key == selected) currentOnReselect(pill.key) else pick(pill.key)
+                  }
                 )
                 .semantics { this.selected = pill.key == selected },
               contentAlignment = Alignment.Center
@@ -524,26 +481,6 @@ private fun Pills(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = PADDING)
               )
-            }
-            DropdownMenu(
-              expanded = menu == pill.key,
-              onDismissRequest = { menu = null },
-              containerColor = colors.surfaceContainerHigh,
-              shape = RoundedCornerShape(MENU_CORNER),
-              shadowElevation = MENU_ELEVATION
-            ) {
-              pill.actions.forEach { action ->
-                if (action.divided) HorizontalDivider(Modifier.padding(horizontal = 8.dp))
-                DropdownMenuItem(
-                  text = { Text(action.label) },
-                  enabled = !action.disabled,
-                  modifier = Modifier.defaultMinSize(minWidth = MENU_WIDTH),
-                  onClick = {
-                    menu = null
-                    onAction(pill.key, action.id)
-                  }
-                )
-              }
             }
           }
         } }

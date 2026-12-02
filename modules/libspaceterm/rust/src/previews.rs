@@ -9,8 +9,21 @@ use spaceterm_protocol::protocol::screen::{Row, Run, StyleRef, flags};
 pub struct PaneScreen {
     /// The Pane, as hexadecimal.
     pub pane: String,
+    /// Where the Pane's Terminal Session is, which says why a screen is blank.
+    pub session: PaneSession,
     /// Each row's runs. A row with no runs is blank.
     pub rows: Vec<Vec<ScreenRun>>,
+}
+
+/// Where a Pane's Terminal Session is, as the Machine reports it with the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PaneSession {
+    /// It runs.
+    Live,
+    /// No client has started it: the Machine starts a Terminal Session when a terminal attaches.
+    NotStarted,
+    /// It ended. The Machine keeps its last screen for a while.
+    Ended,
 }
 
 /// Consecutive cells drawn alike. `None` is the terminal's own color.
@@ -44,14 +57,18 @@ pub(crate) fn screens(previews: Vec<PanePreview>) -> Vec<PaneScreen> {
     previews
         .into_iter()
         .filter_map(|preview| {
-            let rows = match preview.state {
-                State::Live { screen, .. } => rows(&screen?),
-                State::Ended { screen, .. } => screen.as_ref().map(rows).unwrap_or_default(),
-                State::NotStarted => Vec::new(),
+            let (session, rows) = match preview.state {
+                State::Live { screen, .. } => (PaneSession::Live, rows(&screen?)),
+                State::Ended { screen, .. } => (
+                    PaneSession::Ended,
+                    screen.as_ref().map(rows).unwrap_or_default(),
+                ),
+                State::NotStarted => (PaneSession::NotStarted, Vec::new()),
                 State::Missing => return None,
             };
             Some(PaneScreen {
                 pane: hex(&preview.pane),
+                session,
                 rows,
             })
         })
@@ -234,6 +251,7 @@ mod tests {
             shown,
             vec![PaneScreen {
                 pane: hex(&[1; 32]),
+                session: PaneSession::Live,
                 rows: vec![
                     vec![
                         ScreenRun {
@@ -303,11 +321,18 @@ mod tests {
             ),
             preview(4, State::Missing),
         ]);
-        let blank = |pane: u8| PaneScreen {
+        let blank = |pane: u8, session: PaneSession| PaneScreen {
             pane: hex(&[pane; 32]),
+            session,
             rows: Vec::new(),
         };
-        assert_eq!(shown, vec![blank(1), blank(2)]);
+        assert_eq!(
+            shown,
+            vec![
+                blank(1, PaneSession::NotStarted),
+                blank(2, PaneSession::Ended)
+            ]
+        );
     }
 
     #[test]

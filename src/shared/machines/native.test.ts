@@ -50,7 +50,7 @@ function fakeNative() {
     renameWorkspace: vi.fn(async () => true),
     killWorkspace: vi.fn(async () => true),
     newTab: vi.fn(async () => "t-new"),
-    newPane: vi.fn(async () => true),
+    newPane: vi.fn(async (): Promise<string | null> => "p-new"),
     moveTab: vi.fn(async () => true),
     panePreviews: vi.fn(async () => []),
     close: vi.fn(async () => true),
@@ -592,12 +592,38 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     expect(native.newTab).toHaveBeenCalledWith("m1", "w1", root, `${root}-fix`, true);
   });
 
-  it("adds a Pane beside the Pane it is given", async () => {
+  it("adds a Pane on the side of the Pane it is given, and answers with it", async () => {
     const { native, client, shown } = listed();
 
-    await client.newPane("m1", shown, shown.tabs[0], shown.tabs[0].panes[0], false);
+    const right = await client.newPane(
+      "m1",
+      shown,
+      shown.tabs[0],
+      shown.tabs[0].panes[0],
+      "right",
+      false,
+    );
+    await client.newPane("m1", shown, shown.tabs[0], shown.tabs[0].panes[0], "down", true);
 
-    expect(native.newPane).toHaveBeenCalledWith("m1", "w1", "t1", "p1", false);
+    expect(right).toEqual({ kind: "done", pane: "p-new" });
+    expect(native.newPane).toHaveBeenNthCalledWith(1, "m1", "w1", "t1", "p1", false, false);
+    expect(native.newPane).toHaveBeenNthCalledWith(2, "m1", "w1", "t1", "p1", true, true);
+  });
+
+  it("answers a New Pane the Machine did not add with a failure", async () => {
+    const { native, client, shown } = listed();
+    vi.mocked(native.newPane).mockResolvedValueOnce(null);
+
+    const added = await client.newPane(
+      "m1",
+      shown,
+      shown.tabs[0],
+      shown.tabs[0].panes[0],
+      "right",
+      false,
+    );
+
+    expect(added).toEqual({ kind: "failed" });
   });
 
   it("asks for a Worktree from a remote branch as a new branch that tracks it", async () => {

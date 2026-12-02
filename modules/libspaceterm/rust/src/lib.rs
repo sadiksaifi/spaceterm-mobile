@@ -573,33 +573,35 @@ impl Machines {
         }
     }
 
-    /// Adds a Pane with a shell to a Tab, beside `source`, one of its Panes. `again` is Try Again
-    /// of a New Pane that failed, with the same `source`, which adds no second Pane if the first
-    /// one was added with its answer lost. Returns whether the Machine added it.
+    /// Adds a Pane with a shell to a Tab, to the right of `source`, one of its Panes, or below it
+    /// with `down`. `again` is Try Again of a New Pane that failed, with the same `source` and
+    /// side, which adds no second Pane if the first one was added with its answer lost. Returns
+    /// the new Pane, or `None` when the Machine did not add it.
     pub fn new_pane(
         &self,
         machine_id: String,
         workspace_id: String,
         tab_id: String,
         source: String,
+        down: bool,
         again: bool,
-    ) -> bool {
+    ) -> Option<String> {
         let (Some(workspace), Some(tab), Some(source)) =
             (decode(&workspace_id), decode(&tab_id), decode(&source))
         else {
-            return false;
+            return None;
         };
         let mutation = Mutation::SplitPane {
             workspace,
             tab,
             source,
-            axis: Axis::Right,
+            axis: if down { Axis::Down } else { Axis::Right },
             control: CreateControl::Unclaimed,
         };
-        matches!(
-            self.outcome(&machine_id, mutation, repeat(again)),
-            Some(Outcome::Accepted { .. })
-        )
+        match self.outcome(&machine_id, mutation, repeat(again))? {
+            Outcome::Accepted { target } => Some(hex(&target)),
+            _ => None,
+        }
     }
 
     /// Moves a Tab beside `beside`, another Tab of its Worktree, in the order the Machine keeps

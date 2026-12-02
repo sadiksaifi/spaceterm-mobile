@@ -1,6 +1,10 @@
 package expo.modules.composemodifiers
 
+import android.graphics.Color as AndroidColor
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -29,6 +33,13 @@ data class AbsolutePaddingParams(
   @Field val top: Float = 0f,
   @Field val right: Float = 0f,
   @Field val bottom: Float = 0f
+) : Record
+
+@OptimizedRecord
+data class RoundedBorderParams(
+  @Field val width: Float = 1f,
+  @Field val color: AndroidColor? = null,
+  @Field val corner: Float = 0f
 ) : Record
 
 @OptimizedRecord
@@ -68,6 +79,12 @@ class ComposeModifiersModule : Module() {
       ModifierRegistry.register("shrinkToFit") { _, scope, _, _ ->
         scope?.rowScope?.run { Modifier.weight(1f, fill = false) } ?: Modifier
       }
+      // Expo UI's border is a rectangle, which a rounded clip cuts at the corners.
+      ModifierRegistry.register("roundedBorder") { map, _, converterContext, _ ->
+        val params = recordFromMap<RoundedBorderParams>(map, converterContext)
+        val color = params.color?.let { Color(it.toArgb()) } ?: Color.Transparent
+        Modifier.border(params.width.dp, color, RoundedCornerShape(params.corner.dp))
+      }
       ModifierRegistry.register("absolutePadding") { map, _, converterContext, _ ->
         val params = recordFromMap<AbsolutePaddingParams>(map, converterContext)
         Modifier.absolutePadding(params.left.dp, params.top.dp, params.right.dp, params.bottom.dp)
@@ -82,6 +99,7 @@ class ComposeModifiersModule : Module() {
       ModifierRegistry.unregister("disabled")
       ModifierRegistry.unregister("shrinkToFit")
       ModifierRegistry.unregister("absolutePadding")
+      ModifierRegistry.unregister("roundedBorder")
     }
   }
 }

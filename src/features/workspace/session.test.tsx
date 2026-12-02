@@ -1,0 +1,1487 @@
+import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import { act, render } from "@testing-library/react-native";
+import { useEffect, type ReactNode, type Ref } from "react";
+import { AppState, type AppStateStatus } from "react-native";
+
+import { MachinesProvider } from "@/shared/machines/client";
+import type {
+  ConnectionState,
+  MachineClient,
+  MachinesSnapshot,
+  NewPaneResult,
+  NewTabResult,
+  Pane,
+  Tab,
+  Workspace,
+} from "@/shared/machines/model";
+
+import type { EdgeSwipeEvent } from "@/modules/edge-swipe";
+
+import { pruneCommands } from "./command-store";
+import { SlideContext, type ContentSlide, type SwipedScreen } from "./content-slide";
+import PaneRoute from "./pane-route";
+import { SavedViewsProvider } from "./saved-views";
+import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
+
+// The store and its expiry timer are module-wide, so a refusal left by one test keeps Jest open.
+afterEach(() => pruneCommands({ starting: false, machines: [] }));
+
+// The stack the Workspace layout declares, and the Pane route on it. `focused` is whether the
+// Workspace is on top of the app's stack; the Pane route is on top of the Workspace's.
+// `transitionStart` and `transitionEnd` report the Pane screen's push, or its start out of the
+// window, and `gestureCancel` a swipe on it let go short, as the test says.
+// `mockBack.held` is whether the Workspace keeps Back from taking its route away.
+type MockTransition = (event: { data: { closing: boolean } }) => void;
+const mockTransitionStart = new Set<MockTransition>();
+const mockTransitionEnd = new Set<MockTransition>();
+const mockGestureCancel = new Set<MockTransition>();
+const mockBack = { held: false };
+// The Pane route's `leaving` param, which the route renders with once `setParams` has set it:
+// at once, or while a test holds it, when the test says by `show`.
+const mockLeaving = {
+  value: undefined as string | undefined,
+  told: new Set<() => void>(),
+  held: false,
+  show: (value: string | undefined) => {
+    mockLeaving.value = value;
+    mockLeaving.told.forEach((tell) => tell());
+  },
+};
+// The UI thread, which runs what is queued for it at once, or while a test keeps it busy, when the
+// test says by `free`.
+const mockUi = {
+  busy: false,
+  queued: [] as (() => void)[],
+  free: () => {
+    mockUi.busy = false;
+    mockUi.queued.splice(0).forEach((run) => run());
+  },
+};
+const mockNavigation = {
+  focused: true,
+  isFocused: () => mockNavigation.focused,
+  setOptions: jest.fn(),
+  setParams: jest.fn((params: { leaving?: string }) => {
+    if (!mockLeaving.held) mockLeaving.show(params.leaving);
+  }),
+  dispatch: jest.fn(),
+  goBack: jest.fn(),
+  getState: () => ({ key: "workspace-stack" }),
+  addListener: (
+    name: "transitionStart" | "transitionEnd" | "gestureCancel",
+    listener: MockTransition,
+  ) => {
+    const listeners = {
+      transitionStart: mockTransitionStart,
+      transitionEnd: mockTransitionEnd,
+      gestureCancel: mockGestureCancel,
+    }[name];
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  },
+};
+const mockRouter = { push: jest.fn(), replace: jest.fn(), back: jest.fn(), navigate: jest.fn() };
+// The Pane route as a tile's link opens it: expo-router marks it with the zoom's source and the
+// route's own key.
+const mockParams: Record<string, string> = {
+  machineId: "",
+  workspaceId: "w",
+  paneId: "",
+  __internal_expo_router_zoom_transition_source_id: "tile",
+  __internal_expo_router_zoom_transition_screen_id: "pane-route",
+};
+let mockStored: string | null = null;
+
+jest.mock("expo-router", () => {
+  const { useEffect, useSyncExternalStore } = jest.requireActual<typeof import("react")>("react");
+  const subscribe = (tell: () => void) => {
+    mockLeaving.told.add(tell);
+    return () => void mockLeaving.told.delete(tell);
+  };
+  return {
+    useLocalSearchParams: () => ({
+      ...mockParams,
+      leaving: useSyncExternalStore(subscribe, () => mockLeaving.value),
+    }),
+    useRouter: () => mockRouter,
+    useNavigation: () => mockNavigation,
+    useRoute: () => ({ key: "pane-route", params: mockParams }),
+    useIsFocused: () => mockNavigation.focused,
+    useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
+    usePreventRemove: (held: boolean) => useEffect(() => void (mockBack.held = held), [held]),
+    usePreventZoomTransitionDismissal: () => {},
+  };
+});
+// The view that takes the swipe from the left edge, as the Pane route last rendered it.
+// `letGo` is how the system's own swipe ends, which the test says as the finger lifts.
+const mockEdge = {
+  edge: undefined as number | undefined,
+  swipe: (_event: EdgeSwipeEvent) => {},
+  letGo: (_short: boolean | null) => {},
+};
+jest.mock("@/modules/edge-swipe", () => {
+  const { useImperativeHandle } = jest.requireActual<typeof import("react")>("react");
+  return {
+    EdgeSwipe: function MockEdgeSwipe({
+      ref,
+      edge,
+      onSwipe,
+      children,
+    }: {
+      ref: Ref<object>;
+      edge?: number;
+      onSwipe: (event: { nativeEvent: EdgeSwipeEvent }) => void;
+      children: ReactNode;
+    }) {
+      useImperativeHandle(ref, () => ({
+        hold: async () => true,
+        finish: async () => {},
+        letGo: () => new Promise<boolean | null>((done) => (mockEdge.letGo = done)),
+      }));
+      mockEdge.edge = edge;
+      mockEdge.swipe = (nativeEvent) => onSwipe({ nativeEvent });
+      return children;
+    },
+  };
+});
+jest.mock("react-native-worklets", () => ({
+  scheduleOnRN: (run: () => void) => run(),
+  scheduleOnUI: (run: () => void) => (mockUi.busy ? void mockUi.queued.push(run) : run()),
+}));
+jest.mock("expo-sqlite/kv-store", () => ({
+  __esModule: true,
+  default: { getItemSync: () => mockStored, setItem: async () => {} },
+}));
+// The Pane screen and the canvas draw natively; the route's part is reporting itself and leaving.
+jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
+jest.mock("./screen", () => ({ __esModule: true, default: () => null }));
+
+function pane(id: string): Pane {
+  return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
+}
+
+function tab(id: string, ...panes: string[]): Tab {
+  return { id, name: id, worktree: null, panes: panes.map(pane) };
+}
+
+function workspace(tabs: Tab[]): Workspace {
+  return {
+    id: "w",
+    name: "api",
+    directory: "~/api",
+    terminalSessions: tabs.length,
+    tabs,
+    repository: null,
+  };
+}
+
+/** An answer the test gives when it chooses. */
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+/** A Machine whose list changes only when the test publishes one, in a single snapshot. */
+function fakeClient(machineId: string, tabs: Tab[], cold = false) {
+  let snapshot: MachinesSnapshot = { starting: false, machines: [] };
+  const listeners = new Set<() => void>();
+  /** The Machine in `connection` with the list `workspaces`, or with none yet. */
+  const list = (connection: ConnectionState, workspaces: Workspace[] | null) => {
+    const machine = { id: machineId, name: "MacBook Pro", connection, workspaces };
+    snapshot = { starting: false, machines: [machine as MachinesSnapshot["machines"][number]] };
+    listeners.forEach((listener) => listener());
+  };
+  const publish = (next: Tab[], connection: ConnectionState = "connected") =>
+    list(connection, [workspace(next)]);
+  if (cold) list("reconnecting", null);
+  else publish(tabs);
+  const newTab = deferred<NewTabResult>();
+  // The answer to each split, in order.
+  const newPanes = [deferred<NewPaneResult>(), deferred<NewPaneResult>()];
+  const [newPane] = newPanes;
+  let splits = 0;
+  const client = {
+    getSnapshot: () => snapshot,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    newTab: jest.fn(() => newTab.promise),
+    newPane: jest.fn(() => newPanes[splits++].promise),
+    closeTab: jest.fn(async () => ({ kind: "done" })),
+    closePane: jest.fn(async () => ({ kind: "done" })),
+    connect: jest.fn(async () => {}),
+    panePreviews: jest.fn(async () => ({})),
+  } as unknown as MachineClient;
+  return { client, publish, list, newTab, newPane, newPanes };
+}
+
+let machines = 0;
+/** The session as the Workspace rendered it last. */
+let session: WorkspaceSession;
+/**
+ * A stage that takes a zoom out's picture and moves it when the test says, by `moves`. `null` for
+ * no stage: a zoom out then only takes the Pane screen away.
+ */
+let staged: {
+  moves: (() => void) | null;
+  waits?: (() => void)[];
+  /** The Pane screen a swipe asked the stage to take away. */
+  swiped?: SwipedScreen;
+} | null = null;
+/** What each move was asked between, in order. */
+const stagedBetween: Parameters<ContentSlide["move"]>[2][] = [];
+const stagedSlide: ContentSlide = {
+  // With `waits`, each move waits for its picture until the test takes it; `keep` drops them.
+  move: (_direction, apply, between) => {
+    stagedBetween.push(between);
+    if (staged?.waits === undefined) apply();
+    else staged.waits.push(() => void apply());
+  },
+  keep: () => {
+    if (staged?.waits !== undefined) staged.waits.length = 0;
+  },
+  zoomOut: (_pane, _fit, apply, moved) => {
+    apply(true);
+    staged!.moves = moved ?? null;
+  },
+  swipeOut: (_pane, _fit, _start, screen) => {
+    staged!.swiped = screen;
+    return { drag: () => {}, end: () => {} };
+  },
+};
+
+function Probe() {
+  const current = useWorkspace();
+  useEffect(() => {
+    session = current;
+  });
+  return null;
+}
+
+/**
+ * The Workspace with `tabs`, opened on the saved `view`, with the Pane screen of `onTop` on top:
+ * by default the saved view's zoomed Pane.
+ * Each test gets its own Machine, so the grid state the app keeps does not carry over.
+ */
+async function open(
+  tabs: Tab[],
+  view: { tab: string; zoom: Record<string, string> },
+  onTop = view.zoom[view.tab] ?? "",
+  /** Whether the Machine has yet to connect and list anything, as when a link opens the app. */
+  cold = false,
+) {
+  const machineId = `mac-${(machines += 1)}`;
+  Object.assign(mockParams, { machineId, paneId: onTop });
+  mockStored = JSON.stringify({ [machineId]: { w: view } });
+  const fake = fakeClient(machineId, tabs, cold);
+  const workspace = (): ReactNode => (
+    <MachinesProvider client={fake.client}>
+      <SavedViewsProvider>
+        <WorkspaceProvider>
+          <Probe />
+          {mockParams.paneId !== "" && <PaneRoute />}
+        </WorkspaceProvider>
+      </SavedViewsProvider>
+    </MachinesProvider>
+  );
+  const tree = (): ReactNode =>
+    staged === null ? (
+      workspace()
+    ) : (
+      <SlideContext
+        value={{
+          slide: stagedSlide,
+          stage: null,
+          tiles: null,
+          canvasShown: () => {},
+          canvasComing: () => {},
+          tileDrawn: () => {},
+        }}
+      >
+        {workspace()}
+      </SlideContext>
+    );
+  const screen = await render(<>{tree()}</>);
+  const rerender = () => act(async () => screen.rerender(<>{tree()}</>));
+  return { ...fake, machineId, rerender };
+}
+
+/** Lets the Machine's answers, and a Pane screen's leaving on the next frame, arrive. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+const toPane = (paneId: string) =>
+  expect.objectContaining({ params: expect.objectContaining({ paneId }) });
+
+beforeEach(() => {
+  mockNavigation.focused = true;
+  mockTransitionStart.clear();
+  mockTransitionEnd.clear();
+  mockGestureCancel.clear();
+  mockBack.held = false;
+  mockLeaving.value = undefined;
+  mockLeaving.held = false;
+  mockUi.busy = false;
+  mockUi.queued.length = 0;
+  delete mockParams.enter;
+  staged = null;
+  jest.clearAllMocks();
+});
+
+afterEach(() => {
+  mockStored = null;
+});
+
+// A Pane screen told to leave asks for its pop on the next frame. A test that ends before that
+// frame has the pop arrive in the test after it, so each test waits for the frames it asked for.
+const nextFrame = globalThis.requestAnimationFrame;
+let frames = 0;
+globalThis.requestAnimationFrame = (run) => {
+  frames += 1;
+  return nextFrame((time) => {
+    frames -= 1;
+    run(time);
+  });
+};
+afterEach(async () => {
+  // Not for ever: a frame asked for under fake timers never comes.
+  for (let waited = 0; frames > 0 && waited < 100; waited += 5) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  frames = 0;
+});
+
+describe("a split from a Pane screen", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+
+  it("follows the new Pane in place of the Pane screen it came from", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+
+    expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+    expect(mockRouter.replace).toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it.each(["right", "down"] as const)(
+    "brings the new Pane in by Split %s's side, with nothing of a zoom",
+    async (side) => {
+      const machine = await open(tabs, view);
+      await act(async () => session.split(pane("a1"), side));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+
+      const [href] = mockRouter.replace.mock.calls[0] as [{ params: object }];
+      expect(href.params).toEqual({
+        machineId: mockParams.machineId,
+        workspaceId: "w",
+        paneId: "a3",
+        enter: side,
+      });
+    },
+  );
+
+  it("stays when the Machine lists a Tab opened since in the same snapshot", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.commands.newTab());
+    await act(async () => {
+      machine.newPane.resolve({ kind: "done", pane: "a3" });
+      machine.newTab.resolve({ kind: "done", tab: "t2" });
+    });
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2"), tab("t2", "b1")]));
+    await settle();
+
+    expect(session.tab?.id).toBe("t2");
+    expect(mockRouter.replace).not.toHaveBeenCalledWith(toPane("a3"));
+    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it("stays under the Workspaces sheet", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.openWorkspaces());
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("stays while the Workspaces sheet is still going down", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.closeWorkspaces());
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  // The system reports the first sheet gone after the second was asked for, and brings it back up.
+  it("stays under a Workspaces sheet opened again on its way down", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.closeWorkspaces());
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    // The sheet goes down again, and the split answers before it is gone.
+    await act(async () => session.closeWorkspaces());
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  // The system reports a sheet the person took down gone, and only then its close.
+  it("follows the new Pane once the person has taken the Workspaces sheet down", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+
+    expect(mockRouter.replace).toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it("stays under the Machine's state", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")], "reconnecting"));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("stays once the Machine left and came back with the Workspace as it was", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish(tabs, "reconnecting"));
+    // The first list once connected has the new Pane.
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("stays once the app has been in the background", async () => {
+    // React Native's Jest setup mocks AppState, so its listeners are the mock's calls.
+    const toApp = (state: AppStateStatus) =>
+      jest.mocked(AppState.addEventListener).mock.calls.forEach(([, change]) => change(state));
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => toApp("background"));
+    await act(async () => toApp("active"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("stays on the canvas after Zoom Out, though the Pane screen has not gone yet", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => session.zoomOut());
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalledWith(toPane("a3"));
+    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it("stays when the list that has the new Pane no longer has the Pane it split", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a3", "a2")]));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalledWith(toPane("a3"));
+    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+  });
+});
+
+describe("a split from a Tab of one Pane", () => {
+  it("shows the Pane it came from on the whole page until the new Pane's screen is in", async () => {
+    const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+    await act(async () => session.split(pane("a1"), "down"));
+    // The Machine lists the new Pane before it answers the split.
+    await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+    expect(session.only?.id).toBe("a1");
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await settle();
+    expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+    expect(session.only?.id).toBe("a1");
+
+    mockParams.paneId = "a3";
+    await machine.rerender();
+    await act(async () => mockTransitionEnd.forEach((end) => end({ data: { closing: false } })));
+    expect(session.only).toBeNull();
+  });
+
+  describe("whose new Pane's screen does not come", () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+    const wait = (ms: number) => act(async () => jest.advanceTimersByTime(ms));
+
+    it("shows the canvas once the new Pane goes unlisted, and another Pane comes", async () => {
+      const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+      await act(async () => session.split(pane("a1"), "right"));
+      // The Machine closed the new Pane before this device saw it listed.
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await act(async () => machine.publish([tab("t1", "a1", "a4")]));
+      await wait(2000);
+
+      expect(mockRouter.push).not.toHaveBeenCalled();
+      expect(session.only).toBeNull();
+    });
+
+    it("follows from a Tab of one Pane a new Pane the Machine lists late", async () => {
+      const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+      await act(async () => session.split(pane("a1"), "down"));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await wait(2100);
+      await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+
+      expect(mockRouter.push).toHaveBeenCalledTimes(1);
+      expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+    });
+
+    it("follows from a Pane screen a new Pane the Machine lists late", async () => {
+      const machine = await open([tab("t1", "a1", "a2")], { tab: "t1", zoom: { t1: "a1" } });
+      await act(async () => session.split(pane("a1"), "right"));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await wait(2100);
+      await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+
+      expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+      expect(mockRouter.replace).toHaveBeenCalledWith(toPane("a3"));
+    });
+
+    it("keeps the Pane it came from for a second split while the first's Pane goes unlisted", async () => {
+      const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+      await act(async () => session.split(pane("a1"), "right"));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      await act(async () => session.split(pane("a1"), "down"));
+      await wait(2000);
+      // The first split's Pane closed elsewhere; the second's is listed before its answer.
+      await act(async () => machine.publish([tab("t1", "a1", "a4")]));
+      expect(session.only?.id).toBe("a1");
+
+      await act(async () => machine.newPanes[1].resolve({ kind: "done", pane: "a4" }));
+      expect(mockRouter.push).toHaveBeenCalledTimes(1);
+      expect(mockRouter.push).toHaveBeenCalledWith(toPane("a4"));
+    });
+
+    it("shows the canvas once the new Pane's screen has not come in for a while", async () => {
+      const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+      await act(async () => session.split(pane("a1"), "right"));
+      await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+      await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+      expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+      await wait(2900);
+      expect(session.only?.id).toBe("a1");
+
+      await wait(100);
+      expect(session.only).toBeNull();
+    });
+  });
+
+  it("shows the Pane it came from on the whole page again for a Try Again of the split", async () => {
+    const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+    await act(async () => session.split(pane("a1"), "down"));
+    await act(async () => machine.newPane.resolve({ kind: "failed" }));
+    await act(async () => session.commands.retry(session.commands.failure!));
+    // The Machine lists the new Pane before it answers the second send.
+    await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+    expect(session.only?.id).toBe("a1");
+
+    await act(async () => machine.newPanes[1].resolve({ kind: "done", pane: "a3" }));
+    await settle();
+    expect(mockRouter.push).toHaveBeenCalledWith(toPane("a3"));
+    expect(session.only?.id).toBe("a1");
+  });
+
+  it("lets go of the Pane it came from for a Tab switch away and back before the answer", async () => {
+    const machine = await open([tab("t1", "a1"), tab("t2", "b1")], { tab: "t1", zoom: {} });
+    await act(async () => session.split(pane("a1"), "down"));
+    await act(async () => session.switchTab("t2"));
+    await act(async () => session.switchTab("t1"));
+    await act(async () => machine.newPane.resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3"), tab("t2", "b1")]));
+    await settle();
+
+    expect(mockRouter.push).not.toHaveBeenCalled();
+    expect(session.only).toBeNull();
+  });
+
+  it("shows the canvas for a second Pane listed after the split was refused", async () => {
+    const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+    await act(async () => session.split(pane("a1"), "right"));
+    await act(async () => machine.newPane.resolve({ kind: "failed" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a3")]));
+    expect(session.only).toBeNull();
+  });
+});
+
+describe("the zoomed Pane closing", () => {
+  it.each([
+    ["two", ["p1", "p2"]],
+    ["three", ["p1", "p2", "p3"]],
+  ])("leaves its Pane screen once for the canvas in a Tab of %s", async (_count, panes) => {
+    const zoomed = panes.at(-1)!;
+    const machine = await open([tab("t", ...panes)], { tab: "t", zoom: { t: zoomed } });
+    await act(async () => machine.publish([tab("t", ...panes.slice(0, -1))]));
+    await settle();
+
+    expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.dispatch).toHaveBeenCalledWith({
+      type: "POP",
+      payload: { count: 1 },
+      source: "pane-route",
+      target: "workspace-stack",
+    });
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+    expect(session.tab?.id).toBe("t");
+  });
+
+  it("takes away a Pane screen whose Pane closed before it came on top", async () => {
+    await open([tab("t", "p1", "p2")], { tab: "t", zoom: {} }, "p3");
+    await settle();
+
+    expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.dispatch).toHaveBeenCalledWith({
+      type: "POP",
+      payload: { count: 1 },
+      source: "pane-route",
+      target: "workspace-stack",
+    });
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+  });
+});
+
+describe("a pending split", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+  const view = { tab: "t1", zoom: {} };
+
+  it("ends when its Tab closes, rather than split the Tab shown next", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.pickSplit("down"));
+    expect(session.picking).toBe("down");
+
+    await act(async () => machine.publish([tab("t2", "b1", "b2")]));
+    expect(session.tab?.id).toBe("t2");
+    expect(session.picking).toBeNull();
+  });
+
+  it("ends when its Tab is left with one Pane, and does not come back with a second", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.pickSplit("right"));
+
+    await act(async () => machine.publish([tab("t1", "a1"), tab("t2", "b1", "b2")]));
+    expect(session.picking).toBeNull();
+    await act(async () => machine.publish(tabs));
+    expect(session.picking).toBeNull();
+  });
+
+  it("ends when another Tab is selected", async () => {
+    await open(tabs, view);
+    await act(async () => session.pickSplit("right"));
+    await act(async () => session.switchTab(session.commands.grid.tabs[1].id));
+
+    expect(session.picking).toBeNull();
+  });
+});
+
+describe("a pending split under the Machine's state", () => {
+  it("ends when the Machine leaves, and stays ended once it is back", async () => {
+    const tabs = [tab("t1", "a1", "a2")];
+    const machine = await open(tabs, { tab: "t1", zoom: {} });
+    await act(async () => session.pickSplit("down"));
+
+    await act(async () => machine.publish(tabs, "reconnecting"));
+    expect(session.picking).toBeNull();
+    await act(async () => machine.publish(tabs));
+    expect(session.picking).toBeNull();
+  });
+});
+
+describe("reconnecting under another screen", () => {
+  it("waits for the Workspace to be on top before it zooms into the selected Tab", async () => {
+    const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+    const machine = await open(tabs, { tab: "t1", zoom: { t1: "a1", t2: "b1" } });
+
+    await act(async () => machine.publish(tabs, "not-connected"));
+    await act(async () => session.switchTab(session.commands.grid.tabs[1].id));
+    // Machine Settings opens from the Machine's state, over the Workspace.
+    await act(async () => session.onMachineSettings());
+    mockNavigation.focused = false;
+    await machine.rerender();
+    await act(async () => machine.publish(tabs));
+    await settle();
+
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+
+    mockNavigation.focused = true;
+    await machine.rerender();
+    await settle();
+
+    expect(mockRouter.replace).toHaveBeenCalledTimes(1);
+    expect(mockRouter.replace).toHaveBeenCalledWith(toPane("b1"));
+  });
+});
+
+describe("Zoom Out the system starts late", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+
+  it("names the Pane until the canvas starts back on top", async () => {
+    await open(tabs, view);
+    await act(async () => session.zoomOut());
+    // The canvas is the route on top at once; the Pane screen has yet to move.
+    await act(async () => session.onShow(null));
+    expect(session.named?.id).toBe("a1");
+
+    await act(async () => session.canvasBack());
+    expect(session.named).toBeNull();
+  });
+
+  it("names the Workspace at once for a Tab switch meanwhile", async () => {
+    await open([...tabs, tab("t2", "b1")], view);
+    await act(async () => session.zoomOut());
+    await act(async () => session.onShow(null));
+    await act(async () => session.switchTab("t2"));
+
+    expect(session.named).toBeNull();
+  });
+
+  it("names the Workspace after a while when the canvas does not report", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, view);
+      await act(async () => session.zoomOut());
+      await act(async () => session.onShow(null));
+      await act(async () => jest.advanceTimersByTime(700));
+      expect(session.named?.id).toBe("a1");
+
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(session.named).toBeNull();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe("Zoom Out by the stage's picture", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+
+  it("names the Pane until the picture starts to leave, whatever the hidden pop reports", async () => {
+    // A Pane screen a split brought in has no tile to zoom back into, so the stage moves it.
+    mockParams.enter = "right";
+    staged = { moves: null };
+    await open(tabs, view);
+    await act(async () => session.zoomOut());
+    await act(async () => session.onShow(null));
+    // The Pane screen goes at once under the picture, and the canvas reports that pop.
+    await act(async () => session.canvasBack());
+    await act(async () => session.canvasIn());
+    expect(session.named?.id).toBe("a1");
+
+    await act(async () => staged!.moves!());
+    expect(session.named).toBeNull();
+  });
+});
+
+// The system zooms a tile's Pane screen out by the swipe itself, and tells no one but the screen.
+describe("a swipe from the left edge on a Pane screen its tile opened", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+  const startsOut = () =>
+    act(async () => mockTransitionStart.forEach((each) => each({ data: { closing: true } })));
+  const comesBack = () =>
+    act(async () => mockGestureCancel.forEach((each) => each({ data: { closing: false } })));
+
+  // What the view around the screen says of the same swipe as the finger lifts.
+  const lifts = (end: { dx: number; vx: number; cancelled?: boolean; taken?: boolean }) =>
+    act(async () => {
+      mockEdge.swipe({ phase: "start", x: 6, y: 300, dx: 11, dy: 0 });
+      mockEdge.swipe({ phase: "end", dy: 0, vy: 0, cancelled: false, taken: false, ...end });
+    });
+  const pops = expect.objectContaining({ type: "POP" });
+
+  it("watches the swipe the system's zoom follows", async () => {
+    await open(tabs, view);
+    expect(mockEdge.edge).toBe(20);
+    await lifts({ dx: 700, vx: 2000, taken: true });
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  });
+
+  // The system's zoom takes no swipe whose first move is long, as a quick one's is.
+  it("zooms out as Zoom Out does by a swipe the system did not take", async () => {
+    await open(tabs, view);
+    await lifts({ dx: 300, vx: 2500 });
+    expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
+    expect(mockNavigation.dispatch).toHaveBeenCalledWith(pops);
+  });
+
+  it("stays for a swipe the system did not take that is let go short", async () => {
+    await open(tabs, view);
+    await lifts({ dx: 60, vx: 0 });
+    await lifts({ dx: 700, vx: 2000, cancelled: true });
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("names the Workspace and holds Back while the screen is off its place", async () => {
+    await open(tabs, view);
+    expect(session.named?.id).toBe("a1");
+    await startsOut();
+
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(true);
+    // The Workspace took no screen away: the swipe may still be let go short.
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+    expect(session.zoomed?.id).toBe("a1");
+  });
+
+  // The Pane screen reports itself whenever the Machine lists its Pane anew.
+  it("keeps the Workspace named as the Machine lists the Pane again meanwhile", async () => {
+    const machine = await open(tabs, view);
+    await startsOut();
+    await act(async () => machine.publish([tab("t1", "a1", "a2")]));
+
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(true);
+  });
+
+  // Zoom Out is there for a tap as the screen is on its way back.
+  it("names the Pane again as a swipe let go short starts the screen back", async () => {
+    await open(tabs, view);
+    await startsOut();
+    await act(async () => mockEdge.letGo(true));
+
+    expect(session.named?.id).toBe("a1");
+    expect(session.zoomed?.id).toBe("a1");
+  });
+
+  it("keeps the Workspace named as a swipe let go far enough takes the screen away", async () => {
+    await open(tabs, view);
+    await startsOut();
+    await act(async () => mockEdge.letGo(false));
+
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(true);
+  });
+
+  it("names the Pane again once a swipe let go short has brought the screen back", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, view);
+      await startsOut();
+      await comesBack();
+      expect(session.named?.id).toBe("a1");
+      expect(session.zoomed?.id).toBe("a1");
+
+      // Zoom Out is back where Back was: a tap meant for it comes within a moment.
+      expect(mockBack.held).toBe(true);
+      await act(async () => jest.advanceTimersByTime(400));
+      expect(mockBack.held).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("zooms the Tab out once the swipe has taken the screen away", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, view);
+      await startsOut();
+      // The stack takes the route away, and the canvas is on top.
+      await act(async () => session.onShow(null));
+      expect(session.zoomed).toBeNull();
+      expect(session.named).toBeNull();
+      expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+
+      expect(mockBack.held).toBe(true);
+      await act(async () => jest.advanceTimersByTime(400));
+      expect(mockBack.held).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("ends a split that waits for its Pane, as Zoom Out does", async () => {
+    const machine = await open(tabs, view);
+    await act(async () => session.split(session.tab!.panes[0], "right"));
+    await startsOut();
+    await act(async () => session.onShow(null));
+    await act(async () => machine.newPanes[0].resolve({ kind: "done", pane: "a3" }));
+    await act(async () => machine.publish([tab("t1", "a1", "a2", "a3")]));
+    await settle();
+
+    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+  });
+
+  it("is none when the Workspace takes the screen away", async () => {
+    await open(tabs, view);
+    await act(async () => session.zoomOut());
+    await startsOut();
+    // Zoom Out's own rule holds: the Pane is named until the canvas starts back on top.
+    expect(session.named?.id).toBe("a1");
+  });
+
+  it("is none when another screen covers the Pane screen", async () => {
+    await open(tabs, view);
+    mockNavigation.focused = false;
+    await startsOut();
+    expect(session.named?.id).toBe("a1");
+  });
+});
+
+// Any other Pane screen leaves by the stage's picture, which the swipe moves.
+describe("a swipe from the left edge on a Pane screen a split brought in", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+  const lands = () =>
+    act(async () => mockEdge.swipe({ phase: "start", x: 6, y: 300, dx: 11, dy: 0 }));
+  const openSplit = async () => {
+    mockParams.enter = "right";
+    staged = { moves: null };
+    return open(tabs, view);
+  };
+
+  it("takes a swipe that lands within the edge, while it shows its Pane on top", async () => {
+    const machine = await openSplit();
+    expect(mockEdge.edge).toBe(20);
+
+    mockNavigation.focused = false;
+    await machine.rerender();
+    expect(mockEdge.edge).toBeUndefined();
+  });
+
+  it("takes none under the Machine's state", async () => {
+    const machine = await openSplit();
+    await act(async () => machine.publish(tabs, "not-connected"));
+    expect(mockEdge.edge).toBeUndefined();
+  });
+
+  it("names the Workspace once its picture moves, and the Pane once it starts back", async () => {
+    await openSplit();
+    await lands();
+    expect(session.named?.id).toBe("a1");
+
+    await act(async () => staged!.swiped!.moved());
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(true);
+
+    await act(async () => staged!.swiped!.back());
+    expect(session.named?.id).toBe("a1");
+  });
+
+  it("zooms out as Zoom Out does for a swipe its picture could not follow", async () => {
+    await openSplit();
+    await lands();
+    await act(async () => staged!.swiped!.zoomOut());
+    await settle();
+
+    expect(mockNavigation.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "POP" }));
+  });
+});
+
+describe("a Pane screen that grows out of its tile", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+  // The system shows the tile's first growth two frames after its zoom starts.
+  const start = async () => {
+    await act(async () =>
+      mockTransitionStart.forEach((each) => each({ data: { closing: false } })),
+    );
+    expect(session.named).toBeNull();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  };
+
+  it("is named in the header once its growth shows, not as it is asked for", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} });
+    await act(async () => session.onShow(null));
+    // The tile is tapped: its Pane screen is the route on top at once.
+    mockParams.paneId = "a1";
+    await machine.rerender();
+    expect(session.zoomed?.id).toBe("a1");
+    expect(session.named).toBeNull();
+
+    await start();
+    expect(session.named?.id).toBe("a1");
+  });
+
+  it("is named after a while when its screen does not report", async () => {
+    jest.useFakeTimers();
+    try {
+      const machine = await open(tabs, { tab: "t1", zoom: {} });
+      await act(async () => session.onShow(null));
+      mockParams.paneId = "a1";
+      await machine.rerender();
+      await act(async () => jest.advanceTimersByTime(700));
+      expect(session.named).toBeNull();
+
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(session.named?.id).toBe("a1");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("is named at once when it comes in with its Tab, under the slide's picture", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: { t2: "b1" } });
+    await act(async () => session.onShow(null));
+    await act(async () => session.switchTab("t2"));
+    // The Workspace asks for the Pane screen, which fades in over the canvas that shows it.
+    expect(mockRouter.push).toHaveBeenCalledWith(toPane("b1"));
+    Object.assign(mockParams, { paneId: "b1", enter: "fade" });
+    await machine.rerender();
+
+    expect(session.named?.id).toBe("b1");
+  });
+});
+
+describe("a Pane screen that slides in from the side its Pane split to", () => {
+  // The mocked route is one a tile opened, whose start is reported two frames on.
+  const starts = async () => {
+    await act(async () =>
+      mockTransitionStart.forEach((each) => each({ data: { closing: false } })),
+    );
+    await settle();
+  };
+
+  it("leaves the Pane it split from in the header until it moves", async () => {
+    const machine = await open([tab("t1", "a1", "a2")], { tab: "t1", zoom: { t1: "a1" } });
+    expect(session.named?.id).toBe("a1");
+    await act(async () => machine.publish([tab("t1", "a1", "a3", "a2")]));
+    // The new Pane's screen takes the place of the one it split from, and has yet to slide in.
+    Object.assign(mockParams, { paneId: "a3", enter: "right" });
+    await machine.rerender();
+    expect(session.zoomed?.id).toBe("a3");
+    expect(session.named?.id).toBe("a1");
+
+    await starts();
+    expect(session.named?.id).toBe("a3");
+  });
+
+  it("leaves the Workspace in the header until it moves, over the canvas of a Tab of one Pane", async () => {
+    const machine = await open([tab("t1", "a1")], { tab: "t1", zoom: {} });
+    await act(async () => session.onShow(null));
+    await act(async () => machine.publish([tab("t1", "a1", "a2")]));
+    Object.assign(mockParams, { paneId: "a2", enter: "down" });
+    await machine.rerender();
+    expect(session.zoomed?.id).toBe("a2");
+    expect(session.named).toBeNull();
+
+    await starts();
+    expect(session.named?.id).toBe("a2");
+  });
+});
+
+describe("Back, where Zoom Out was", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+
+  it("is held from Zoom Out until a moment after the canvas is back", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
+      expect(mockBack.held).toBe(false);
+
+      await act(async () => session.zoomOut());
+      await act(async () => session.onShow(null));
+      expect(mockBack.held).toBe(true);
+      await act(async () => session.canvasBack());
+      // The header shows Back from here on, as the Pane screen moves away.
+      expect(session.named).toBeNull();
+      expect(mockBack.held).toBe(true);
+
+      await act(async () => session.canvasIn());
+      await act(async () => jest.advanceTimersByTime(300));
+      expect(mockBack.held).toBe(true);
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(mockBack.held).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // The system starts a zoom out once the zoom in before it has settled. A tap on a tile
+  // meanwhile finds the Pane screen, and the tap after it comes where Zoom Out would be.
+  it("is held as much longer as the zoom out started late", async () => {
+    jest.useFakeTimers();
+    try {
+      await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
+      await act(async () => session.zoomOut());
+      await act(async () => jest.advanceTimersByTime(400));
+      await act(async () => session.onShow(null));
+      await act(async () => session.canvasBack());
+      await act(async () => session.canvasIn());
+
+      await act(async () => jest.advanceTimersByTime(700));
+      expect(mockBack.held).toBe(true);
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(mockBack.held).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("is held while a Pane screen has yet to start out of its tile", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} });
+    await act(async () => session.onShow(null));
+    mockParams.paneId = "a1";
+    await machine.rerender();
+    expect(mockBack.held).toBe(true);
+
+    await act(async () =>
+      mockTransitionStart.forEach((each) => each({ data: { closing: false } })),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(mockBack.held).toBe(false);
+  });
+});
+
+describe("a tap on a pill the bar shows selected", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+  const view = { tab: "t1", zoom: { t1: "a1" } };
+  const pops = () =>
+    mockNavigation.dispatch.mock.calls.filter(
+      ([action]) => (action as { type: string }).type === "POP",
+    );
+
+  it("zooms out of the selected Tab's Pane", async () => {
+    await open(tabs, view);
+    await act(async () => session.reselectTab("t1"));
+    await settle();
+
+    expect(pops()).toHaveLength(1);
+  });
+
+  // The bar shows a pill selected from its tap, before the Workspace has switched to its Tab.
+  it("leaves the selected Tab on its Pane when the pill is another Tab's", async () => {
+    await open(tabs, view);
+    await act(async () => session.reselectTab("t2"));
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(session.zoomed?.id).toBe("a1");
+  });
+
+  // Tab B's pill, then the selected Tab A's again, before the switch to B has its picture: the
+  // bar showed B selected, so it reports the tap on A as a selection.
+  it("takes back a switch that waits for its picture, and stays on the selected Tab's Pane", async () => {
+    staged = { moves: null, waits: [] };
+    await open(tabs, view);
+    await act(async () => session.switchTab("t2"));
+    await act(async () => session.switchTab("t1"));
+    await act(async () => staged!.waits!.splice(0).forEach((run) => run()));
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(session.tab?.id).toBe("t1");
+    expect(session.zoomed?.id).toBe("a1");
+  });
+
+  // The stage turns a slide under way around for the switch back, which it knows by the Tabs.
+  it("names the Tabs each switch goes between", async () => {
+    staged = { moves: null };
+    await open(tabs, view);
+    stagedBetween.length = 0;
+    await act(async () => session.switchTab("t2"));
+    await act(async () => session.switchTab("t1"));
+
+    expect(stagedBetween).toEqual([
+      { from: "t1", to: "t2" },
+      { from: "t2", to: "t1" },
+    ]);
+  });
+});
+
+describe("a Pane whose close is under way", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1")];
+
+  it("is not split, from its screen or from the canvas", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
+    await act(async () => session.commands.closePane(session.tab!, pane("a1")));
+    expect(session.canSplit(pane("a1"))).toBe(false);
+    expect(session.canSplit(pane("a2"))).toBe(true);
+
+    await act(async () => session.split(pane("a1"), "right"));
+    expect(machine.client.newPane).not.toHaveBeenCalled();
+  });
+
+  it("is not split while its Tab closes", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} }, "");
+    await act(async () => session.commands.closeTab(session.tab!));
+    expect(session.canSplit(pane("a2"))).toBe(false);
+
+    await act(async () => session.split(pane("a2"), "down"));
+    expect(machine.client.newPane).not.toHaveBeenCalled();
+  });
+});
+
+describe("a Pane screen told to leave", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const pops = () =>
+    mockNavigation.dispatch.mock.calls.filter(
+      ([action]) => (action as { type: string }).type === "POP",
+    );
+
+  // Asked for in the same change as the way out, the pop would go the way the screen came in.
+  it("waits for the way out before the pop when it leaves at once", async () => {
+    const machine = await open([...tabs, tab("t2", "b1")], { tab: "t1", zoom: { t1: "a1" } });
+    mockLeaving.held = true;
+    // Its Pane closes: the Workspace takes the screen away, faded.
+    await act(async () => machine.publish([tab("t1", "a2"), tab("t2", "b1")]));
+    await settle();
+    expect(mockNavigation.setParams).toHaveBeenCalledWith({ leaving: "fade" });
+    expect(pops()).toHaveLength(0);
+
+    // The screen renders with the param, and pops a frame later.
+    await act(async () => mockLeaving.show("fade"));
+    await settle();
+    expect(pops()).toHaveLength(1);
+  });
+
+  // A busy UI thread has not given the system's screen the way out a frame later.
+  it("waits for the UI thread to take the way out before the pop", async () => {
+    const machine = await open([...tabs, tab("t2", "b1")], { tab: "t1", zoom: { t1: "a1" } });
+    mockUi.busy = true;
+    await act(async () => machine.publish([tab("t1", "a2"), tab("t2", "b1")]));
+    await settle();
+    expect(mockNavigation.setParams).toHaveBeenCalledWith({ leaving: "fade" });
+    expect(pops()).toHaveLength(0);
+
+    await act(async () => mockUi.free());
+    expect(pops()).toHaveLength(1);
+  });
+});
+
+describe("the Pane screen that has come all the way in", () => {
+  it("is the Pane on top once its push ends, and none once the canvas shows", async () => {
+    await open([tab("t1", "a1", "a2")], { tab: "t1", zoom: { t1: "a1" } });
+    expect(session.settled).toBeNull();
+
+    await act(async () => mockTransitionEnd.forEach((end) => end({ data: { closing: false } })));
+    expect(session.settled).toBe("a1");
+
+    await act(async () => session.onShow(null));
+    expect(session.settled).toBeNull();
+  });
+});
+
+describe("a link that opens the app on a Workspace", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: {} };
+
+  it("shows the Machine's state until its first list has the Workspace", async () => {
+    const machine = await open(tabs, view, "", true);
+    expect(session.view).toMatchObject({
+      kind: "unreachable",
+      state: "reconnecting",
+      workspace: { id: "w", name: "" },
+    });
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+
+    await act(async () => machine.publish(tabs));
+    expect(session.view).toMatchObject({ kind: "tabs", workspace: { name: "api" } });
+    expect(session.tab?.id).toBe("t1");
+    expect(mockNavigation.goBack).not.toHaveBeenCalled();
+  });
+
+  it("leaves for Home once the Machine's first list has no such Workspace", async () => {
+    const machine = await open(tabs, view, "", true);
+    await act(async () => machine.list("connected", []));
+
+    expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a link that opens the app on a Pane", () => {
+  const tabs = [tab("t1", "a1", "a2"), tab("t2", "b1", "b2")];
+  const pops = () =>
+    mockNavigation.dispatch.mock.calls.filter(
+      ([action]) => (action as { type: string }).type === "POP",
+    );
+
+  it("stays on its Pane once the Machine's first list has it, with no zoom saved", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} }, "a2", true);
+    await act(async () => machine.publish(tabs));
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(session.tab?.id).toBe("t1");
+    expect(session.zoomed?.id).toBe("a2");
+  });
+
+  it("selects the Pane's own Tab over the one saved as selected, and its saved zoom", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: { t1: "a1" } }, "b2", true);
+    await act(async () => machine.publish(tabs));
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(session.tab?.id).toBe("t2");
+    expect(session.zoomed?.id).toBe("b2");
+  });
+
+  it("shows the Pane's own Worktree over the one its saved Tab is in", async () => {
+    const main = { path: "~/api", name: "main" };
+    const fix = { path: "~/api-fix", name: "fix" };
+    const listed = [
+      { ...tab("t1", "a1", "a2"), worktree: main.path },
+      { ...tab("t2", "b1", "b2"), worktree: fix.path },
+    ];
+    const machine = await open(listed, { tab: "t1", zoom: {} }, "b1", true);
+    await act(async () =>
+      machine.list("connected", [
+        { ...workspace(listed), repository: { root: main.path, worktrees: [main, fix] } },
+      ]),
+    );
+    await settle();
+
+    expect(pops()).toHaveLength(0);
+    expect(session.commands.grid.active).toEqual(fix);
+    expect(session.tab?.id).toBe("t2");
+    expect(session.zoomed?.id).toBe("b1");
+  });
+
+  it("goes to the canvas when the Machine's first list has no such Pane", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} }, "gone", true);
+    await act(async () => machine.publish(tabs));
+    await settle();
+
+    expect(pops()).toHaveLength(1);
+    expect(session.tab?.id).toBe("t1");
+  });
+
+  it("leaves the Tab to the person once its Pane has been taken up", async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} }, "b2", true);
+    await act(async () => machine.publish(tabs));
+    await act(async () => session.switchTab("t1"));
+    // The Machine lists the Pane anew, and its screen, still on top, reports itself again.
+    await act(async () =>
+      machine.publish(tabs.map((each) => tab(each.id, ...each.panes.map((pane) => pane.id)))),
+    );
+
+    expect(session.tab?.id).toBe("t1");
+  });
+});
+
+describe("New Worktree from the Workspace's own row", () => {
+  const main = { path: "~/api", name: "main" };
+  const tabs = [{ ...tab("t1", "a1", "a2"), worktree: main.path }];
+  const toForm = expect.objectContaining({ pathname: "/new-worktree/[machineId]/[workspaceId]" });
+  const openInRepository = async () => {
+    const machine = await open(tabs, { tab: "t1", zoom: {} });
+    await act(async () =>
+      machine.list("connected", [
+        { ...workspace(tabs), repository: { root: main.path, worktrees: [main] } },
+      ]),
+    );
+  };
+
+  it("closes the Workspaces sheet, and opens the form once the sheet has gone", async () => {
+    await openInRepository();
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.worktreeMenu(session.row)!.newWorktree.onPress!());
+    // The sheet is a window of its own: a form opened now would be under it.
+    expect(session.sheet).toBe(false);
+    expect(mockRouter.navigate).not.toHaveBeenCalled();
+
+    await act(async () => session.sheetGone());
+    expect(mockRouter.navigate).toHaveBeenCalledTimes(1);
+    expect(mockRouter.navigate).toHaveBeenCalledWith(toForm);
+  });
+
+  it("opens no form under a sheet opened again on its way down", async () => {
+    await openInRepository();
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.worktreeMenu(session.row)!.newWorktree.onPress!());
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await act(async () => session.sheetGone());
+
+    expect(mockRouter.navigate).not.toHaveBeenCalled();
+  });
+
+  it("opens the form at once with no sheet up", async () => {
+    await openInRepository();
+    await act(async () => session.worktreeMenu(session.row)!.newWorktree.onPress!());
+
+    expect(mockRouter.navigate).toHaveBeenCalledWith(toForm);
+  });
+});
+
+// The bar shows again around a sheet the person has let go of on its way down. The system reports
+// that sheet gone, and then its close, while it was still asked for.
+describe("the Workspaces button, tapped as the person takes the sheet down", () => {
+  const tabs = [tab("t1", "a1", "a2")];
+  const view = { tab: "t1", zoom: {} };
+  const frames = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+  it("brings the sheet up again once the first has gone", async () => {
+    await open(tabs, view);
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.openWorkspaces());
+    expect(session.sheet).toBe(true);
+
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    expect(session.sheet).toBe(false);
+    await frames();
+    expect(session.sheet).toBe(true);
+  });
+
+  it("leaves a sheet down that was not asked for again", async () => {
+    await open(tabs, view);
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await frames();
+
+    expect(session.sheet).toBe(false);
+  });
+
+  it("brings the sheet up once, and takes a switch from it", async () => {
+    await open(tabs, view);
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.openWorkspaces());
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await frames();
+    // The second sheet goes down as any other, and stays down.
+    await act(async () => session.sheetGone());
+    await act(async () => session.closeWorkspaces());
+    await frames();
+
+    expect(session.sheet).toBe(false);
+  });
+});

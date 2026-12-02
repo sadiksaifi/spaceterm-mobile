@@ -1,0 +1,250 @@
+import { Host } from "@expo/ui";
+import { VStack } from "@expo/ui/swift-ui";
+import { frame } from "@expo/ui/swift-ui/modifiers";
+import { Stack, usePreventRemove } from "expo-router";
+import { useEffect, type ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
+import { Unreachable } from "@/features/home/components/ios/states/unreachable";
+import { NavigationSubtitle } from "@/modules/navigation-subtitle";
+import { PillBar } from "@/modules/pill-bar/swift-ui";
+import { useColors } from "@/shared/theme/colors";
+
+import { RemovalAlertsView } from "./components/ios/removal-alerts";
+import { TabAlertsView } from "./components/ios/tab-alerts";
+import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
+import type FrameContract from "./frame";
+import { BarInset, HeaderInset, headerInset, headerText, moreMenu } from "./frame-model";
+import { useWorkspace } from "./session";
+import { SlideStage } from "./slide-stage";
+import { useTerminalColors } from "./terminal";
+import { text } from "./text";
+
+/** The bar's height from the mockups. */
+const BAR_HEIGHT = 48;
+/**
+ * The height of the system's navigation bar under the status bar, as measured last. Before the
+ * first measure, the bar's height on an iPhone held upright.
+ */
+let headerBar = 54;
+/** The bar sits this far into the bottom safe area, as the mockups place it. */
+const INTO_SAFE_AREA = 6;
+const MIN_BOTTOM = 16;
+const SIDE = 28;
+/** Room above the bar for the held pill, which grows past the capsule. */
+const LIFT = 12;
+
+/**
+ * The Workspace's header and bar around its routes, which stay as a Pane screen zooms in and out.
+ * The title names what is on screen: the Workspace over its Machine on the canvas, the Pane over
+ * its Workspace on a Pane screen, and the split asked for while it waits for a Pane.
+ */
+export default function WorkspaceFrame({ children }: { children: ReactNode }) {
+  const session = useWorkspace();
+  const { commands, alerts, row, named, picking } = session;
+  const insets = useSafeAreaInsets();
+  const colors = useColors();
+  const terminal = useTerminalColors();
+  const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
+  const connected = session.view.kind === "tabs";
+  const header = headerText(session);
+  const menu = moreMenu(session);
+  const { view, sheet } = session;
+  const covered = view.kind === "unreachable";
+  // What the content shows under the header: the Machine's state, a Pane's page, or the canvas,
+  // which has no background of its own.
+  const under = covered
+    ? colors.background
+    : session.zoomed !== null || session.only !== null
+      ? terminal.background
+      : undefined;
+
+  // Back cancels Split Right or Split Down rather than leave the Workspace.
+  usePreventRemove(picking !== null, () => session.pickSplit(null));
+
+  // A system alert shows over the topmost view: an open sheet, else the bar.
+  const alertsView = (active: boolean) => (content: ReactNode) => (
+    <RowAlertsView alerts={alerts} active={active}>
+      <TabAlertsView commands={commands} active={active}>
+        <RemovalAlertsView removal={session.removal} machine={row.machineName} active={active}>
+          {content}
+        </RemovalAlertsView>
+      </TabAlertsView>
+    </RowAlertsView>
+  );
+
+  return (
+    <>
+      {/* The swipe back starts above the bar only, so a swipe on the bar stays there. */}
+      <Stack.Screen
+        options={{
+          title: header.title,
+          headerBackVisible: named === null && !session.backHeld,
+          gestureEnabled: named === null && session.zoomed === null && !session.backHeld,
+        }}
+      />
+      <Stack.Title>{header.title}</Stack.Title>
+      <NavigationSubtitle text={header.subtitle} />
+      {named !== null && (
+        <Stack.Toolbar placement="left">
+          <Stack.Toolbar.Button
+            icon="arrow.down.right.and.arrow.up.left"
+            accessibilityLabel={text.zoomOut}
+            onPress={session.zoomOut}
+          />
+        </Stack.Toolbar>
+      )}
+      <Stack.Toolbar placement="right">
+        {picking !== null ? (
+          <Stack.Toolbar.Button
+            icon="xmark"
+            accessibilityLabel={text.cancelSplit}
+            onPress={() => session.pickSplit(null)}
+          />
+        ) : (
+          <Stack.Toolbar.Menu icon="ellipsis" accessibilityLabel={text.more}>
+            <Stack.Toolbar.Menu inline>
+              <Stack.Toolbar.MenuAction
+                icon="rectangle.split.2x1"
+                disabled={!menu.splitRight.onPress}
+                onPress={menu.splitRight.onPress}
+              >
+                {text.splitRight}
+              </Stack.Toolbar.MenuAction>
+              <Stack.Toolbar.MenuAction
+                icon="rectangle.split.1x2"
+                disabled={!menu.splitDown.onPress}
+                onPress={menu.splitDown.onPress}
+              >
+                {text.splitDown}
+              </Stack.Toolbar.MenuAction>
+            </Stack.Toolbar.Menu>
+            <Stack.Toolbar.Menu inline>
+              {menu.closePane !== null && (
+                <Stack.Toolbar.MenuAction
+                  icon="xmark.square"
+                  destructive
+                  disabled={!menu.closePane.onPress}
+                  onPress={menu.closePane.onPress}
+                >
+                  {text.closePane}
+                </Stack.Toolbar.MenuAction>
+              )}
+              <Stack.Toolbar.MenuAction
+                icon="xmark"
+                destructive
+                disabled={!menu.closeTab.onPress}
+                onPress={menu.closeTab.onPress}
+              >
+                {text.closeTab}
+              </Stack.Toolbar.MenuAction>
+            </Stack.Toolbar.Menu>
+          </Stack.Toolbar.Menu>
+        )}
+      </Stack.Toolbar>
+      <View style={styles.fill}>
+        {/* A provider here measures this view's safe area, which takes in the header. It stays
+            out of the slide: a view moving under the header has its safe area change as it goes. */}
+        <SafeAreaProvider style={styles.fill}>
+          <Insets status={insets.top} bar={bottom + BAR_HEIGHT}>
+            {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
+            <SlideStage page={terminal.background} under={under}>
+              <View
+                style={styles.fill}
+                pointerEvents={covered ? "none" : "auto"}
+                accessibilityElementsHidden={covered}
+                importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
+              >
+                {children}
+              </View>
+              {/* The Machine's state covers the canvas and a Pane screen alike, which stay under
+                  it. It is part of what the stage moves, so a switch to another Workspace slides
+                  the state away, not the screen it covered. */}
+              {covered && (
+                <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+                  <Host style={[styles.fill, { marginBottom: bottom + BAR_HEIGHT }]}>
+                    <Unreachable
+                      view={{ kind: "unreachable", state: view.state, machine: view.machine }}
+                      actions={{
+                        onTryAgain: session.onTryAgain,
+                        onMachineSettings: session.onMachineSettings,
+                        onGetDesktop: () => {},
+                      }}
+                    />
+                  </Host>
+                </View>
+              )}
+            </SlideStage>
+          </Insets>
+        </SafeAreaProvider>
+        <Host
+          style={[styles.bar, { height: BAR_HEIGHT + bottom + LIFT }]}
+          ignoreSafeArea="all"
+          pointerEvents="box-none"
+        >
+          {alertsView(!sheet)(
+            <VStack modifiers={[frame({ maxWidth: FILL, maxHeight: FILL, alignment: "bottom" })]}>
+              {/* Another Workspace's pills come in placed, not moving from this one's. The bar
+                  stays, or a tap on Workspaces under way as the Workspace changes is lost. */}
+              <PillBar
+                row={row.key}
+                pills={commands.grid.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
+                selected={session.tab?.id ?? ""}
+                leading={{
+                  systemImage: "rectangle.stack",
+                  label: text.workspaces,
+                  // The sheet covers the button most of its way down, where a tap brings it back.
+                  underSheet: true,
+                  onPress: session.openWorkspaces,
+                }}
+                trailing={{
+                  systemImage: "plus",
+                  label: text.newTab,
+                  disabled: !connected,
+                  onPress: commands.newTab,
+                }}
+                onSelect={session.switchTab}
+                onReselect={session.reselectTab}
+                bottom={bottom}
+                side={SIDE}
+              />
+              <WorkspacesSheet
+                open={sheet}
+                onClose={session.closeWorkspaces}
+                alertsView={alertsView(sheet)}
+              />
+            </VStack>,
+          )}
+        </Host>
+      </View>
+    </>
+  );
+}
+
+const FILL = Number.POSITIVE_INFINITY;
+
+/**
+ * The header and bar's insets over the routes, from the safe area of the view they are in, and
+ * `status`, the safe area around it: see `headerInset`.
+ */
+function Insets({ status, bar, children }: { status: number; bar: number; children: ReactNode }) {
+  const { top } = useSafeAreaInsets();
+  const { inset, bar: measured } = headerInset(status, top, headerBar);
+  useEffect(() => {
+    if (measured !== null) headerBar = measured;
+  }, [measured]);
+  return (
+    <HeaderInset value={inset}>
+      <BarInset value={bar}>{children}</BarInset>
+    </HeaderInset>
+  );
+}
+
+const styles = StyleSheet.create({
+  fill: { flex: 1 },
+  bar: { position: "absolute", left: 0, right: 0, bottom: 0 },
+});
+
+WorkspaceFrame satisfies typeof FrameContract;

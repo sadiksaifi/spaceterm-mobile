@@ -1,6 +1,6 @@
 import type { Pane, Tab, Workspace, Worktree } from "@/shared/machines/model";
 
-/** What this device remembers about one Workspace's grid while the app runs. */
+/** What this device remembers about one Workspace's Tabs while the app runs. */
 export type GridState = {
   /** The Worktree the person picked, by path. */
   picked: string | null;
@@ -9,13 +9,53 @@ export type GridState = {
    * pick even when it came back to the Worktree picked before.
    */
   picks: number;
-  /** A Tab this device opened that the Machine has not listed yet. */
+  /**
+   * A Tab this device opened that the Machine has not listed yet. It keeps the picked Worktree
+   * showing while that Worktree has no Tab. `useTabCommands` lets go of it when the Tab is listed,
+   * or is still not listed some time after the Machine's answer.
+   */
   expecting: string | null;
+  /**
+   * When `expecting` stops holding its Worktree: `UNLISTED_TAB_FOR` after the Machine answered with
+   * it. `null` before that answer, and with no Tab expected. A time of day, so the wait is as long
+   * whether the Workspace shows meanwhile or not.
+   */
+  until: number | null;
   /** Tab ids, the one used last first. */
   used: readonly string[];
 };
 
-export const NO_GRID_STATE: GridState = { picked: null, picks: 0, expecting: null, used: [] };
+export const NO_GRID_STATE: GridState = {
+  picked: null,
+  picks: 0,
+  expecting: null,
+  until: null,
+  used: [],
+};
+
+/**
+ * How long after the Machine's answer a new Tab may go unlisted and still keep its Worktree
+ * showing. A Tab closed on the Machine before this device saw it is never listed: past this, the
+ * Workspace shows a Worktree that has Tabs.
+ */
+export const UNLISTED_TAB_FOR = 5000;
+
+/** `state` expecting `tab`, which the Machine answered with at `now`. */
+export function expectingTab(state: GridState, tab: string, now: number): GridState {
+  return { ...state, expecting: tab, until: now + UNLISTED_TAB_FOR };
+}
+
+/** `state` expecting no Tab. */
+export function expectingNone(state: GridState): GridState {
+  return state.expecting === null && state.until === null
+    ? state
+    : { ...state, expecting: null, until: null };
+}
+
+/** `state` at `now`: itself, or without the Tab it expected once that Tab's time is past. */
+export function unexpired(state: GridState, now: number): GridState {
+  return state.until !== null && now >= state.until ? expectingNone(state) : state;
+}
 
 /** `state` with the Worktree at `path` picked by the person. */
 export function pick(state: GridState, path: string): GridState {
@@ -30,26 +70,27 @@ export type GridView = {
   /** The Worktrees of the Workspace's repository, empty outside one. */
   worktrees: readonly WorktreeChoice[];
   active: Worktree | null;
-  /** The Machine keeps the Tabs in a fixed order, so no Tab moves. */
-  fixedOrder: boolean;
 };
 
 /**
- * The grid of Tabs. In a repository it shows the active Worktree's Tabs: the one the person
- * picked, while it has Tabs or one is on its way; else the one whose Tab was used last; else the
- * first Tab's. A Tab whose Worktree Git no longer lists counts as the Main Worktree's.
+ * The Tabs the Workspace shows. In a repository they are the active Worktree's: the one the
+ * person picked, while it has Tabs or one is on its way; else the one whose Tab was used last,
+ * or, before any this run, the Tab `saved` as selected; else the first Tab's. A Tab whose Worktree
+ * Git no longer lists counts as the Main Worktree's.
  */
-export function gridView(workspace: Workspace, state: GridState): GridView {
+export function gridView(
+  workspace: Workspace,
+  state: GridState,
+  saved: string | null = null,
+): GridView {
   const { tabs, repository } = workspace;
-  const fixedOrder = workspace.fixedTabOrder === true;
   if (repository === null || repository.worktrees.length === 0) {
-    return { tabs, worktrees: [], active: null, fixedOrder };
+    return { tabs, worktrees: [], active: null };
   }
   const listed = repository.worktrees;
-  const worktreeOf = (tab: Tab) =>
-    listed.find((worktree) => worktree.path === tab.worktree) ?? listed[0];
+  const worktreeOf = (tab: Tab) => worktreeIn(listed, tab);
   const picked = listed.find((worktree) => worktree.path === state.picked);
-  const lastUsed = state.used
+  const lastUsed = (state.used.length > 0 ? state.used : saved === null ? [] : [saved])
     .map((id) => tabs.find((tab) => tab.id === id))
     .find((tab) => tab !== undefined);
   const active =
@@ -63,25 +104,35 @@ export function gridView(workspace: Workspace, state: GridState): GridView {
     tabs: tabs.filter((tab) => worktreeOf(tab) === active),
     worktrees: listed.map((worktree) => ({ worktree, active: worktree === active })),
     active,
-    fixedOrder,
   };
 }
 
-/**
- * The Tab that `tab` moves past to go one place left or right in the grid, `null` where it
- * cannot. The Machine moves a Tab only past another of the same Worktree, which a Tab whose
- * Worktree Git no longer lists is not, though the grid shows it with the main one's.
- */
-export function movePast(view: GridView, tab: Tab, direction: -1 | 1): Tab | null {
-  if (view.fixedOrder) return null;
-  const at = view.tabs.findIndex((each) => each.id === tab.id);
-  const neighbor = at === -1 ? undefined : view.tabs[at + direction];
-  return neighbor !== undefined && neighbor.worktree === view.tabs[at].worktree ? neighbor : null;
+/** The Worktree among `listed`, which has one or more, that `tab` counts as being in. */
+function worktreeIn(listed: readonly Worktree[], tab: Tab): Worktree {
+  return listed.find((worktree) => worktree.path === tab.worktree) ?? listed[0];
 }
 
-/** Whether Move Tab Left and Move Tab Right can move `tab`. */
-export function moves(view: GridView, tab: Tab): { left: boolean; right: boolean } {
-  return { left: movePast(view, tab, -1) !== null, right: movePast(view, tab, 1) !== null };
+/**
+ * `state` with `tab` shown, as a link to one of its Panes asks: used last, and its Worktree picked
+ * when the Workspace would show another one's Tabs. Returns `state` itself when nothing changes.
+ */
+export function revealed(workspace: Workspace, state: GridState, tab: Tab): GridState {
+  const next = state.used[0] === tab.id ? state : used(state, tab);
+  const { repository } = workspace;
+  if (repository === null || repository.worktrees.length === 0) return next;
+  if (gridView(workspace, next).tabs.some((each) => each.id === tab.id)) return next;
+  return pick(next, worktreeIn(repository.worktrees, tab).path);
+}
+
+/**
+ * `state` without the Tabs `tabs` no longer lists, or itself when it names none. The Tab New Tab
+ * opened stays while the Machine has yet to list it.
+ */
+export function listedState(state: GridState, tabs: readonly Tab[]): GridState {
+  const used = state.used.filter(
+    (id) => id === state.expecting || tabs.some((tab) => tab.id === id),
+  );
+  return used.length === state.used.length ? state : { ...state, used };
 }
 
 /** `state` after the person used `tab`. */

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Pane, Tab } from "@/shared/machines/model";
 
-import { closeAlertText } from "./text";
+import { closeAlertText, sessionText } from "./text";
 
 function pane(id: string, name: string): Pane {
   return { id, name, source: null, side: "right", running: true, controlledElsewhere: false };
@@ -14,6 +14,24 @@ function tab(panes: Pane[]): Tab {
 
 const expo = pane("p-expo", "expo start");
 const log = pane("p-log", "git log");
+
+describe("sessionText", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("says where a Terminal Session with no screen is, and nothing for a live one", () => {
+    expect(sessionText("not-started")).toBe("Terminal Session not started");
+    expect(sessionText("ended")).toBe("Terminal Session ended");
+    expect(sessionText("live")).toBeNull();
+  });
+
+  it("uses title case on iOS", () => {
+    vi.stubEnv("EXPO_OS", "ios");
+    expect(sessionText("not-started")).toBe("Terminal Session Not Started");
+    expect(sessionText("ended")).toBe("Terminal Session Ended");
+  });
+});
 
 // Vitest runs without EXPO_OS, so these are the sentence-case words Android shows.
 describe("closeAlertText", () => {

@@ -41,6 +41,20 @@ describe("the Workspace a screen shows", () => {
     });
   });
 
+  // A link can open the app on a Workspace before its Machine has connected once.
+  it("awaits a Machine that is not connected and has listed nothing yet", () => {
+    const cold = snapshot(mac({ connection: "reconnecting", workspaces: null }));
+    expect(workspaceView(cold, "mac", "api", null)).toEqual({
+      kind: "awaited",
+      machine: { id: "mac", name: "MacBook Pro" },
+      state: "reconnecting",
+    });
+    // Its first list settles it either way.
+    const without = snapshot(mac({ connection: "reconnecting", workspaces: [] }));
+    expect(workspaceView(without, "mac", "api", null).kind).toBe("gone");
+    expect(workspaceView(snapshot(mac()), "mac", "api", null).kind).toBe("tabs");
+  });
+
   it("is gone once the Machine no longer lists the Workspace, or the Machine is unpaired", () => {
     expect(workspaceView(snapshot(mac({ workspaces: [] })), "mac", "api", null).kind).toBe("gone");
     expect(workspaceView(snapshot(), "mac", "api", workspace("api")).kind).toBe("gone");

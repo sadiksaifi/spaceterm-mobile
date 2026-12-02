@@ -11,7 +11,7 @@ The direction behind every screen. What a screen shows and how it behaves lives 
 - **Frequent first.** What a person does most takes the fewest taps and sits under the thumb. Tabs are used more than Panes. Adding a Machine is rare.
 - **Real data only.** A screen shows what the Machine or another real source reports. It has no status or count that a source does not supply.
 - **Ask before a loss.** An action that ends a running command or a Terminal Session asks first. Closing an idle Tab or Pane does not ask.
-- **Every gesture has a visible twin.** Each command on a swipe or a touch and hold is also on a visible control. Reordering is the exception: the drag is its control. A row swipes from its trailing side only.
+- **Every gesture has a visible twin.** Each command on a swipe or a touch and hold is also on a visible control. Two exceptions: reordering, where the drag is its control, and the Workspaces sheet row, whose touch and hold menu (New Tab, Rename, Worktree, Kill) has no button on the row, so the sheet stays a plain list. A row swipes from its trailing side only.
 
 ## Colors and icons
 
@@ -22,8 +22,11 @@ The direction behind every screen. What a screen shows and how it behaves lives 
 
 ## Taste
 
-- **The pill bar.** The floating bar at the bottom of a Workspace is ours. It keeps switching Workspaces under the thumb.
+- **The pill bar.** The floating bar at the bottom of a Workspace is ours. It keeps switching Tabs under the thumb. It and the header stay while the content between them changes, so only the title changes with it.
+- **Motion says where the content went.** The next Tab comes in from the side its pill is on, and the next Workspace from where its row sits in the sheet. A split brings the new Pane in from the side it split to. Zoom Out always goes back to the canvas as it does from a Pane screen opened from its tile, however the Pane screen came in, so it reads as the same command everywhere.
+- **One gesture leaves a Pane screen: the swipe back from the left edge.** On iOS a swipe right that starts at the left edge of the screen zooms out as Zoom Out at the top left does, however the Pane screen came in. The screen follows the finger, and goes back into place when the swipe is let go short. No other gesture leaves it: no drag down, no pinch, and no swipe that starts further in, because the terminal inside the screen takes those. A tap on the Pane's Tab pill zooms out too. Android's system Back zooms out as Zoom Out does.
 - **The stick.** Neither system has one. It replaces four arrow keys with one control and frees the row for other keys.
-- **A lit modifier takes the fill of the selected Workspace in the bar,** so "selected" looks the same everywhere.
-- **New Tab is the plus at the right end of the pill bar,** under the thumb, as the command a Workspace takes most. Workspaces, which holds New Workspace, sits at the other end, so the two plus commands never sit together. New Pane is the plus at the end of the Panes sheet's header, level with its title.
-- **The title picks the Worktree.** In a Workspace with Worktrees, the header's title is one control: the active Worktree's name, at the size of a title, with a dropdown mark after it. On iOS it is a glass capsule in the middle of the header, with the Worktree symbol before the name. On Android it is a text button with no fill at the start of the top app bar, where Material puts a title. The Workspace's name stays off the control, and screen readers say it. A tap opens the Worktree menu. The title says which Worktree is on screen and changes it in one place. The control fits its text up to the room the bar's buttons leave, where a long name truncates. On iOS it is also no narrower than a minimum, so a short name does not draw a sliver in the middle of the header. A Workspace without Worktrees keeps the system's title.
+- **A lit modifier takes the fill of the selected Tab in the bar,** so "selected" looks the same everywhere.
+- **New Tab is the plus at the right end of the pill bar,** under the thumb, as the command a Workspace takes most. Workspaces, which holds New Workspace, sits at the other end, so the two plus commands never sit together. Split Right and Split Down are in the header's More menu and on a tile's touch and hold.
+- **A Tab of several Panes is a canvas,** laid out as SpaceTerm Desktop splits it, so a person finds a Pane where they left it at the desk. A tile never shrinks below what keeps its snapshot readable; the canvas scrolls instead. It runs under the right edge, so a cut tile says there is more.
+- **The Worktree is picked in the Workspaces sheet,** in a row's touch and hold menu, beside the row's other actions. The header names what is on screen and holds no control of its own.

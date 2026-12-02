@@ -4,6 +4,41 @@ import type { TerminalColors } from "@/shared/preferences/model";
 /** A snapshot's text, as the mockups draw it on both platforms. */
 export const SNAPSHOT_TEXT = { size: 5.5, lineHeight: 7.5, vertical: 12, horizontal: 10 };
 
+export type SnapshotText = typeof SNAPSHOT_TEXT;
+
+/** A tile's text on the canvas, as the prototype draws it: 7.5 points, lines 1.45 times apart. */
+export const TILE_TEXT: SnapshotText = {
+  size: 7.5,
+  lineHeight: 7.5 * 1.45,
+  vertical: 12,
+  horizontal: 10,
+};
+
+/**
+ * How many times larger than a tile's a Pane screen draws its text. The iOS zoom from a tile grows
+ * it by this factor, so the tile's text lands on the Pane screen's and only one snapshot shows.
+ */
+export const PANE_TEXT_SCALE = 1.5;
+
+/**
+ * A Pane's Session state, drawn where its screen would be, this many times its text's size, and
+ * this faint: the app's words, not the terminal's.
+ */
+export const STATE_TEXT = { scale: 1.6, opacity: 0.55 };
+
+/**
+ * How far down its page a snapshot's last line with text ends, drawn as `text` at `scale`: 0 with
+ * no text.
+ */
+export function textBottom(
+  rows: readonly (readonly ScreenRun[])[] | undefined,
+  text: SnapshotText,
+  scale: number,
+) {
+  const last = rows?.findLastIndex((row) => row.some((run) => run.text.trim() !== "")) ?? -1;
+  return last < 0 ? 0 : (text.vertical + (last + 1) * text.lineHeight) * scale;
+}
+
 /**
  * How `run` is colored on the Terminal Theme's `colors`. A platform that draws no `backgrounds`
  * colors a filled run's text with its fill, so a highlight stays visible on the card.

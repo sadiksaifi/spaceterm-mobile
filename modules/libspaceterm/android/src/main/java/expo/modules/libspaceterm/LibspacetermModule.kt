@@ -27,6 +27,7 @@ import uniffi.spaceterm_mobile.MachinesException
 import uniffi.spaceterm_mobile.PairedMachine
 import uniffi.spaceterm_mobile.NewWorktreeBranch
 import uniffi.spaceterm_mobile.PaneScreen
+import uniffi.spaceterm_mobile.PaneSession
 import uniffi.spaceterm_mobile.PaneSide
 import uniffi.spaceterm_mobile.PaneSummary
 import uniffi.spaceterm_mobile.RepositorySummary
@@ -160,8 +161,8 @@ class LibspacetermModule : Module() {
       withContext(Dispatchers.IO) { machines().newTab(machineId, workspaceId, worktree, again) }
     }
 
-    AsyncFunction("newPane") Coroutine { machineId: String, workspaceId: String, tabId: String, source: String, again: Boolean ->
-      withContext(Dispatchers.IO) { machines().newPane(machineId, workspaceId, tabId, source, again) }
+    AsyncFunction("newPane") Coroutine { machineId: String, workspaceId: String, tabId: String, source: String, down: Boolean, again: Boolean ->
+      withContext(Dispatchers.IO) { machines().newPane(machineId, workspaceId, tabId, source, down, again) }
     }
 
     AsyncFunction("moveTab") Coroutine { machineId: String, workspaceId: String, tabId: String, beside: String, after: Boolean ->
@@ -385,6 +386,11 @@ private fun TabSummary.toMap() = mapOf(
 
 private fun PaneScreen.toMap() = mapOf(
   "pane" to pane,
+  "session" to when (session) {
+    PaneSession.LIVE -> "live"
+    PaneSession.NOT_STARTED -> "not-started"
+    PaneSession.ENDED -> "ended"
+  },
   "rows" to rows.map { row -> row.map { it.toMap() } }
 )
 

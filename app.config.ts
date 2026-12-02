@@ -1,7 +1,8 @@
 import type { ConfigContext, ExpoConfig } from "expo/config";
-import { withXcodeProject } from "expo/config-plugins";
+import { withMainActivity, withXcodeProject } from "expo/config-plugins";
 
-export default (context: ConfigContext): ExpoConfig => withArm64Only(app(context));
+export default (context: ConfigContext): ExpoConfig =>
+  withBackAfterPresses(withArm64Only(app(context)));
 
 const app = ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
@@ -77,5 +78,47 @@ const app = ({ config }: ConfigContext): ExpoConfig => ({
 const withArm64Only = (config: ExpoConfig) =>
   withXcodeProject(config, (config) => {
     config.modResults.updateBuildProperty("ARCHS", "arm64");
+    return config;
+  });
+
+const HELD_BACK = `
+  private var answersBack = false
+
+  /**
+   * JS hears of Back when it is pressed, and of a press on a view with the frame after it: Back
+   * that follows a press by less than a frame was heard first. Back waits here for the next
+   * frame, after that frame tells the presses from before it.
+   */
+  override fun onBackPressed() {
+    if (answersBack) return super.onBackPressed()
+    android.view.Choreographer.getInstance().postFrameCallback {
+      if (isDestroyed) return@postFrameCallback
+      // Back that React Native passes on comes round to this method again.
+      answersBack = true
+      try {
+        super.onBackPressed()
+      } finally {
+        answersBack = false
+      }
+    }
+  }
+`;
+
+/**
+ * Tells JS of Android's Back in the order it came among presses: see the method this adds to the
+ * activity. The Workspaces button and Back within a frame of each other otherwise opened the
+ * sheet over Home, which Back had gone to first.
+ */
+const withBackAfterPresses = (config: ExpoConfig) =>
+  withMainActivity(config, (config) => {
+    const source = config.modResults.contents;
+    if (source.includes("answersBack")) return config;
+    const opening = /^class MainActivity\b.*\{$/m.exec(source);
+    if (config.modResults.language !== "kt" || !opening || source.includes("fun onBackPressed")) {
+      throw new Error("MainActivity is not the one withBackAfterPresses adds onBackPressed to");
+    }
+    const at = opening.index + opening[0].length;
+    config.modResults.contents =
+      source.slice(0, at) + "\n" + HELD_BACK.trimEnd() + "\n" + source.slice(at);
     return config;
   });

@@ -1,0 +1,161 @@
+import type { Pane, SplitSide } from "@/shared/machines/model";
+
+import type { Split } from "./layout";
+
+/**
+ * The canvas's metrics, in points or dp. A tile is its snapshot with its name under it, so its
+ * least height counts the name. A tile has no greatest size: it stretches to fill its part.
+ */
+export const CANVAS = {
+  gap: 8,
+  minWidth: 200,
+  minHeight: 230,
+  /** The space the name takes under the snapshot, with the gap above it. */
+  label: 26,
+  /** The space between the canvas and the screen's left edge, and its right one at rest. */
+  side: 16,
+} as const;
+
+export type Size = { width: number; height: number };
+export type Rect = { x: number; y: number; width: number; height: number };
+export type Point = { x: number; y: number };
+
+/** A Pane's place on the canvas, its name included. */
+export type Tile = Rect & { pane: Pane };
+
+export type CanvasLayout = Size & { tiles: readonly Tile[] };
+
+/**
+ * The tiles of `split` on a canvas at least `view` in size. Each split shares its space in halves
+ * while both sides fit; a side that needs more gets the least it needs, and the canvas grows past
+ * `view` instead of shrinking a tile under its least size. The layout mirrors SpaceTerm Desktop's:
+ * a Pane split to the right sits right of its source, and one split down sits below it.
+ */
+export function canvasLayout(split: Split, view: Size): CanvasLayout {
+  const least = need(split);
+  const width = Math.max(view.width, least.width);
+  const height = Math.max(view.height, least.height);
+  const tiles: Tile[] = [];
+  place(split, { x: 0, y: 0, width, height }, tiles);
+  return { width, height, tiles };
+}
+
+/** The least size `split` takes, with every tile at its least size. */
+function need(split: Split): Size {
+  if (split.kind === "pane") return { width: CANVAS.minWidth, height: CANVAS.minHeight };
+  const first = need(split.first);
+  const second = need(split.second);
+  return split.axis === "row"
+    ? {
+        width: first.width + CANVAS.gap + second.width,
+        height: Math.max(first.height, second.height),
+      }
+    : {
+        width: Math.max(first.width, second.width),
+        height: first.height + CANVAS.gap + second.height,
+      };
+}
+
+/** `total` in two parts: halves when both fit, else the side that needs more gets its least. */
+function share(total: number, first: number, second: number): [number, number] {
+  const half = (total - CANVAS.gap) / 2;
+  if (first > half) return [first, total - CANVAS.gap - first];
+  if (second > half) return [total - CANVAS.gap - second, second];
+  return [half, half];
+}
+
+function place(split: Split, rect: Rect, tiles: Tile[]) {
+  if (split.kind === "pane") {
+    tiles.push({ ...rect, pane: split.pane });
+    return;
+  }
+  const first = need(split.first);
+  const second = need(split.second);
+  if (split.axis === "row") {
+    const [a, b] = share(rect.width, first.width, second.width);
+    place(split.first, { ...rect, width: a }, tiles);
+    place(split.second, { ...rect, x: rect.x + a + CANVAS.gap, width: b }, tiles);
+  } else {
+    const [a, b] = share(rect.height, first.height, second.height);
+    place(split.first, { ...rect, height: a }, tiles);
+    place(split.second, { ...rect, y: rect.y + a + CANVAS.gap, height: b }, tiles);
+  }
+}
+
+/**
+ * The part of the canvas the person sees, in the canvas's own coordinates: the scroll view's
+ * `viewport` scrolled to `offset`, less what the header `covered` at its top and the bar at its
+ * bottom. The canvas starts `margin` into the scroll view's content.
+ */
+export function visibleArea(
+  offset: Point,
+  viewport: Size,
+  covered: { top: number; bottom: number },
+  margin: Point,
+): Rect {
+  return {
+    x: offset.x - margin.x,
+    y: offset.y + covered.top - margin.y,
+    width: viewport.width,
+    height: Math.max(viewport.height - covered.top - covered.bottom, 0),
+  };
+}
+
+/** How far past the visible edge a new tile starts when it slides in from there. */
+const BEYOND = 24;
+
+/**
+ * Where a tile split from `source` starts its way to `tile`, its place in the new layout. With a
+ * tile beside the source on that side, the new tile comes out from under the source, from where
+ * the source was, and pushes the others along. With none, it slides in from past the edge of
+ * `visible`, the part of the canvas on screen, while the source moves back to make room. `before`
+ * holds where each tile was, by Pane, the source's included.
+ */
+export function entrance(
+  tile: Rect,
+  side: SplitSide,
+  source: string,
+  before: Readonly<Record<string, Rect>>,
+  visible: Rect,
+): { from: Rect; under: boolean } {
+  const from = before[source];
+  if (from !== undefined && beside(from, side, source, before)) return { from, under: true };
+  return side === "down"
+    ? { from: { ...tile, y: Math.max(tile.y, visible.y + visible.height) + BEYOND }, under: false }
+    : { from: { ...tile, x: Math.max(tile.x, visible.x + visible.width) + BEYOND }, under: false };
+}
+
+/** Whether a tile other than `source` sits on `side` of it, overlapping it along that side. */
+function beside(
+  of: Rect,
+  side: SplitSide,
+  source: string,
+  before: Readonly<Record<string, Rect>>,
+): boolean {
+  const overlaps = (a0: number, a1: number, b0: number, b1: number) => a0 < b1 - 1 && b0 < a1 - 1;
+  return Object.entries(before).some(([pane, rect]) => {
+    if (pane === source) return false;
+    return side === "down"
+      ? rect.y >= of.y + of.height - 1 &&
+          overlaps(rect.x, rect.x + rect.width, of.x, of.x + of.width)
+      : rect.x >= of.x + of.width - 1 &&
+          overlaps(rect.y, rect.y + rect.height, of.y, of.y + of.height);
+  });
+}
+
+/**
+ * The scroll offset that shows all of `tile`, moving no further than it must from `offset`, or
+ * `null` when it shows already. `view` is the size of the canvas's part on screen, and the offset
+ * stays within the canvas, `size` in all.
+ */
+export function reveal(tile: Rect, offset: Point, view: Size, size: Size): Point | null {
+  const along = (start: number, length: number, at: number, shown: number, total: number) => {
+    let next = at;
+    if (start + length > next + shown) next = start + length - shown;
+    if (start < next) next = start;
+    return Math.min(Math.max(next, 0), Math.max(total - shown, 0));
+  };
+  const x = along(tile.x, tile.width, offset.x, view.width, size.width);
+  const y = along(tile.y, tile.height, offset.y, view.height, size.height);
+  return x === offset.x && y === offset.y ? null : { x, y };
+}

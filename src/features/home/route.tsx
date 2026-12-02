@@ -3,7 +3,8 @@ import { openBrowserAsync } from "expo-web-browser";
 
 import { linkStepHref, pastedInvitationLink } from "@/features/add-machine/flow";
 import { newWorkspaceHref } from "@/features/new-workspace/entry";
-import { workspaceHref } from "@/features/workspace/entry";
+import { restoredPane, workspaceHref } from "@/features/workspace/entry";
+import { useSavedViews } from "@/features/workspace/saved-views";
 import { useMachineClient, useMachines } from "@/shared/machines/client";
 import { reachUnconnected } from "@/shared/machines/reach";
 
@@ -16,6 +17,7 @@ export default function HomeRoute() {
   const snapshot = useMachines();
   const client = useMachineClient();
   const router = useRouter();
+  const views = useSavedViews();
 
   return (
     <HomeScreen
@@ -27,12 +29,19 @@ export default function HomeRoute() {
       }}
       renameWorkspace={client.renameWorkspace}
       killWorkspace={client.killWorkspace}
+      // The Workspace comes in as it was left, on its zoomed Pane's screen if it had one, with
+      // the canvas under it for Zoom Out.
       onOpenWorkspace={(machineId, workspaceId) =>
-        router.navigate(workspaceHref(machineId, workspaceId))
+        router.navigate(
+          workspaceHref(machineId, workspaceId, {
+            pane: restoredPane(snapshot, machineId, workspaceId, views.get(machineId, workspaceId)),
+          }),
+          { withAnchor: true },
+        )
       }
       // New Tab opens the Workspace, which opens the Tab once its Tabs show.
       onNewTab={(machineId, workspaceId) =>
-        router.navigate(workspaceHref(machineId, workspaceId, true))
+        router.navigate(workspaceHref(machineId, workspaceId, { action: "new-tab" }))
       }
       onAddMachine={() => router.navigate("/add-machine")}
       onScanQrCode={() => router.navigate("/add-machine")}

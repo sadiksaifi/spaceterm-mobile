@@ -1,21 +1,8 @@
 import type { CommonViewModifierProps } from "@expo/ui/swift-ui";
 import { createViewModifierEventListener } from "@expo/ui/swift-ui/modifiers";
 import { requireNativeView } from "expo";
-import type { ReactNode } from "react";
 
-/** An entry of a pill's menu. */
-export type PillAction = {
-  id: string;
-  label: string;
-  /** An SF Symbol. */
-  systemImage?: string;
-  destructive?: boolean;
-  disabled?: boolean;
-  /** A divider goes above it. */
-  divided?: boolean;
-};
-
-export type Pill = { key: string; name: string; actions: readonly PillAction[] };
+export type Pill = { key: string; name: string };
 
 /** A round glass button beside the pills, which acts on a tap. */
 export type BarButton = {
@@ -23,6 +10,11 @@ export type BarButton = {
   systemImage: string;
   label: string;
   disabled?: boolean;
+  /**
+   * Whether a tap on its place counts while a sheet on its way down still covers it. The system
+   * gives that tap to the sheet, which acts on none.
+   */
+  underSheet?: boolean;
   onPress: () => void;
 };
 
@@ -30,32 +22,33 @@ type NativeButton = Omit<BarButton, "onPress">;
 
 export type PillBarProps = CommonViewModifierProps & {
   pills: readonly Pill[];
+  /**
+   * What the pills are of. Those of another row come in placed, not moving from this row's, and
+   * the buttons stay, so a touch on one lasts through the change.
+   */
+  row?: string;
   selected: string;
   leading?: BarButton;
   trailing?: BarButton;
   /** The bar's distance from the bottom edge and from the sides. */
   bottom?: number;
   side?: number;
-  /**
-   * The selected pill's content, as SwiftUI views. The bar then sits over it at the bottom, and
-   * a change of selection brings it in from the side of the newly selected pill.
-   */
-  children?: ReactNode;
   /** A tap or a drag picked the pill `key`. */
   onSelect: (key: string) => void;
-  onAction: (key: string, action: string) => void;
+  /** A tap on the selected pill, `key`. */
+  onReselect?: (key: string) => void;
 };
 
 type NativeProps = CommonViewModifierProps & {
   pills: readonly Pill[];
+  row?: string;
   selected: string;
   leading?: NativeButton;
   trailing?: NativeButton;
   bottom?: number;
   side?: number;
-  children?: ReactNode;
   onSelect: (event: { nativeEvent: { key: string } }) => void;
-  onAction: (event: { nativeEvent: { key: string; action: string } }) => void;
+  onReselect: (event: { nativeEvent: { key: string } }) => void;
   onLeading: () => void;
   onTrailing: () => void;
 };
@@ -65,16 +58,15 @@ const NativePillBar = requireNativeView<NativeProps>("SpaceTermPillBar", "PillBa
 /**
  * Pills in a glass capsule with one highlighted, between optional round buttons, for SwiftUI
  * inside an Expo UI `Host`. The pills share the width when every name fits, and scroll otherwise.
- * A tap or a drag of the highlight picks a pill; touch and hold opens its menu. While the
- * highlight is held, the capsule takes the buttons' room. Content given as children shows under
- * the bar and comes in from the side of a newly selected pill.
+ * A tap or a drag of the highlight picks a pill, and a tap on the selected pill reports
+ * `onReselect`. While the highlight is held, the capsule takes the buttons' room.
  */
 export function PillBar({
   modifiers,
   leading,
   trailing,
   onSelect,
-  onAction,
+  onReselect,
   ...rest
 }: PillBarProps) {
   return (
@@ -85,7 +77,7 @@ export function PillBar({
       leading={leading && native(leading)}
       trailing={trailing && native(trailing)}
       onSelect={({ nativeEvent }) => onSelect(nativeEvent.key)}
-      onAction={({ nativeEvent }) => onAction(nativeEvent.key, nativeEvent.action)}
+      onReselect={({ nativeEvent }) => onReselect?.(nativeEvent.key)}
       onLeading={() => leading?.onPress()}
       onTrailing={() => trailing?.onPress()}
     />
@@ -93,6 +85,6 @@ export function PillBar({
 }
 
 /** The button without its callback, which the native view cannot take. */
-function native({ systemImage, label, disabled }: BarButton): NativeButton {
-  return { systemImage, label, disabled };
+function native({ systemImage, label, disabled, underSheet }: BarButton): NativeButton {
+  return { systemImage, label, disabled, underSheet };
 }

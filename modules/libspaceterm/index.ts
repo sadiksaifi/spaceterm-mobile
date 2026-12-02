@@ -50,8 +50,15 @@ export type NativeWorkspace = {
   fixedTabOrder: boolean;
 };
 
-/** A Pane's last screen, top-left first. A row with no runs is blank. */
-export type NativePaneScreen = { pane: string; rows: NativeScreenRun[][] };
+/**
+ * A Pane's last screen, top-left first, with where its Terminal Session is. A row with no runs is
+ * blank.
+ */
+export type NativePaneScreen = {
+  pane: string;
+  session: "live" | "not-started" | "ended";
+  rows: NativeScreenRun[][];
+};
 
 /**
  * Consecutive cells drawn alike. A color is `#rrggbb` or a 256-color palette index; `null` is the
@@ -239,14 +246,18 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
     path: string | null,
     again: boolean,
   ): Promise<string | null>;
-  /** Adds a Pane beside `source`, one of the Tab's Panes. `again` is as for `newTab`. */
+  /**
+   * Adds a Pane to the right of `source`, one of the Tab's Panes, or below it with `down`. `again`
+   * is as for `newTab`. Resolves the new Pane, or `null`.
+   */
   newPane(
     machineId: string,
     workspaceId: string,
     tabId: string,
     source: string,
+    down: boolean,
     again: boolean,
-  ): Promise<boolean>;
+  ): Promise<string | null>;
   /** Moves the Tab just after `beside`, another Tab of its Worktree, or else just before it. */
   moveTab(
     machineId: string,

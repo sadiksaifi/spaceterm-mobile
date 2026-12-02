@@ -76,7 +76,8 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   private let bar = UITabBar()
   private let touch = Touch()
   private let edges = CAShapeLayer()
-  /** Runs each frame while the lens is held, the capsule changes width, or the pick centers. */
+  /** Runs each frame while the lens is held, the capsule changes width, the pick centers, or the
+   * row follows the highlight. */
   private var ticker: CADisplayLink?
   /** The row coasting after a swipe. */
   private var glide: CADisplayLink?
@@ -110,6 +111,11 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   private var taking: CGFloat = 0
   /** Whether the row is moving the highlight to the capsule's middle. */
   private var centering = false
+  /** Whether the highlight has moved to another pill since the row last laid out. */
+  private var departed = false
+  /** The row following the highlight to a tab the selection moved to: the row's offset when the
+   * highlight left, the highlight's middle in the row at the first frame since, and when it left. */
+  private var trip: (from: CGFloat, glass: CGFloat?, since: CFTimeInterval)?
   /** Where the finger is in the strip, or was when it lifted, while the tab bar's glass is bent. */
   private var finger: CGFloat?
   /** How far the row is drawn from where it lies, against the tab bar's lean. */
@@ -164,6 +170,7 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       taken = 0
       taking = 0
       centering = false
+      trip = nil
       finger = nil
       draw(leaning: 0)
       setNeedsLayout()
@@ -193,8 +200,9 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       lit = next_
     }
     guard changed || lit != was || !placed else { return }
-    if changed { titles = [] }
-    highlight()
+    if lit != was { departed = true }
+    // New pills take the highlight once the tab bar has laid them out.
+    if changed { titles = [] } else { highlight() }
     // The highlight stays in view when it moves and when other pills change around it, once the
     // row has laid out with them.
     recenter = placed
@@ -235,7 +243,8 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       + CGFloat(names.count) * Self.padding + 2 * Self.inset
     let fits = whole <= rest + 0.5
     var kept: (key: String, at: CGFloat)?
-    if names != titles || fits != shares || (fits && spread != bounds.width) {
+    let relaid = names != titles || fits != shares || (fits && spread != bounds.width)
+    if relaid {
       kept = anchor
       titles = names
       natural = whole
@@ -244,6 +253,9 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       setItems(names, font: font)
     }
     arrange()
+    // The tab bar sends the highlight to where its tab lies when it is picked, so the tab is
+    // picked only now that it lies in its place.
+    if relaid { highlight() }
     if let kept, let index = items.firstIndex(where: { $0.key == kept.key }) {
       let frames = tabs
       if index < frames.count {
@@ -253,8 +265,13 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     }
     if let animated = recenter, bar.window != nil {
       recenter = nil
-      if animated && placed && ticker != nil {
+      let travels = departed
+      departed = false
+      if animated && placed && ticker != nil && trip == nil {
         centering = true
+      } else if animated && placed && travels && scrolls {
+        trip = (scroll.contentOffset.x, nil, CACurrentMediaTime())
+        run()
       } else {
         center(animated: animated && placed)
       }
@@ -419,13 +436,17 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       ? UIGraphicsImageRenderer(size: CGSize(width: max(spread, 1), height: 1)).image { _ in }
         .withRenderingMode(.alwaysOriginal)
       : nil
+    let was = bar.selectedItem.flatMap { $0.tag < laid.count ? laid[$0.tag] : nil }
     bar.items = names.enumerated().map { index, name in
       let item = UITabBarItem(title: name, image: filler, tag: index)
       item.accessibilityLabel = items[index].name
       return item
     }
     laid = items.map(\.key)
-    highlight()
+    // The highlight stays on the pill it was on until the tab bar has laid the new ones out.
+    if let was, let index = laid.firstIndex(of: was), let all = bar.items, index < all.count {
+      bar.selectedItem = all[index]
+    }
   }
 
   /** `name`, cut short with an ellipsis where it is wider than `width`. */
@@ -508,6 +529,52 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     return clamped(frames[index].midX - scroll.bounds.width / 2)
   }
 
+  /** The middle of the tab bar's highlight in the row, where it shows now. Nil when the tab bar
+   * draws it some other way. */
+  private var glass: CGFloat? {
+    guard let lens = part("LiquidLens", kept: &lens), let shown = lens.layer.presentation(),
+      let row = scroll.layer.presentation()
+    else { return nil }
+    return shown.convert(shown.bounds, to: row).midX
+  }
+
+  /**
+   * Scrolls the row as far toward the highlight's tab as the highlight has come toward it. The tab
+   * bar springs its highlight to a tab the selection moves to, faster than a scroll view scrolls,
+   * so the highlight would run into the capsule's end and be cut there until the row caught up.
+   * Returns whether the highlight is still on its way.
+   */
+  private func follow() -> Bool {
+    guard let trip else { return false }
+    let frames = tabs
+    guard let centered, let glass, let index = items.firstIndex(where: { $0.key == lit }),
+      index < frames.count, CACurrentMediaTime() - trip.since < 0.6
+    else {
+      self.trip = nil
+      center(animated: true)
+      return false
+    }
+    // The highlight shows where the tab bar last laid it out only from the frame after.
+    guard let start = trip.glass else {
+      self.trip?.glass = glass
+      return true
+    }
+    let whole = frames[index].midX - start
+    guard abs(whole) > 1 else {
+      self.trip = nil
+      center(animated: true)
+      return false
+    }
+    let done = min(max((glass - start) / whole, 0), 1)
+    scroll.contentOffset.x = trip.from + (centered - trip.from) * done
+    guard done < 0.995 else {
+      self.trip = nil
+      scroll.contentOffset.x = centered
+      return false
+    }
+    return true
+  }
+
   private func center(animated: Bool) {
     guard let centered else { return }
     scroll.setContentOffset(CGPoint(x: centered, y: 0), animated: animated)
@@ -534,6 +601,7 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     lit = key
     highlight()
     onSelect(key)
+    trip = nil
     if ticker != nil {
       centering = true
     } else {
@@ -555,6 +623,7 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
     case .possible where touch.began:
       glide?.invalidate()
       glide = nil
+      trip = nil
       let frames = tabs
       let index = items.firstIndex { $0.key == lit }
       let start = bar.convert(touch.start, to: scroll)
@@ -680,10 +749,11 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
         centering = false
       }
     }
+    let following = follow()
     if holding && (moving || scroll.contentOffset.x != before) { touch.resend(to: bar) }
     if holding, let place = touch.place(in: self) { finger = place.x }
     let bent = steady()
-    let due = holding || moving || centering || bent
+    let due = holding || moving || centering || following || bent
     if !due {
       ticker = nil
       finger = nil

@@ -1,1 +1,1 @@
-pnpm typecheck && pnpm test
+mise exec -- pnpm typecheck && mise exec -- pnpm test

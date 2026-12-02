@@ -37,10 +37,11 @@ final class PillBarProps: UIBaseViewProps {
  * share the width when every name fits its share; otherwise each takes its name's width and the
  * row scrolls. A long name is cut short so that, at rest, the pills beside any pill still show. A
  * tap moves the highlight to a pill, and a tap on the selected pill reports a reselect of it. Under a
- * finger the highlight lifts into a glass lens and the capsule takes the buttons' room. A drag
- * moves the lens with the finger over the row, and a finger near either side of the capsule
- * scrolls the row toward that side. The lens takes the width of the name under it, and the pill
- * under it is picked and centered when the finger lifts.
+ * finger the highlight lifts into a glass lens that floats on the capsule's glass and stands past its
+ * top and bottom, and the capsule takes the buttons' room. A drag moves the lens with the finger
+ * over the row, and a finger near either side of the capsule scrolls the row toward that side. The
+ * lens takes the width of the name under it, and the pill under it is picked and centered when the
+ * finger lifts.
  */
 struct PillBarView: ExpoSwiftUI.View {
   @ObservedObject var props: PillBarProps
@@ -49,8 +50,11 @@ struct PillBarView: ExpoSwiftUI.View {
   private static let inset: CGFloat = 6
   /** An edge with pills past it fades over this width. */
   private static let fade: CGFloat = 14
-  /** How much the highlight grows under a finger, which fills the bar's height. */
-  private static let lift: CGFloat = 1.25
+  /** How far the held lens stands past the capsule's top and bottom. */
+  private static let overhang: CGFloat = 5
+  /** How much the held lens outgrows the highlight in each direction: it fills the capsule's
+   * height and stands `overhang` past it. */
+  private static let lift: CGFloat = 2 * (inset + overhang)
   /** The buttons' diameter, the capsule's height. */
   private static let height: CGFloat = 48
   /** The space between a button and the capsule. */
@@ -200,8 +204,9 @@ struct PillBarView: ExpoSwiftUI.View {
           }
         }
         .coordinateSpace(.named(Self.row))
-        // The inset sits inside the scroll view, so the lifted highlight grows into it unclipped.
-        .padding(.vertical, Self.inset)
+        // The inset and the overhang sit inside the scroll view, so the lifted highlight grows into
+        // them unclipped.
+        .padding(.vertical, Self.inset + Self.overhang)
       }
       .scrollIndicators(.hidden)
       // The inset sits inside the scroll view too, so it clips at the capsule's edge and the lens
@@ -222,6 +227,9 @@ struct PillBarView: ExpoSwiftUI.View {
       }
       .mask { edges }
       .clipShape(.capsule)
+      // The scroll view stands past the capsule by the overhang, so the held lens is cut only at
+      // the capsule's ends, where it stops.
+      .padding(.vertical, -Self.overhang)
       // The selected pill stays in view when it first lays out and when other pills change
       // around it, such as a rename that makes the row scroll.
       .onChange(of: frames[props.selected]) { old, _ in
@@ -252,15 +260,9 @@ struct PillBarView: ExpoSwiftUI.View {
         }
       }
     }
-    // Glass cannot show through glass, so while the highlight is held as a glass lens, the bar
-    // under it turns flat, as Liquid Glass segmented controls do.
-    .background {
-      Capsule()
-        .fill(Color(uiColor: .secondarySystemBackground))
-        .opacity(drag == nil ? 0 : 1)
-        .animation(Self.motion, value: drag == nil)
-    }
-    .glassEffect(drag == nil ? .regular : .identity, in: .capsule)
+    // The capsule stays glass while held, with the lens as glass on top of it, as the system's
+    // tab bar does.
+    .glassEffect(.regular, in: .capsule)
     .sensoryFeedback(.selection, trigger: drag?.over) { old, new in old != nil && new != nil }
   }
 
@@ -321,21 +323,23 @@ struct PillBarView: ExpoSwiftUI.View {
     }
   }
 
-  /** The held highlight: glass in the middle of the capsule, growing out of the fill. */
+  /** The held highlight: glass on the capsule's glass, growing out of the fill past the capsule's
+   * top and bottom. */
   @ViewBuilder
   private var lens: some View {
     if let frame = frames[resting] {
-      let width = drag?.width ?? frame.width
+      let grow = drag == nil ? 0 : Self.lift
+      let width = (drag?.width ?? frame.width) + grow
+      let height = frame.height + grow
       // Its point of the row, kept as far inside the capsule as the grown lens needs.
-      let half = width * Self.lift / 2
+      let half = width / 2
       let middle = drag.map { min(max($0.middle, $0.left + half), $0.left + self.width - half) }
         ?? frame.midX
       Capsule()
         .fill(.clear)
         .glassEffect(.clear, in: .capsule)
-        .frame(width: width, height: frame.height)
-        .scaleEffect(drag == nil ? 1 : Self.lift)
-        .offset(x: middle - width / 2, y: frame.minY)
+        .frame(width: width, height: height)
+        .offset(x: middle - half, y: frame.midY - height / 2)
         .opacity(drag == nil ? 0 : 1)
         .allowsHitTesting(false)
         .animation(Self.motion, value: drag == nil)

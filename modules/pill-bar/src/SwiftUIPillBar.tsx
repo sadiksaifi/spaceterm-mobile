@@ -59,7 +59,7 @@ const NativePillBar = requireNativeView<NativeProps>("SpaceTermPillBar", "PillBa
  * Pills in the system's tab bar with one highlighted, between optional round buttons, for SwiftUI
  * inside an Expo UI `Host`. The pills share the width when every name fits, and scroll otherwise.
  * A tap or a drag of the highlight picks a pill, and a tap on the selected pill reports
- * `onReselect`.
+ * `onReselect`. While the highlight is held, the pills take the buttons' room.
  */
 export function PillBar({
   modifiers,

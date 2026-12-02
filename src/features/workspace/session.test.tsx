@@ -1106,7 +1106,7 @@ describe("a Pane screen that slides in from the side its Pane split to", () => {
 describe("Back, where Zoom Out was", () => {
   const tabs = [tab("t1", "a1", "a2")];
 
-  it("is held from Zoom Out until a moment after the canvas is back", async () => {
+  it("is held from Zoom Out until a moment after the Pane screen starts out", async () => {
     jest.useFakeTimers();
     try {
       await open(tabs, { tab: "t1", zoom: { t1: "a1" } });
@@ -1120,7 +1120,7 @@ describe("Back, where Zoom Out was", () => {
       expect(session.named).toBeNull();
       expect(mockBack.held).toBe(true);
 
-      await act(async () => session.canvasIn());
+      // iOS reports the end of its zoom out late, and Back does not wait for it.
       await act(async () => jest.advanceTimersByTime(300));
       expect(mockBack.held).toBe(true);
       await act(async () => jest.advanceTimersByTime(100));
@@ -1140,7 +1140,6 @@ describe("Back, where Zoom Out was", () => {
       await act(async () => jest.advanceTimersByTime(400));
       await act(async () => session.onShow(null));
       await act(async () => session.canvasBack());
-      await act(async () => session.canvasIn());
 
       await act(async () => jest.advanceTimersByTime(700));
       expect(mockBack.held).toBe(true);

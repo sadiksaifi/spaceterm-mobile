@@ -28,7 +28,7 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace, Worktree } from "@/shared/machines/model";
 
 import { askAction, takeAction, type WorkspaceAction } from "./entry";
-import { useContentSlide, useShrinking } from "./content-slide";
+import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { gridView, type WorktreeChoice } from "./grid";
 import { readGridState, useGridState } from "./grid-store";
@@ -100,9 +100,9 @@ export type WorkspaceSession = {
   /** What the header keeps saying while a Workspace picked in the sheet has yet to slide in. */
   headerLeft: HeaderText | null;
   /**
-   * Whether Back and the swipe back do nothing: from a tap that zooms in or out until a moment
-   * after that zoom has ended. A second tap on Zoom Out then never leaves the Workspace by the
-   * Back that takes its place.
+   * Whether Back and the swipe back do nothing: from a tap that zooms in until its Pane screen
+   * starts to move, and from Zoom Out until a moment after the screen starts out. A second tap on Zoom Out then never leaves the
+   * Workspace by the Back that takes its place.
    */
   backHeld: boolean;
   /**
@@ -433,7 +433,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => setLeaving(null), MOVE_FOR);
     return () => clearTimeout(timer);
   }, [leaving]);
-  // Whether a Pane screen was told to zoom out, until a moment after it is out.
+  // Whether a Pane screen was told to zoom out, until a moment after it starts out.
   const [justOut, setJustOut] = useState(false);
   // Whether a swipe has the Pane screen on top: until the screen is gone, or let go to stay.
   const [swiping, setSwiping] = useState(false);
@@ -694,19 +694,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Kill Workspace, or the Machine leaving, ends the Workspace: Home shows without it. A
   // Workspace under another screen waits to be shown again.
   const gone = view.kind === "gone";
-  // Back does nothing while a Pane screen is on its way in or out, and for a moment after it is
-  // out. The header shows Back as the screen starts out, where Zoom Out was, and a second tap
-  // meant for Zoom Out would leave the Workspace. A zoom out that started late leaves the person
-  // as far ahead of the screen: a tap on a tile meanwhile found the Pane screen still up, and the
-  // tap after it comes where Zoom Out would be. Back stays held that much longer.
-  const shrinking = useShrinking();
-  const zoomingOut = leaving !== null || shrinking || swiping;
+  // Back does nothing while a Pane screen tapped open has yet to start in, while one told to zoom
+  // out has yet to start, while a swipe holds it, and for a moment after it starts out. The header shows Back as
+  // the screen starts out, where Zoom Out was, and a second tap meant for Zoom Out would leave the
+  // Workspace. The hold does not wait for the zoom out to end: iOS reports the end of its own zoom
+  // some 0.8 s after it starts, long after the canvas is at rest. A zoom out that started late
+  // leaves the person as far ahead of the screen: a tap on a tile meanwhile found the Pane screen
+  // still up, and the tap after it comes where Zoom Out would be. Back stays held that much longer.
+  const startingOut = waitingOut || swiping;
   useEffect(() => {
-    if (zoomingOut || !justOut) return;
+    if (startingOut || !justOut) return;
     const timer = setTimeout(() => setJustOut(false), BACK_AFTER + outLate.current);
     return () => clearTimeout(timer);
-  }, [zoomingOut, justOut]);
-  const backHeld = !gone && (arriving !== null || zoomingOut || justOut);
+  }, [startingOut, justOut]);
+  const backHeld = !gone && (arriving !== null || startingOut || justOut);
   usePreventRemove(backHeld, () => {});
   useFocusEffect(
     useCallback(() => {
@@ -948,7 +949,10 @@ const ARRIVE_FOR = 3000;
  * start, or its end. The system starts a zoom within half a second of the one before it.
  */
 const MOVE_FOR = 800;
-/** How long Back stays held once a Pane screen is out: the second tap of a double tap comes sooner. */
+/**
+ * How long Back stays held once a Pane screen starts out: the second tap of a double tap comes
+ * sooner.
+ */
 const BACK_AFTER = 350;
 /**
  * Whether the system holds a change to the stack while the Workspaces sheet goes down. iOS presents

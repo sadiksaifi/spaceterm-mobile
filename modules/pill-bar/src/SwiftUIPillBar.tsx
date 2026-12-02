@@ -56,10 +56,10 @@ type NativeProps = CommonViewModifierProps & {
 const NativePillBar = requireNativeView<NativeProps>("SpaceTermPillBar", "PillBarView");
 
 /**
- * Pills in a glass capsule with one highlighted, between optional round buttons, for SwiftUI
+ * Pills in the system's tab bar with one highlighted, between optional round buttons, for SwiftUI
  * inside an Expo UI `Host`. The pills share the width when every name fits, and scroll otherwise.
  * A tap or a drag of the highlight picks a pill, and a tap on the selected pill reports
- * `onReselect`. While the highlight is held, the capsule takes the buttons' room.
+ * `onReselect`.
  */
 export function PillBar({
   modifiers,

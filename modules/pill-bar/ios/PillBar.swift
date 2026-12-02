@@ -8,7 +8,7 @@ import UIKit
  * reselect of it. Under a finger the highlight lifts into a glass lens that magnifies the names
  * it is over, and the capsule takes the buttons' room. A drag moves the lens over the row, and a
  * finger near either side of the capsule scrolls the row toward that side. The pill under the
- * lens is picked and centered when the finger lifts.
+ * lens is picked and centered when the finger lifts. `Lens` draws the lens.
  *
  * Every view lies where `layout()` puts it, from the content, the bar's size, and the held finger.
  * A change is that layout inside one spring. Springs add up, so a change that comes while another
@@ -61,9 +61,6 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   private static let reach: CGFloat = 5
   /** How much the held lens outgrows the highlight in each direction. */
   private static let grow: CGFloat = 2 * (inset + reach)
-  /** The lens's rim, where the glass bends the names under it. Inside it the row's own names
-   * give way to the lens's larger ones. */
-  private static let rim: CGFloat = 5
   /** How much larger the held lens shows the names it is over. */
   private static let zoom: CGFloat = 1.16
   /** How much of the pills beside the widest pill shows at rest, on each side of it. */
@@ -86,8 +83,13 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   private let scroll = UIScrollView()
   /** The highlight at rest, which gives way to the lens while held. */
   private let fill = UIView()
+  /** The pills in a line, apart from the highlight, so the lens's shape is cut out of them alone. */
+  private let line = UIView()
+  /** The lens's shape in the line, where the lens draws the names and the line does not. */
+  private let hole = CAShapeLayer()
   /** Over the capsule and uncut, in the row's points: the lens stands past the capsule. */
   private let float = UIView()
+  private let place = Place()
   private let lens = Lens()
   private let tap = UITapGestureRecognizer()
   private let press = UILongPressGestureRecognizer()
@@ -108,6 +110,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   private var ticker: CADisplayLink?
   /** Counts the lens's lifts and landings, so a landing overtaken by a lift hides nothing. */
   private var turns = 0
+  private var stretch = Stretch()
 
   /** A finger on the highlight. */
   private struct Hold {
@@ -129,6 +132,27 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     var moved = false
     /** Whether the capsule has taken the buttons' room: once the finger moves or stays. */
     var wide = false
+  }
+
+  /**
+   * How much wider and flatter the lens is for moving along the row, as a share of its size. It
+   * grows with the lens's speed and springs back when the lens stops.
+   */
+  private struct Stretch {
+    var amount: CGFloat = 0
+    private var rate: CGFloat = 0
+    private var last: (x: CGFloat, time: CFTimeInterval)?
+
+    /** The amount a frame later, with the lens's middle now at `x` of the bar. */
+    mutating func step(to x: CGFloat, at time: CFTimeInterval) -> CGFloat {
+      defer { last = (x, time) }
+      guard let last else { return amount }
+      let passed = CGFloat(min(max(time - last.time, 1.0 / 240), 1.0 / 20))
+      let aim = min(abs(x - last.x) / passed / 5000, 0.14)
+      rate += (320 * (aim - amount) - 22 * rate) * passed
+      amount = min(max(amount + rate * passed, -0.05), 0.2)
+      return amount
+    }
   }
 
   override init(frame: CGRect) {
@@ -155,16 +179,20 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     fill.cornerConfiguration = .capsule()
     fill.isUserInteractionEnabled = false
     float.isUserInteractionEnabled = false
-    lens.isHidden = true
+    hole.fillRule = .evenOdd
+    place.alpha = 0
+    lens.look = { [weak self] in self?.sight() }
 
     addSubview(glass)
     addSubview(pane)
     pane.addSubview(scroll)
     scroll.addSubview(fill)
+    scroll.addSubview(line)
     addSubview(float)
-    float.addSubview(lens)
+    float.addSubview(place)
     addSubview(leading)
     addSubview(trailing)
+    addSubview(lens)
 
     leading.onTap = { [weak self] in self?.onLeading() }
     trailing.onTap = { [weak self] in self?.onTrailing() }
@@ -226,6 +254,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    lens.frame = bounds.insetBy(dx: -Lens.margin, dy: -Lens.margin)
     guard laid != bounds.size, bounds.width > 0 else { return }
     let first = laid == .zero
     laid = bounds.size
@@ -242,7 +271,9 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { drop(picking: false) }
+    guard window == nil else { return }
+    drop(picking: false)
+    land()
   }
 
   // MARK: Layout
@@ -322,6 +353,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     }
     keys = items.map(\.key)
     scroll.contentSize = CGSize(width: x + margin, height: high)
+    line.frame = CGRect(origin: .zero, size: scroll.contentSize)
 
     var leaving = pills
     for (index, item) in items.enumerated() {
@@ -343,8 +375,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
           pill.selected = item.key == content.selected
           pill.place(frame, text: text)
           pill.alpha = 0
-          scroll.addSubview(pill)
-          lens.names.addSubview(pill.twin)
+          line.addSubview(pill)
         }
         pill.alpha = 1
       }
@@ -356,7 +387,6 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         pill.alpha = 0
       } completion: { _ in
         pill.removeFromSuperview()
-        pill.twin.removeFromSuperview()
       }
     }
     scroll.accessibilityElements = items.compactMap { pills[$0.key] }
@@ -522,32 +552,34 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let middle = CGPoint(x: frame.midX, y: bounds.height / 2)
     turns += 1
     UIView.performWithoutAnimation {
-      lens.isHidden = false
-      lens.center = middle
-      lens.resize(frame.size)
-      lens.magnify(1)
-      lens.aim(middle)
-      lens.glaze(false)
-      // The lens's names take over from the row's, which they match until the lens grows.
-      cut(under: frame)
+      place.center = middle
+      place.resize(frame.size)
+      place.magnify(1)
+      place.alpha = 0
     }
     // The capsule's left end moves out by the leading button's room, and the row with it.
     hold = Hold(
       start: point, now: point, from: lit, over: lit,
       grab: point.x - (rest.minX + frame.midX - offset), origin: offset, base: offset - rest.minX)
     feedback.prepare()
-    // The fill gives way to the lens quickly, so the highlight never goes away.
-    UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
-      self.fill.alpha = 0
-      self.lens.glaze(true)
+    // A lens that cannot draw leaves the highlight as it is, to move from pill to pill.
+    if lens.ready {
+      stretch = Stretch()
+      lens.start()
+      // The fill gives way to the glass quickly, so the highlight never goes away.
+      UIView.animate(withDuration: 0.08, delay: 0, options: [.curveEaseOut, .beginFromCurrentState])
+      {
+        self.fill.alpha = 0
+        self.place.alpha = 1
+      }
     }
     // The lens grows out of the fill, quicker and springier than the bar's other motion.
     UIView.animate(
       springDuration: 0.26, bounce: 0.34, options: [.allowUserInteraction, .beginFromCurrentState]
     ) {
-      self.lens.resize(
+      self.place.resize(
         CGSize(width: frame.width + Self.grow, height: frame.height + Self.grow))
-      self.lens.magnify(Self.zoom)
+      self.place.magnify(Self.zoom)
     }
     spring { self.track() }
     // A tap lifts the lens and leaves the buttons be. A finger that stays takes their room.
@@ -592,11 +624,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     let size = CGSize(
       width: span.width + 2 * Self.spill + Self.grow, height: first.height + Self.grow)
     let shown = CGPoint(x: middle, y: bounds.height / 2)
-    lens.center = shown
-    lens.resize(size)
-    lens.aim(shown)
-    cut(under: CGRect(
-      x: shown.x - size.width / 2, y: 0, width: size.width, height: bounds.height))
+    place.center = shown
+    place.resize(size)
 
     let over = keys[span.over]
     guard over != hold.over else { return }
@@ -642,33 +671,74 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       if let offset { self.slide(to: offset) } else { self.center() }
       if let index = self.keys.firstIndex(of: self.lit) {
         let frame = self.spot(index)
-        let middle = CGPoint(x: frame.midX, y: self.bounds.height / 2)
-        self.lens.center = middle
-        self.lens.resize(frame.size)
-        self.lens.aim(middle)
-        self.cut(under: frame)
+        self.place.center = CGPoint(x: frame.midX, y: self.bounds.height / 2)
+        self.place.resize(frame.size)
       }
-      self.lens.magnify(1)
+      self.place.magnify(1)
     }
-    // The lens gives way to the fill once it has shrunk onto the pill, where its names match
-    // the row's again.
+    // The glass gives way to the fill once the lens has shrunk onto the pill, where its names
+    // match the row's again.
     UIView.animate(
       withDuration: 0.14, delay: 0.2, options: [.curveEaseInOut, .beginFromCurrentState]
     ) {
       self.fill.alpha = 1
-      self.lens.glaze(false)
+      self.place.alpha = 0
     } completion: { _ in
-      guard self.turns == turn else { return }
-      self.lens.isHidden = true
-      self.cut(under: nil)
+      if self.turns == turn { self.land() }
     }
   }
 
-  /** Hides the row's names inside the rim of a lens at `frame` in the row, where the lens shows
-   * its own. */
-  private func cut(under frame: CGRect?) {
-    let inside = frame?.insetBy(dx: Self.rim, dy: 0)
-    for pill in pills.values { pill.hide(under: inside) }
+  /** Ends the lens's drawing and gives the names back to the row. */
+  private func land() {
+    lens.stop()
+    line.layer.mask = nil
+  }
+
+  /**
+   * What the lens shows this frame: its place, the capsule and the names, each where UIKit's
+   * springs have it now. It also cuts the lens's shape out of the row's names, which the lens
+   * draws, so the two change in the same frame.
+   */
+  private func sight() -> Lens.Look? {
+    guard let onto = lens.layer.presentation(), let at = place.layer.presentation(),
+      let capsule = glass.layer.presentation(), let row = line.layer.presentation()
+    else { return nil }
+    // The lens is wider and flatter the faster it moves along the row.
+    var frame = at.convert(at.bounds, to: onto)
+    let more = stretch.step(to: frame.midX, at: CACurrentMediaTime())
+    let spare = CGSize(width: frame.width * more / 2, height: -frame.height * more / 6)
+    frame = frame.insetBy(dx: -spare.width, dy: -spare.height)
+    let shape = at.convert(at.bounds, to: row).insetBy(dx: -spare.width, dy: -spare.height)
+    let path = CGMutablePath()
+    path.addRect(row.bounds.insetBy(dx: -1000, dy: -1000))
+    let round = min(shape.width, shape.height) / 2
+    if round > 0 { path.addRoundedRect(in: shape, cornerWidth: round, cornerHeight: round) }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    hole.path = path
+    // From the lens's first frame its names take over from the row's, which they match until
+    // the lens grows.
+    if line.layer.mask !== hole { line.layer.mask = hole }
+    CATransaction.commit()
+
+    let zoom = place.zoom
+    let names = keys.compactMap { key -> (label: UILabel, frame: CGRect)? in
+      guard let label = pills[key]?.label, let shown = label.layer.presentation() else {
+        return nil
+      }
+      // The name as laid out, where its middle is now.
+      let middle = shown.convert(CGPoint(x: shown.bounds.midX, y: shown.bounds.midY), to: onto)
+      let size = label.bounds.size
+      return (
+        label,
+        CGRect(
+          x: middle.x - size.width / 2, y: middle.y - size.height / 2, width: size.width,
+          height: size.height)
+      )
+    }
+    return Lens.Look(
+      frame: frame, capsule: capsule.convert(capsule.bounds, to: onto), zoom: zoom,
+      lift: (zoom - 1) / (Self.zoom - 1), glass: CGFloat(at.opacity), names: names)
   }
 
   // MARK: Scrolling under a held finger
@@ -723,20 +793,15 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   }
 }
 
-/** A pill's name in the row, and its twin for the lens to show larger. */
+/** A pill's name in the row. */
 private final class PillView: UIView {
-  private let label = UILabel()
-  /** The name in the lens, placed in the row's points as the label is. */
-  let twin = UILabel()
-  /** What of the label shows beside the lens. */
-  private let shade = UIView()
+  let label = UILabel()
   private let activate: () -> Void
 
   var name = "" {
     didSet {
       guard name != oldValue else { return }
       accessibilityLabel = name
-      twin.text = name
       // A rename fades the new name in over the old, where a plain change would jump. The fade
       // is the label's own, so it moves with the label.
       if UIView.areAnimationsEnabled {
@@ -758,17 +823,13 @@ private final class PillView: UIView {
     super.init(frame: .zero)
     isAccessibilityElement = true
     accessibilityTraits = .button
-    for label in [label, twin] {
-      label.font = font
-      label.adjustsFontForContentSizeCategory = true
-      label.textAlignment = .center
-      label.lineBreakMode = .byTruncatingTail
-      // The name keeps its middle while its width moves.
-      label.contentMode = .center
-    }
+    label.font = font
+    label.adjustsFontForContentSizeCategory = true
+    label.textAlignment = .center
+    label.lineBreakMode = .byTruncatingTail
+    // The name keeps its middle while its width moves.
+    label.contentMode = .center
     label.textColor = .label
-    twin.textColor = .label
-    shade.backgroundColor = .black
     addSubview(label)
   }
 
@@ -781,25 +842,6 @@ private final class PillView: UIView {
   func place(_ frame: CGRect, text: CGFloat) {
     self.frame = frame
     label.frame = CGRect(x: (frame.width - text) / 2, y: 0, width: text, height: frame.height)
-    twin.frame = label.frame.offsetBy(dx: frame.minX, dy: frame.minY)
-  }
-
-  /** Shows the name only beside `rect` of the row, on the side with more of it. Nil shows it all. */
-  func hide(under rect: CGRect?) {
-    guard let rect else {
-      label.mask = nil
-      return
-    }
-    let low = rect.minX - frame.minX - label.frame.minX
-    let high = rect.maxX - frame.minX - label.frame.minX
-    let width = label.bounds.width
-    let before = min(max(low, 0), width)
-    let after = min(max(width - high, 0), width)
-    shade.frame =
-      before >= after
-      ? CGRect(x: 0, y: 0, width: before, height: label.bounds.height)
-      : CGRect(x: width - after, y: 0, width: after, height: label.bounds.height)
-    if label.mask !== shade { label.mask = shade }
   }
 
   override func accessibilityActivate() -> Bool {
@@ -809,29 +851,17 @@ private final class PillView: UIView {
 }
 
 /**
- * The held highlight: clear glass over the row, with the names it is over drawn sharp and larger
- * inside it. Glass alone would blur them.
+ * Where the lens is, how much larger it shows names, and how much of its glass shows, which is
+ * its alpha. UIKit's springs move these, and the lens is drawn from where they are each frame.
+ * It draws nothing itself.
  */
-private final class Lens: UIView {
-  private let glass = UIVisualEffectView(effect: nil)
-  private let loupe = UIView()
-  /** At the lens's middle, so the names grow from there. */
-  private let scaled = UIView()
-  /** The pills' twins, in the row's points. */
-  let names = UIView()
+private final class Place: UIView {
+  private let power = UIView()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     isUserInteractionEnabled = false
-    glass.cornerConfiguration = .capsule()
-    glass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    loupe.clipsToBounds = true
-    loupe.cornerConfiguration = .capsule()
-    loupe.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    addSubview(glass)
-    glass.contentView.addSubview(loupe)
-    loupe.addSubview(scaled)
-    scaled.addSubview(names)
+    addSubview(power)
   }
 
   @available(*, unavailable)
@@ -839,23 +869,15 @@ private final class Lens: UIView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  /** How much larger the lens shows names now, also in the middle of a spring. */
+  var zoom: CGFloat { (power.layer.presentation() ?? power.layer).affineTransform().a }
+
   func resize(_ size: CGSize) {
     bounds.size = size
-    scaled.center = CGPoint(x: size.width / 2, y: size.height / 2)
   }
 
   func magnify(_ scale: CGFloat) {
-    scaled.transform = CGAffineTransform(scaleX: scale, y: scale)
-  }
-
-  /** Shows the point of the row at `point` in the lens's middle. */
-  func aim(_ point: CGPoint) {
-    names.bounds.origin = point
-  }
-
-  /** Turns the lens to glass, or back to nothing but its names. */
-  func glaze(_ glazed: Bool) {
-    glass.effect = glazed ? UIGlassEffect(style: .clear) : nil
+    power.transform = CGAffineTransform(scaleX: scale, y: scale)
   }
 }
 

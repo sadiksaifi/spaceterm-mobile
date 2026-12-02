@@ -589,6 +589,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   /**
    * A tap on a pill picks it. On the highlighted pill it reselects it, once it is the selected
    * one: a pill picked a moment ago, which the selection has yet to follow, is picked already.
+   * A pill highlighted on a guess is picked.
    */
   private func activate(_ key: String) {
     guard key != lit else {
@@ -814,8 +815,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       }
     } else if picking, !hold.moved {
       // A tap on the highlighted pill is its own event; a drag, even back to the pill, is not.
-      // Nor is a tap on a pill the selection left while it was held.
-      if hold.from == lit, lit == content.selected { onReselect(lit) }
+      // Nor is a tap on a pill the highlight left while it was held.
+      if hold.from == lit { activate(lit) }
     } else if picking, keys.contains(hold.over) {
       if hold.over != lit {
         lit = hold.over
@@ -823,6 +824,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       }
       offset = nil
     }
+    // The row goes back to where it was only around the pill it was held by.
+    if lit != hold.from { offset = nil }
     landing = true
     spring {
       self.layout()

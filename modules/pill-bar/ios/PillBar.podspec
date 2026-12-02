@@ -1,7 +1,7 @@
 Pod::Spec.new do |s|
   s.name           = 'PillBar'
   s.version        = '0.0.0'
-  s.summary        = 'The Workspace pill bar, in SwiftUI'
+  s.summary        = 'The Workspace pill bar, in UIKit'
   s.license        = 'GPL-3.0-or-later'
   s.author         = 'SpaceTerm'
   s.homepage       = 'https://github.com/sadiksaifi/spaceterm-mobile'
@@ -11,7 +11,6 @@ Pod::Spec.new do |s|
   s.static_framework = true
 
   s.dependency 'ExpoModulesCore'
-  s.dependency 'ExpoUI'
 
   s.source_files = '*.swift'
   s.pod_target_xcconfig = {

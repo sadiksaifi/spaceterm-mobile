@@ -1,6 +1,5 @@
-import type { CommonViewModifierProps } from "@expo/ui/swift-ui";
-import { createViewModifierEventListener } from "@expo/ui/swift-ui/modifiers";
 import { requireNativeView } from "expo";
+import type { ViewProps } from "react-native";
 
 export type Pill = { key: string; name: string };
 
@@ -20,7 +19,7 @@ export type BarButton = {
 
 type NativeButton = Omit<BarButton, "onPress">;
 
-export type PillBarProps = CommonViewModifierProps & {
+export type PillBarProps = Pick<ViewProps, "style"> & {
   pills: readonly Pill[];
   /**
    * What the pills are of. Those of another row come in placed, not moving from this row's, and
@@ -30,49 +29,36 @@ export type PillBarProps = CommonViewModifierProps & {
   selected: string;
   leading?: BarButton;
   trailing?: BarButton;
-  /** The bar's distance from the bottom edge and from the sides. */
-  bottom?: number;
-  side?: number;
   /** A tap or a drag picked the pill `key`. */
   onSelect: (key: string) => void;
   /** A tap on the selected pill, `key`. */
   onReselect?: (key: string) => void;
 };
 
-type NativeProps = CommonViewModifierProps & {
+type NativeProps = Pick<ViewProps, "style"> & {
   pills: readonly Pill[];
   row?: string;
   selected: string;
   leading?: NativeButton;
   trailing?: NativeButton;
-  bottom?: number;
-  side?: number;
   onSelect: (event: { nativeEvent: { key: string } }) => void;
   onReselect: (event: { nativeEvent: { key: string } }) => void;
   onLeading: () => void;
   onTrailing: () => void;
 };
 
-const NativePillBar = requireNativeView<NativeProps>("SpaceTermPillBar", "PillBarView");
+const NativePillBar = requireNativeView<NativeProps>("SpaceTermPillBar");
 
 /**
- * Pills in a glass capsule with one highlighted, between optional round buttons, for SwiftUI
- * inside an Expo UI `Host`. The pills share the width when every name fits, and scroll otherwise.
- * A tap or a drag of the highlight picks a pill, and a tap on the selected pill reports
- * `onReselect`. While the highlight is held, the capsule takes the buttons' room.
+ * Pills in a glass capsule with one highlighted, between optional round buttons, drawn by UIKit.
+ * Its style gives the bar's place and its height, which is the buttons' size. The pills share the
+ * width when every name fits, and scroll otherwise. A tap or a drag of the highlight picks a pill,
+ * and a tap on the selected pill reports `onReselect`. While the highlight is held, it lifts into
+ * a lens and the capsule takes the buttons' room. iOS only.
  */
-export function PillBar({
-  modifiers,
-  leading,
-  trailing,
-  onSelect,
-  onReselect,
-  ...rest
-}: PillBarProps) {
+export function PillBar({ leading, trailing, onSelect, onReselect, ...rest }: PillBarProps) {
   return (
     <NativePillBar
-      modifiers={modifiers}
-      {...(modifiers ? createViewModifierEventListener(modifiers) : undefined)}
       {...rest}
       leading={leading && native(leading)}
       trailing={trailing && native(trailing)}

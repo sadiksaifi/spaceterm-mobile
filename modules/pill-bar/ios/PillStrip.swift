@@ -89,6 +89,8 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
   private var selected = ""
   /** The titles the bar shows, cut to fit, and the width of the row that shows each whole. */
   private var titles: [String] = []
+  /** The pills the tab bar lays out now, which the new ones replace at the next layout. */
+  private var laid: [String] = []
   private var natural: CGFloat = 0
   /** Whether every name fits its share of the capsule at rest, so the tabs share the capsule
    * however wide it is, and how wide the strip was when the tabs were last made to. */
@@ -232,7 +234,9 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       names.reduce(0) { $0 + ceil(($1 as NSString).size(withAttributes: [.font: font]).width) }
       + CGFloat(names.count) * Self.padding + 2 * Self.inset
     let fits = whole <= rest + 0.5
+    var kept: (key: String, at: CGFloat)?
     if names != titles || fits != shares || (fits && spread != bounds.width) {
+      kept = anchor
       titles = names
       natural = whole
       shares = fits
@@ -240,6 +244,13 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       setItems(names, font: font)
     }
     arrange()
+    if let kept, let index = items.firstIndex(where: { $0.key == kept.key }) {
+      let frames = tabs
+      if index < frames.count {
+        scroll.contentOffset.x = clamped(frames[index].midX - kept.at)
+        clip()
+      }
+    }
     if let animated = recenter, bar.window != nil {
       recenter = nil
       if animated && placed && ticker != nil {
@@ -413,6 +424,7 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       item.accessibilityLabel = items[index].name
       return item
     }
+    laid = items.map(\.key)
     highlight()
   }
 
@@ -449,7 +461,9 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
    * the pills, and the parent that draws them unhighlighted is the one that is not named for the
    * selection. Empty when the tab bar draws its tabs some other way.
    */
-  private var tabs: [CGRect] {
+  private var tabs: [CGRect] { frames(items.count) }
+
+  private func frames(_ count: Int) -> [CGRect] {
     var groups: [ObjectIdentifier: [UIView]] = [:]
     func walk(_ view: UIView) {
       for child in view.subviews {
@@ -463,8 +477,26 @@ final class StripView: UIView, UITabBarDelegate, UIGestureRecognizerDelegate {
       }
     }
     walk(bar)
-    guard let group = groups.values.first(where: { $0.count == items.count }) else { return [] }
+    guard let group = groups.values.first(where: { $0.count == count }) else { return [] }
     return group.map { $0.convert($0.bounds, to: scroll) }.sorted { $0.minX < $1.minX }
+  }
+
+  /**
+   * The tab nearest the capsule's middle in a row that scrolls, by its pill, and how far into the
+   * capsule its middle lies. The tab bar gives each tab a share of the row that depends on every
+   * name, so a new or renamed pill moves all the others a little, and those at the row's far end
+   * the most. The row is put back after such a change so that this tab stays where it was.
+   */
+  private var anchor: (key: String, at: CGFloat)? {
+    guard placed, scrolls else { return nil }
+    let frames = frames(laid.count)
+    let middle = scroll.contentOffset.x + scroll.bounds.width / 2
+    guard frames.count == laid.count,
+      let index = frames.indices.min(by: {
+        abs(frames[$0].midX - middle) < abs(frames[$1].midX - middle)
+      })
+    else { return nil }
+    return (laid[index], frames[index].midX - scroll.contentOffset.x)
   }
 
   /** The row's offset that puts the highlight in the capsule's middle, as far as the row's ends

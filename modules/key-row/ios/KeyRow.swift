@@ -58,9 +58,13 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   private var buttons: [KeyButton] = []
   /** When each modifier was last turned on by a tap, for a second tap that locks it. */
   private var turnedOn: [Modifier: TimeInterval] = [:]
-  /** The next repeat of a held key, and whether it has repeated since it was pressed. */
+  /** The next repeat of a held key, and the hold its repeats go through once it has repeated. */
   private var repeater: Timer?
-  private var repeated = false
+  private var repeating: Hold?
+  /** The stick's hold while it is pushed, which keeps the modifiers its first arrow took. */
+  private var pushing: Hold?
+  /** Counts the times the row left the screen, so a paste that loaded after does not go. */
+  private var shown = 0
 
   init(keys: KeyInput, send: @escaping (Data) -> Void, hide onHide: @escaping () -> Void) {
     self.keys = keys
@@ -143,11 +147,19 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
     stick.onPush = { [weak self] key in
       guard let self else { return }
       UIDevice.current.playInputClick()
-      self.send(self.keys.hold(key: key))
+      let hold = self.pushing ?? self.keys.beginHold()
+      self.pushing = hold
+      self.send(hold.send(key: key))
     }
     stick.onLetGo = { [weak self] pushed in
-      guard let self, pushed else { return }
-      self.show(self.keys.release())
+      guard let self else { return }
+      self.pushing = nil
+      if pushed { self.show(self.keys.latches()) }
+    }
+    stick.onArrow = { [weak self] key in
+      guard let self else { return }
+      self.send(self.keys.press(key: key))
+      self.show(self.keys.latches())
     }
 
     addSubview(grid)
@@ -178,11 +190,12 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
     guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) })
     else { return }
     UIDevice.current.playInputClick()
+    let shown = self.shown
     _ = provider.loadObject(ofClass: NSString.self) { [weak self] text, _ in
       guard let text = text as? String, !text.isEmpty else { return }
       DispatchQueue.main.async {
-        // Not if the keyboard went down while the clipboard loaded.
-        guard let self, self.window != nil else { return }
+        // Not if the keyboard went down while the clipboard loaded, even if it came back since.
+        guard let self, self.shown == shown, self.window != nil else { return }
         self.send(self.keys.paste(text: text))
       }
     }
@@ -222,6 +235,8 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   override func willMove(toWindow newWindow: UIWindow?) {
     super.willMove(toWindow: newWindow)
     if newWindow == nil {
+      shown += 1
+      pushing = nil
       hidePressed = false
       hideLift.land()
       letGo()
@@ -237,9 +252,10 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   private func schedule(_ key: Key, after interval: TimeInterval) {
     let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
       guard let self else { return }
-      self.repeated = true
+      let hold = self.repeating ?? self.keys.beginHold()
+      self.repeating = hold
       UIDevice.current.playInputClick()
-      self.send(self.keys.hold(key: key))
+      self.send(hold.send(key: key))
       self.schedule(key, after: Self.repeatEvery)
     }
     RunLoop.main.add(timer, forMode: .common)
@@ -251,9 +267,9 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   private func letGo() -> Bool {
     repeater?.invalidate()
     repeater = nil
-    guard repeated else { return false }
-    repeated = false
-    show(keys.release())
+    guard repeating != nil else { return false }
+    repeating = nil
+    show(keys.latches())
     return true
   }
 

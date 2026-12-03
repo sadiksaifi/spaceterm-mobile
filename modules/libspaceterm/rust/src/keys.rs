@@ -4,7 +4,7 @@
 //! again, and a tap on one that is on turns it off. The bytes are xterm's, in the modes the
 //! terminal asks for.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// A key that is not a character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -117,8 +117,6 @@ impl Held {
 struct State {
     latches: Latches,
     modes: Modes,
-    /// The modifiers a held key took when it was first sent, which its repeats keep.
-    holding: Option<Held>,
 }
 
 /// The key row's modifiers and the terminal's modes, and the bytes each key sends with them. One
@@ -176,35 +174,20 @@ impl KeyInput {
         bytes
     }
 
-    /// A key sent again and again while it is held, as the stick repeats an arrow. The first
-    /// send takes the modifiers that are on, which turn off for other keys, and every repeat
-    /// until `release` keeps them.
-    pub fn hold(&self, key: Key) -> Vec<u8> {
-        let mut state = self.lock();
-        let held = match state.holding {
-            Some(held) => held,
-            None => {
-                let held = state.latches.held();
-                state.latches.spend();
-                state.holding = Some(held);
-                held
-            }
-        };
-        key_bytes(key, held, state.modes)
+    /// A gesture that sends keys again and again while it is held, as the stick repeats arrows
+    /// and a held Delete repeats. Each gesture has its own, so two held at once do not share
+    /// their modifiers.
+    pub fn begin_hold(self: Arc<Self>) -> Arc<Hold> {
+        Arc::new(Hold {
+            keys: self,
+            held: Mutex::new(None),
+        })
     }
 
-    /// A held key let go. Its modifiers were spent when it was first sent; any turned on since
-    /// stay on for the next key.
-    pub fn release(&self) -> Latches {
-        let mut state = self.lock();
-        state.holding = None;
-        state.latches
-    }
-
-    /// Text from the system keyboard. A single character takes the modifiers; longer text, as
-    /// dictation or a suggestion types, goes as it is. Either way the modifiers that were on turn
-    /// off. A line break is Return. Longer text with a line break is a paste, as a keyboard's
-    /// clipboard types it, so a shell does not run its lines as they come.
+    /// Text from the system keyboard. A single character takes the modifiers, and a line break is
+    /// Return. Longer text, as a keyboard's clipboard, dictation or a suggestion types it, goes as
+    /// a paste, so a shell does not run its lines as they come. Either way the modifiers that were
+    /// on turn off.
     pub fn type_text(&self, text: String) -> Vec<u8> {
         self.type_with(text, Modifiers::default())
     }
@@ -219,8 +202,7 @@ impl KeyInput {
         match (chars.next(), chars.next()) {
             (Some('\n' | '\r'), None) => key_bytes(Key::Return, held, modes),
             (Some(c), None) => char_bytes(c, held),
-            _ if text.contains(['\n', '\r']) => paste_bytes(&text, modes),
-            _ => text.into_bytes(),
+            _ => paste_bytes(&text, modes),
         }
     }
 
@@ -246,6 +228,32 @@ fn paste_bytes(text: &str, modes: Modes) -> Vec<u8> {
         format!("{PASTE_START}{text}{PASTE_END}").into_bytes()
     } else {
         text.into_bytes()
+    }
+}
+
+/// One held gesture's keys. Its first key takes the modifiers that are on, which then turn off
+/// for other keys, and every later key of the gesture keeps them. Any modifier turned on while it
+/// is held stays on for the next key.
+#[derive(Debug, uniffi::Object)]
+pub struct Hold {
+    keys: Arc<KeyInput>,
+    held: Mutex<Option<Held>>,
+}
+
+#[uniffi::export]
+impl Hold {
+    pub fn send(&self, key: Key) -> Vec<u8> {
+        let mut state = self.keys.lock();
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let modifiers = *held.get_or_insert_with(|| {
+            let modifiers = state.latches.held();
+            state.latches.spend();
+            modifiers
+        });
+        key_bytes(key, modifiers, state.modes)
     }
 }
 
@@ -382,12 +390,13 @@ mod tests {
 
     #[test]
     fn a_held_key_keeps_its_modifiers_until_it_is_let_go() {
-        let keys = KeyInput::new();
+        let keys = Arc::new(KeyInput::new());
         keys.tap(Modifier::Shift);
-        assert_eq!(keys.hold(Key::Up), b"\x1b[1;2A");
-        assert_eq!(keys.hold(Key::Up), b"\x1b[1;2A");
-        assert_eq!(keys.release().shift, Latch::Off);
-        assert_eq!(keys.hold(Key::Up), b"\x1b[A");
+        let hold = keys.clone().begin_hold();
+        assert_eq!(hold.send(Key::Up), b"\x1b[1;2A");
+        assert_eq!(hold.send(Key::Up), b"\x1b[1;2A");
+        assert_eq!(keys.latches().shift, Latch::Off);
+        assert_eq!(keys.clone().begin_hold().send(Key::Up), b"\x1b[A");
     }
 
     #[test]
@@ -412,7 +421,10 @@ mod tests {
             ..Modes::default()
         });
         assert_eq!(keys.press(Key::Up), b"\x1bOA");
-        assert_eq!(keys.hold(Key::Left), b"\x1bOD");
+        assert_eq!(
+            Arc::new(KeyInput::new()).begin_hold().send(Key::Left),
+            b"\x1b[D"
+        );
         assert_eq!(keys.press(Key::Home), b"\x1bOH");
         assert_eq!(keys.press(Key::PageUp), b"\x1b[5~");
         assert_eq!(keys.press(Key::ForwardDelete), b"\x1b[3~");
@@ -443,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn longer_typed_text_with_a_line_break_is_a_paste() {
+    fn longer_typed_text_is_a_paste() {
         let keys = KeyInput::new();
         keys.set_modes(Modes {
             bracketed_paste: true,
@@ -453,21 +465,25 @@ mod tests {
             keys.type_text("ls\npwd".into()),
             b"\x1b[200~ls\rpwd\x1b[201~"
         );
-        assert_eq!(keys.type_text("ls".into()), b"ls");
+        assert_eq!(keys.type_text("ls".into()), b"\x1b[200~ls\x1b[201~");
+        assert_eq!(keys.type_text("l".into()), b"l");
     }
 
     #[test]
-    fn a_held_key_takes_the_modifiers_once_and_keeps_them_for_its_repeats() {
-        let keys = KeyInput::new();
+    fn a_hold_takes_the_modifiers_once_and_keeps_them_for_its_keys() {
+        let keys = Arc::new(KeyInput::new());
         keys.tap(Modifier::Control);
-        assert_eq!(keys.hold(Key::Right), b"\x1b[1;5C");
-        // Another key while the stick is held does not take Control too.
+        let stick = keys.clone().begin_hold();
+        assert_eq!(stick.send(Key::Right), b"\x1b[1;5C");
+        // Another key, or another hold, while the stick is held does not take Control too.
         assert_eq!(keys.type_text("c".into()), b"c");
-        assert_eq!(keys.hold(Key::Right), b"\x1b[1;5C");
+        let delete = keys.clone().begin_hold();
+        assert_eq!(delete.send(Key::Backspace), [0x7f]);
+        assert_eq!(stick.send(Key::Up), b"\x1b[1;5A");
         // A modifier turned on during the hold stays for the next key.
         keys.tap(Modifier::Shift);
-        assert_eq!(keys.release().shift, Latch::On);
-        assert_eq!(keys.hold(Key::Up), b"\x1b[1;2A");
+        drop(stick);
+        assert_eq!(keys.latches().shift, Latch::On);
     }
 
     #[test]
@@ -484,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn longer_text_goes_as_it_is_and_spends_the_modifiers() {
+    fn longer_text_spends_the_modifiers() {
         let keys = KeyInput::new();
         keys.tap(Modifier::Control);
         assert_eq!(keys.type_text("ls -la\n".into()), b"ls -la\r");

@@ -37,6 +37,9 @@ final class KeyInputView: ExpoView, UIKeyInput {
   private var handled = Set<UIKeyboardHIDUsage>()
   /** The last of them, which repeats while held, and its next repeat. */
   private var heldKey: UIKey?
+  /** The modifiers `heldKey` went down with. A key that typed a character stops repeating when
+   * they change, since its character was made with them. */
+  private var heldFlags: UIKeyModifierFlags = []
   private var keyRepeater: Timer?
   /** The hardware modifiers held now, which a repeat reads as they change. */
   private var flags: UIKeyModifierFlags = []
@@ -45,6 +48,9 @@ final class KeyInputView: ExpoView, UIKeyInput {
     super.init(appContext: appContext)
     tap.addTarget(self, action: #selector(tapped))
     addGestureRecognizer(tap)
+    // One element VoiceOver can find and activate, as a tap raises the keyboard.
+    isAccessibilityElement = true
+    accessibilityTraits = .button
   }
 
   // VoiceOver's activation raises the keyboard as a tap does.
@@ -175,12 +181,16 @@ final class KeyInputView: ExpoView, UIKeyInput {
       return { $0.pressWith(key: named, modifiers: held) }
     }
     guard held.control else { return nil }
-    // The control character the layout made, as Control-Shift-/ makes 0x7f from ?; otherwise the
-    // key's own character, which the encoder applies Control to.
+    // The control character the layout made, as Control-Shift-/ makes 0x7f from ?, as the
+    // character Control makes it from, so Control-J stays a line feed rather than Return; otherwise
+    // the key's own character. The encoder applies Control to either.
     let made = key.characters.unicodeScalars
-    let text =
-      made.count == 1 && made.allSatisfy({ $0.value < 0x20 || $0.value == 0x7f })
-      ? key.characters : key.charactersIgnoringModifiers
+    let text: String
+    if made.count == 1, let byte = made.first?.value, byte < 0x20 || byte == 0x7f {
+      text = byte == 0x7f ? "?" : String(UnicodeScalar(UInt8(byte + 0x40)))
+    } else {
+      text = key.charactersIgnoringModifiers
+    }
     guard !text.isEmpty else { return nil }
     return { $0.typeWith(text: text, modifiers: held) }
   }
@@ -202,6 +212,8 @@ final class KeyInputView: ExpoView, UIKeyInput {
     .keyboardPageDown: .pageDown,
   ]
 
+  private static let chordFlags: UIKeyModifierFlags = [.control, .alternate, .shift, .command]
+
   /** A held key repeats after a moment, as the system's keys do. */
   private static let keyRepeatDelay: TimeInterval = 0.4
   private static let keyRepeatEvery: TimeInterval = 1.0 / 25
@@ -209,6 +221,7 @@ final class KeyInputView: ExpoView, UIKeyInput {
   private func startRepeat(_ key: UIKey) {
     stopRepeat()
     heldKey = key
+    heldFlags = key.modifierFlags.intersection(Self.chordFlags)
     scheduleRepeat(after: Self.keyRepeatDelay)
   }
 
@@ -216,6 +229,11 @@ final class KeyInputView: ExpoView, UIKeyInput {
   private func scheduleRepeat(after interval: TimeInterval) {
     let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
       guard let self, let key = self.heldKey else { return }
+      if Self.namedKeys[key.keyCode] == nil,
+        self.flags.intersection(Self.chordFlags) != self.heldFlags
+      {
+        return self.stopRepeat()
+      }
       guard let bytes = Self.bytes(for: key, with: self.flags) else { return self.stopRepeat() }
       self.send(bytes(self.keys))
       self.scheduleRepeat(after: Self.keyRepeatEvery)

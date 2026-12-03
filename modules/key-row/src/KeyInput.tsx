@@ -1,17 +1,19 @@
 import { requireNativeView } from "expo";
 import type { ViewProps } from "react-native";
 
-type NativeProps = Pick<ViewProps, "style" | "accessibilityLabel" | "accessibilityHint"> & {
+type AccessibleProps = Pick<
+  ViewProps,
+  "style" | "accessible" | "accessibilityRole" | "accessibilityLabel" | "accessibilityHint"
+>;
+
+type NativeProps = AccessibleProps & {
   active?: boolean;
   onSend?: (event: { nativeEvent: { bytes: number[] } }) => void;
 };
 
 const NativeKeyInput = requireNativeView<NativeProps>("SpaceTermKeyRow");
 
-export type KeyInputProps = Pick<
-  ViewProps,
-  "style" | "accessibilityLabel" | "accessibilityHint"
-> & {
+export type KeyInputProps = AccessibleProps & {
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. Defaults to true. */
   active?: boolean;
   /**
@@ -27,5 +29,13 @@ export type KeyInputProps = Pick<
  * bytes it sends, with the row's modifiers applied.
  */
 export function KeyInput({ onSend, ...rest }: KeyInputProps) {
-  return <NativeKeyInput {...rest} onSend={({ nativeEvent }) => onSend?.(nativeEvent.bytes)} />;
+  return (
+    <NativeKeyInput
+      // One element a screen reader activates to raise the keyboard, as a tap does.
+      accessible
+      accessibilityRole="button"
+      {...rest}
+      onSend={({ nativeEvent }) => onSend?.(nativeEvent.bytes)}
+    />
+  );
 }

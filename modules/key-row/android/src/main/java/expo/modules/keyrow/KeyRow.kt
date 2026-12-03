@@ -104,9 +104,15 @@ interface RowActions {
   /** A modifier locked, or turned off, at once: for TalkBack, whose double tap is one tap. */
   fun lock(modifier: KeyModifier)
   fun turnOff(modifier: KeyModifier)
-  /** A held key sent again, as Delete and the stick repeat; its modifiers stay on until `release`. */
-  fun hold(key: Key)
-  fun release()
+  /** A key sent once, apart from the row's keys, as TalkBack sends the stick's arrows. */
+  fun send(key: Key)
+  /**
+   * A held gesture, as Delete and the stick repeat: its keys go through what this returns, each
+   * with the modifiers its first took. Each gesture has its own, so two held at once share none.
+   */
+  fun hold(): (Key) -> Unit
+  /** A held gesture let go. */
+  fun letGo()
   fun hide()
   /** The system keyboard went down by itself, as Back takes it down. */
   fun keyboardGone()
@@ -341,20 +347,23 @@ private fun KeyButton(key: RowKey, latch: Latch, actions: RowActions) {
               scope.launch {
                 delay(REPEAT_DELAY)
                 repeated = true
+                val hold = actions.hold()
                 while (true) {
                   haptics.performHapticFeedback(HapticFeedbackType.KeyboardTap)
-                  actions.hold(held)
+                  hold(held)
                   delay(REPEAT_EVERY)
                 }
               }
             }
-            val up = tryAwaitRelease()
-            repeater?.cancel()
-            pressed = false
-            when {
-              repeated -> actions.release()
-              up -> tap()
+            // Also when the row goes while the key is held, so the repeats stop.
+            val up = try {
+              tryAwaitRelease()
+            } finally {
+              repeater?.cancel()
+              pressed = false
+              if (repeated) actions.letGo()
             }
+            if (up && !repeated) tap()
           }
         )
       }
@@ -414,12 +423,19 @@ private fun Controls(actions: RowActions) {
   Box(Modifier.height(HEIGHT)) {
     Surface(Modifier.matchParentSize(), shape = CircleShape, color = colors.surfaceContainerHigh) {}
     Row(verticalAlignment = Alignment.CenterVertically) {
+      // The hold of the push under way, made by its first arrow.
+      val pushing = remember { arrayOfNulls<(Key) -> Unit>(1) }
       Stick(
         onPush = { key ->
           haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-          actions.hold(key)
+          val hold = pushing[0] ?: actions.hold().also { pushing[0] = it }
+          hold(key)
         },
-        onLetGo = { pushed -> if (pushed) actions.release() }
+        onLetGo = { pushed ->
+          pushing[0] = null
+          if (pushed) actions.letGo()
+        },
+        onArrow = actions::send
       )
       IconButton(
         onClick = {
@@ -459,7 +475,7 @@ private const val FASTEST = 38L
  * further it is pushed. Let go, the ball springs back to the middle.
  */
 @Composable
-private fun Stick(onPush: (Key) -> Unit, onLetGo: (Boolean) -> Unit) {
+private fun Stick(onPush: (Key) -> Unit, onLetGo: (Boolean) -> Unit, onArrow: (Key) -> Unit) {
   val colors = MaterialTheme.colorScheme
   val motion = MaterialTheme.motionScheme
   val density = LocalDensity.current
@@ -469,6 +485,7 @@ private fun Stick(onPush: (Key) -> Unit, onLetGo: (Boolean) -> Unit) {
   var direction by remember { mutableStateOf<Key?>(null) }
   val push by rememberUpdatedState(onPush)
   val letGo by rememberUpdatedState(onLetGo)
+  val arrow by rememberUpdatedState(onArrow)
   val px = remember(density) {
     with(density) {
       object {
@@ -504,8 +521,7 @@ private fun Stick(onPush: (Key) -> Unit, onLetGo: (Boolean) -> Unit) {
         contentDescription = "Arrow keys"
         customActions = listOf("Up" to Key.UP, "Down" to Key.DOWN, "Left" to Key.LEFT, "Right" to Key.RIGHT).map { (name, key) ->
           CustomAccessibilityAction(name) {
-            push(key)
-            letGo(true)
+            arrow(key)
             true
           }
         }
@@ -518,34 +534,38 @@ private fun Stick(onPush: (Key) -> Unit, onLetGo: (Boolean) -> Unit) {
           offset = Offset.Zero
           var pushed = false
           haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-          while (true) {
-            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) break
-            change.consume()
-            val finger = change.position - down.position
-            val distance = finger.getDistance()
-            // Up to the rim the ball sits under the finger; past it, it gives a little.
-            // Past the rim it stops at the well's edge.
-            val travel = if (distance <= px.reach) distance else minOf(px.reach + (distance - px.reach) * GIVE, px.reach + px.rim)
-            offset = if (distance > 0) finger * (travel / distance) else Offset.Zero
-            val moved = hypot(offset.x, offset.y)
-            val next = when {
-              moved < px.rest || (direction == null && moved < px.push) -> null
-              abs(offset.x) > abs(offset.y) -> if (offset.x > 0) Key.RIGHT else Key.LEFT
-              else -> if (offset.y > 0) Key.DOWN else Key.UP
-            }
-            if (next != direction) {
-              direction = next
-              if (next != null) {
-                pushed = true
-                push(next)
+          // Also when the row goes mid-push, so its repeats stop and its hold ends.
+          try {
+            while (true) {
+              val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+              if (!change.pressed) break
+              change.consume()
+              val finger = change.position - down.position
+              val distance = finger.getDistance()
+              // Up to the rim the ball sits under the finger; past it, it gives a little.
+              // Past the rim it stops at the well's edge.
+              val travel = if (distance <= px.reach) distance else minOf(px.reach + (distance - px.reach) * GIVE, px.reach + px.rim)
+              offset = if (distance > 0) finger * (travel / distance) else Offset.Zero
+              val moved = hypot(offset.x, offset.y)
+              val next = when {
+                moved < px.rest || (direction == null && moved < px.push) -> null
+                abs(offset.x) > abs(offset.y) -> if (offset.x > 0) Key.RIGHT else Key.LEFT
+                else -> if (offset.y > 0) Key.DOWN else Key.UP
+              }
+              if (next != direction) {
+                direction = next
+                if (next != null) {
+                  pushed = true
+                  push(next)
+                }
               }
             }
+          } finally {
+            touched = false
+            direction = null
+            offset = Offset.Zero
+            letGo(pushed)
           }
-          touched = false
-          direction = null
-          offset = Offset.Zero
-          letGo(pushed)
         }
       },
     contentAlignment = Alignment.Center

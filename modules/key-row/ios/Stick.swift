@@ -17,6 +17,8 @@ final class Stick: UIView {
   var onPush: (Key) -> Void = { _ in }
   /** The finger lifted, after the stick sent an arrow or not. */
   var onLetGo: (_ pushed: Bool) -> Void = { _ in }
+  /** An arrow sent once, by VoiceOver, apart from any push of the stick. */
+  var onArrow: (Key) -> Void = { _ in }
   /** Where a touch lands on the stick, in its own points; all of it if not given. */
   var touchArea: CGRect?
   /** The capsule the stick is on, which its lens stands over, and the symbols on it. */
@@ -91,8 +93,7 @@ final class Stick: UIView {
       ("Up", Key.up), ("Down", Key.down), ("Left", Key.left), ("Right", Key.right),
     ].map { name, key in
       UIAccessibilityCustomAction(name: name) { [weak self] _ in
-        self?.onPush(key)
-        self?.onLetGo(true)
+        self?.onArrow(key)
         return true
       }
     }

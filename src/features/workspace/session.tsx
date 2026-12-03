@@ -205,6 +205,16 @@ export function useWorkspace(): WorkspaceSession {
 
 type Params = { machineId: string; workspaceId: string };
 
+/** A Pane screen a swipe took away, and the Tab it showed in. */
+type SwipedOut = { machineId: string; workspaceId: string; tab: string; pane: string };
+
+/** Zooms the Tab of `out` out of its Pane, unless the Tab has zoomed elsewhere since. */
+function zoomOutOf(views: ReturnType<typeof useSavedViews>, out: SwipedOut) {
+  if (views.get(out.machineId, out.workspaceId).zoom[out.tab] === out.pane) {
+    views.zoom(out.machineId, out.workspaceId, out.tab, null);
+  }
+}
+
 /**
  * A Workspace as a layout: its Tabs, the selected Tab's canvas, and the Pane screens over it, or
  * its Machine's state while it is not connected. The Workspace opens as this device left it, and
@@ -446,16 +456,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [swiping, setSwiping] = useState<"held" | "leaving" | null>(null);
   // The zoom a swipe is taking away, until the stack says its screen is gone. The Workspace may
   // leave first, by the Back that shows meanwhile, and then no canvas comes on top to say so.
-  const swipedOut = useRef<{ machineId: string; workspaceId: string; tab: string; pane: string }>(
-    null,
-  );
+  const swipedOut = useRef<SwipedOut>(null);
   useEffect(
     () => () => {
-      const out = swipedOut.current;
-      if (out === null) return;
-      if (views.get(out.machineId, out.workspaceId).zoom[out.tab] === out.pane) {
-        views.zoom(out.machineId, out.workspaceId, out.tab, null);
-      }
+      if (swipedOut.current !== null) zoomOutOf(views, swipedOut.current);
     },
     [views],
   );
@@ -872,10 +876,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setZoomed(next);
       setSettled((now) => (now === next?.id ? now : null));
       if (next !== null) setLeaving(null);
-      // A swipe that took its screen away left the view, as Zoom Out does. The screen it holds
-      // may report itself again meanwhile, as the Machine lists its Pane anew.
-      if (swiping !== null && next === null) commands.leaveView();
       if (next?.id !== left?.id) {
+        // The screen a swipe took away is gone, and the Tab it was in zooms out. Another Tab may
+        // show by now, picked on the screen's way out.
+        const out = swipedOut.current;
+        if (out !== null && out.pane === left?.id) zoomOutOf(views, out);
         setSwiping(null);
         swipedOut.current = null;
       }
@@ -919,6 +924,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (connected && focused && zoomed != null) setSwiping("held");
         return;
       }
+      // The swipe leaves the view as Zoom Out does, at once: a split answered before the stack
+      // says the screen is gone would bring its new Pane's screen in over it.
+      commands.leaveView();
       // Only the swipe the Workspace knows of lets go. What the Workspace shows stays as it is
       // until the stack says the screen is gone.
       setSwiping((now) => (now === null ? null : "leaving"));

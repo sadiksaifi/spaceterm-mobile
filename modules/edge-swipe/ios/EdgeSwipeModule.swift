@@ -316,6 +316,8 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   private var floor: UIImage?
   /// The view's picture, taken as a touch lands at the edge, for the swipe it may become.
   private var ready: (image: UIImage, at: CFTimeInterval)?
+  /// How many fingers were down as the last touch landed.
+  private var fingers = 1
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -396,11 +398,13 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
       let host = navigation.viewIfLoaded, let under = screens[screens.count - 2].viewIfLoaded
     else { return }
     // With the stack still moving, the screen under shows as the picture taken of it, once this
-    // screen has come in far enough to be pictured whole itself.
+    // screen has come in far enough to be pictured whole itself. Only a screen that zooms in has
+    // that picture: the stack moves it for a second, over a screen that stays as pictured. Under
+    // a screen a split brings in, the canvas has yet to draw the tile the swipe lands on.
     var floor: UIImage?
     if navigation.transitionCoordinator != nil {
       let wait = Look.settles - (CACurrentMediaTime() - shown)
-      if wait <= 0 { floor = self.floor }
+      if wait <= 0, controller.preferredTransition != nil { floor = self.floor }
       guard floor != nil else { return retry(navigation, in: wait) }
     }
     let fresh = ready.flatMap { CACurrentMediaTime() - $0.at < 1 ? $0.image : nil }
@@ -660,7 +664,20 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
 
   // MARK: UIGestureRecognizerDelegate
 
+  // UIKit asks this once for the event that brings a touch, before it asks about the touch.
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+    let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }
+    fingers = down?.count ?? 1
+    return true
+  }
+
   func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    // Two fingers pinch or drag, which is the terminal's, wherever they land: the touch at the
+    // edge starts no swipe then. A swipe that has begun goes on under the finger it began with.
+    guard fingers <= 1 else {
+      if pan.state == .possible { cancel() }
+      return false
+    }
     guard let edge = edge, touch.location(in: window).x <= edge else { return false }
     // The picture a swipe needs takes a few frames to draw, which a touch that has just landed
     // has to spare and a swipe that has begun does not.

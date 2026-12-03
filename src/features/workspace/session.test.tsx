@@ -920,17 +920,33 @@ describe("a swipe from the left edge on a Pane screen", () => {
     expect(saved.zoom).toEqual({ t1: "a1" });
   });
 
-  it("ends a split that waits for its Pane, as Zoom Out does", async () => {
+  // The Machine may answer before the stack says the screen is gone, with the screen on top still.
+  it("ends a split that waits for its Pane as it is let go, as Zoom Out does", async () => {
     const machine = await open(tabs, view);
     await act(async () => session.split(session.tab!.panes[0], "right"));
     await holds();
     await lifts(true);
-    await act(async () => session.onShow(null));
     await act(async () => machine.newPanes[0].resolve({ kind: "done", pane: "a3" }));
     await act(async () => machine.publish([tab("t1", "a1", "a2", "a3")]));
     await settle();
+    await act(async () => session.onShow(null));
+    await settle();
 
-    expect(mockRouter.push).not.toHaveBeenCalledWith(toPane("a3"));
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+    expect(mockRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("leaves the Tab zoomed out when another Tab is picked on the screen's way out", async () => {
+    await open([tab("t1", "a1", "a2"), tab("t2", "b1", "b2")], view);
+    await holds();
+    await lifts(true);
+    await act(async () => session.switchTab("t2"));
+    await settle();
+    await act(async () => session.onShow(null));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 450)));
+
+    expect(session.tab?.id).toBe("t2");
+    expect(JSON.parse(mockSaved!)[session.machineId].w.zoom).toEqual({});
   });
 
   it("is none when the Workspace takes the screen away", async () => {

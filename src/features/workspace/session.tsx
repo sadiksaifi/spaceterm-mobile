@@ -173,8 +173,8 @@ export type WorkspaceSession = {
    * starts the screen `back`; let go far enough, the screen is `gone`. Unlike Zoom Out, the
    * Workspace learns of it from the screen as it moves. The header names the Workspace from the
    * swipe's start until the screen is back, and Back is held until the finger lifts. A screen
-   * that is `gone` is still on top, as far as the stack says, until the system's zoom has ended,
-   * most of a second after the finger lifts: Back shows meanwhile, and nothing else changes.
+   * that is `gone` leaves its stack as the finger lifts, and the stack says so a moment later:
+   * Back shows meanwhile, and nothing else changes.
    */
   swipe: (phase: "moving" | "back" | "gone") => void;
   switchTo: (row: WorkspaceRow) => void;
@@ -909,12 +909,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       swipedOut.current = null;
       if (phase === "back") return setSwiping(null);
       if (phase === "moving") {
-        // A Pane screen starts out of the window with its Workspace too, which is no swipe.
+        // A swipe that begins as the Workspace is covered, or with no Pane screen, changes nothing.
         if (connected && focused && zoomed != null) setSwiping("held");
         return;
       }
       // Only the swipe the Workspace knows of lets go. What the Workspace shows stays as it is
-      // until the stack says the screen is gone: the screen may yet come back.
+      // until the stack says the screen is gone.
       setSwiping((now) => (now === null ? null : "leaving"));
       const pane = showingNow.current?.id;
       if (tab !== null && pane !== undefined) {

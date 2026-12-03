@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useState } from "react";
 
 import type { Pane } from "@/shared/machines/model";
 
-import { useCanvasComing, useCanvasShown } from "./content-slide";
+import { useCanvasShown } from "./content-slide";
 import PaneScreen from "./pane-screen";
 import CanvasScreen from "./screen";
 import { useWorkspace } from "./session";
@@ -33,14 +33,11 @@ export default function CanvasRoute() {
   if (ahead === null && held !== null && (focused || settled === held.id)) setHeld(null);
   // The canvas's screen starting back on top, and there: the header and a zoom out wait for them.
   const canvasShown = useCanvasShown();
-  const canvasComing = useCanvasComing();
   const back = useEffectEvent(() => session.canvasBack());
   const backIn = useEffectEvent(() => session.canvasIn());
   useEffect(() => {
     const starts = navigation.addListener("transitionStart", (event) => {
-      if (event.data.closing) return;
-      back();
-      canvasComing();
+      if (!event.data.closing) back();
     });
     const ends = navigation.addListener("transitionEnd", (event) => {
       if (event.data.closing) return setHeld(null);
@@ -51,7 +48,7 @@ export default function CanvasRoute() {
       starts();
       ends();
     };
-  }, [navigation, canvasShown, canvasComing]);
+  }, [navigation, canvasShown]);
 
   const pane = ahead ?? (focused || session.zoomed?.id !== held?.id ? null : held);
   if (pane !== null) return <PaneScreen session={session} pane={pane} />;

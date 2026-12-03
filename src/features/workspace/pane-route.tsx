@@ -11,31 +11,19 @@ import { useWindowDimensions } from "react-native";
 import { useTransitionProgress } from "react-native-screens";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 
-import type { EdgeSwipeEvent, EdgeSwipeRef } from "@/modules/edge-swipe";
+import type { EdgeSwipeEvent } from "@/modules/edge-swipe";
 
-import { useContentSlide, useSliding, type Swipe } from "./content-slide";
+import { useContentSlide, useSliding } from "./content-slide";
 import { BarInset, HeaderInset } from "./frame-model";
 import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
 import { PANE_TEXT_SCALE, SNAPSHOT_TEXT, textBottom, TILE_TEXT } from "./snapshot";
-import {
-  EDGE_SWIPE,
-  paneTransition,
-  riseShows,
-  swipeCommits,
-  zoomOutWay,
-  type PaneLeaving,
-} from "./zoom-out";
+import { EDGE_SWIPE, paneTransition, riseShows, zoomOutWay, type PaneLeaving } from "./zoom-out";
 
 type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
 
-/**
- * What the system's zoom takes as a dismissal on iOS: the swipe right from the left edge alone,
- * by the patched expo-router. Unpatched, the zoom leaves by a drag down, a pinch, or a swipe right
- * from anywhere on the screen.
- */
 /**
  * How each platform draws a Pane's text on the whole page: on its screen, and as its Tab's `only`
  * Pane on the canvas.
@@ -66,8 +54,6 @@ function useWayIn() {
     return null;
   }
 }
-
-const EDGE_ONLY = { unstable_dismissalBoundsRect: { fromLeftEdge: EDGE_SWIPE } };
 
 /**
  * Whether `route` is one a tile's link opened, which the system zooms out of the tile and back
@@ -114,8 +100,6 @@ export default function PaneRoute() {
 
   const slide = useContentSlide();
   const header = use(HeaderInset);
-  // The view around the screen, which takes a swipe from the left edge and holds the screen.
-  const held = useRef<EdgeSwipeRef>(null);
 
   // Whether the Workspace took this screen away, and not the person by a swipe.
   const popped = useRef(false);
@@ -212,27 +196,13 @@ export default function PaneRoute() {
   const { height } = useWindowDimensions();
   const named = useRef(false);
   const sample = useRef<{ progress: number; at: number } | null>(null);
-  // The system zooms such a screen out by a swipe from the left edge too, with no word to the
-  // Workspace but the screen starting out unasked. The view around the screen says, as the
-  // finger lifts, whether the swipe was let go short. The stack says so only once the screen is
-  // back, or gone, half a second or more later: Back would stay hidden that long over a canvas
-  // that shows already.
-  usePreventZoomTransitionDismissal(EDGE_ONLY);
-  const swiped = useEffectEvent((phase: "moving" | "back" | "gone") => session.swipe(phase));
+  // The system's zoom takes no gesture on a Pane screen: its drag down and pinch belong to the
+  // terminal, and its swipe from the edge follows some swipes and not others. The one swipe that
+  // leaves the screen is `PaneSwipe`'s, which zooms out every Pane screen the same way.
+  usePreventZoomTransitionDismissal();
   useEffect(() => {
     const starts = navigation.addListener("transitionStart", (event) => {
-      if (event.data.closing) {
-        // A screen another one covers starts out too, no longer in focus by then.
-        if (grows && !popped.current && navigation.isFocused()) {
-          swiped("moving");
-          void held.current?.letGo().then((short) => {
-            if (short) swiped("back");
-            // The Workspace may have taken the screen away, or covered it, since.
-            else if (short === false && !popped.current && navigation.isFocused()) swiped("gone");
-          });
-        }
-        return;
-      }
+      if (event.data.closing) return;
       if (grows) requestAnimationFrame(() => requestAnimationFrame(moving));
       // A screen that comes up from below is named by how far up it is: see `risen`.
       else if (!rises) moving();
@@ -240,13 +210,9 @@ export default function PaneRoute() {
     const ends = navigation.addListener("transitionEnd", (event) => {
       if (!event.data.closing) shownIn();
     });
-    const cancels = navigation.addListener("gestureCancel", () => {
-      if (grows) swiped("back");
-    });
     return () => {
       starts();
       ends();
-      cancels();
     };
   }, [navigation, grows, rises]);
   const risen = useEffectEvent((progress: number) => {
@@ -282,47 +248,26 @@ export default function PaneRoute() {
     return () => wayIn.removeListener(listener);
   }, [rises, wayIn]);
 
-  // A screen the stage's picture takes away has no zoom of the system's to swipe out by. Its
-  // swipe moves a picture of it the same way, over the canvas put under the screen meanwhile.
-  const swipe = useRef<Swipe | null>(null);
-  // The Workspace as it is when the swipe comes to ask of it, some renders after its start.
+  // The Workspace as it is when the swipe reports, some renders after it began.
   const now = useRef(session);
   useEffect(() => {
     now.current = session;
   });
-  const { width } = useWindowDimensions();
-  // A swipe zooms out the screen it began on. Let go after a Tab or a Workspace picked meanwhile
-  // put another Pane's screen or a canvas in its place, it does nothing to that.
-  const zoomOutOwn = () => {
-    const { view, zoomed, zoomOut } = now.current;
-    const own = navigation.isFocused() && view.kind === "tabs" && zoomed?.id === paneId;
-    if (own && !popped.current) zoomOut();
-  };
   const onSwipe = (event: EdgeSwipeEvent) => {
-    // The system's zoom follows the swipe itself, but takes none whose first move is long, as a
-    // quick one's is. Let go far enough, a swipe it did not take zooms out as Zoom Out does.
-    if (way === "system") {
-      const zooms = event.phase === "end" && !event.cancelled && !event.taken;
-      if (zooms && swipeCommits(event, width)) zoomOutOwn();
+    // The Workspace has taken the screen away already, and the swipe is none of its own.
+    if (popped.current) return;
+    if (event.phase === "start") {
+      // A screen another one covers takes no swipe, but stops taking one a render later.
+      if (navigation.isFocused()) now.current.swipe("moving");
       return;
     }
-    if (event.phase === "start") {
-      swipe.current = slide.swipeOut(
-        paneId,
-        { anchor: header, scale: PANE_TEXT_SCALE },
-        { x: event.x, y: event.y },
-        {
-          hold: () => held.current?.hold() ?? Promise.resolve(false),
-          release: (leaves) => held.current?.finish(!leaves) ?? Promise.resolve(),
-          zoomOut: zoomOutOwn,
-          moved: () => now.current.swipe("moving"),
-          back: () => now.current.swipe("back"),
-        },
-      );
-    }
-    if (event.phase === "end") swipe.current?.end(event.cancelled ? null : event);
-    else swipe.current?.drag(event);
-    if (event.phase === "end") swipe.current = null;
+    if (event.held) return now.current.swipe(event.out ? "gone" : "back");
+    // A swipe that could not hold the screen, as its stack was still moving, moved nothing. Let
+    // go far enough, it zooms out the screen it began on as Zoom Out does. Let go after a Tab or
+    // a Workspace picked meanwhile put another screen in its place, it does nothing to that.
+    const { view, zoomed, zoomOut } = now.current;
+    const own = navigation.isFocused() && view.kind === "tabs" && zoomed?.id === paneId;
+    if (event.out && own) zoomOut();
   };
 
   // Told to leave, as another Tab or Workspace is selected, it shows what it leaves for already:
@@ -337,11 +282,12 @@ export default function PaneRoute() {
   const [left, setLeft] = useState(false);
   if (focused && left !== leaves) setLeft(leaves);
   const leaving = focused ? leaves : left;
-  // On top, showing its own Pane, under no state of the Machine's: then it takes the swipe. What
-  // takes the swipe stays around whatever the screen shows, to let go of a screen it holds.
-  const swipes = focused && !leaving && view.kind === "tabs" && !closed;
+  // On top, showing its own Pane, under no state of the Machine's, with no slide's picture over
+  // it: then it takes the swipe. What takes the swipe stays around whatever the screen shows, and
+  // a swipe under way ends as the screen stops taking one.
+  const swipes = focused && !leaving && view.kind === "tabs" && !closed && !isSliding;
   return (
-    <PaneSwipe ref={held} edge={swipes ? EDGE_SWIPE : null} onSwipe={onSwipe}>
+    <PaneSwipe pane={paneId} edge={swipes ? EDGE_SWIPE : null} onSwipe={onSwipe}>
       {leaving && zoomed !== null ? (
         <PaneScreen session={session} pane={zoomed} />
       ) : leaving ? (

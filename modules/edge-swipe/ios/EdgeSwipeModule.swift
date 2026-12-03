@@ -1,6 +1,7 @@
 import ExpoModulesCore
 import RNScreens
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 public class EdgeSwipeModule: Module {
   public func definition() -> ModuleDefinition {
@@ -39,7 +40,8 @@ public class EdgeSwipeModule: Module {
  * by the stack's transition; this one is for a screen that leaves by a picture the app draws.
  *
  * `letGo` is for a screen the system does swipe away: it says how that swipe ends as the finger
- * lifts. The stack says a swipe let go short only once the screen is back, half a second later.
+ * lifts. The stack says a swipe let go short only once the screen is back, half a second later,
+ * and one let go far enough only once the screen is gone, most of a second later.
  * On such a screen this view sees the swipe along with the system, and the swipe's end says
  * whether the system took it: the system's zoom takes no swipe whose first move is some 30 points
  * long, which a quick one's is.
@@ -48,6 +50,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   var edge: Double?
   let onSwipe = EventDispatcher()
   private let pan = UIPanGestureRecognizer()
+  private let fingers = Fingers()
   /// The stack whose pop this view holds, and the screen's view it hides meanwhile.
   private weak var held: RNSScreenStackView?
   private weak var unseen: UIView?
@@ -58,6 +61,9 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     pan.maximumNumberOfTouches = 1
     pan.delegate = self
     addGestureRecognizer(pan)
+    fingers.cancelsTouchesInView = false
+    fingers.delaysTouchesEnded = false
+    addGestureRecognizer(fingers)
   }
 
   func hold() -> Bool {
@@ -82,10 +88,20 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   /// let go short. `nil` with no transition under way.
   func letGo(_ promise: Promise) {
     guard let coordinator = navigation?.transitionCoordinator else { return promise.resolve(nil) }
-    guard coordinator.isInteractive else { return promise.resolve(coordinator.isCancelled) }
-    coordinator.notifyWhenInteractionChanges { context in
+    // The system's zoom counts as interactive until it ends, and reports a swipe's end only to
+    // those who asked before the finger lifted. Asked after, the transition says how it ended.
+    guard coordinator.isInteractive, fingers.down > 0 else {
+      return promise.resolve(coordinator.isCancelled)
+    }
+    var told = false
+    let tell = { (context: UIViewControllerTransitionCoordinatorContext) in
+      if told { return }
+      told = true
       promise.resolve(context.isCancelled)
     }
+    coordinator.notifyWhenInteractionChanges(tell)
+    // The transition's end says so too, should the swipe's end go unreported.
+    coordinator.animate(alongsideTransition: nil, completion: tell)
   }
 
   // A view taken out of the window can no longer be told to let go of the pop it holds.
@@ -174,4 +190,23 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   ) -> Bool {
     (other.view as? UIScrollView)?.panGestureRecognizer != other
   }
+}
+
+/// Counts the fingers on the screen while one is on its view, and recognizes nothing. It stays
+/// possible, so it takes no touch from another recognizer or from the view, and sees every touch
+/// to its end.
+private final class Fingers: UIGestureRecognizer {
+  private(set) var down = 0
+
+  private func count(_ event: UIEvent) {
+    down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? 0
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { count(event) }
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { count(event) }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { count(event) }
+  override func reset() { down = 0 }
+
+  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }

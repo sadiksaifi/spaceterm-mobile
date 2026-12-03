@@ -153,8 +153,28 @@ jest.mock("expo-sqlite/kv-store", () => ({
   default: { getItemSync: () => mockStored, setItem: async () => {} },
 }));
 // The Pane screen and the canvas draw natively; the route's part is reporting itself and leaving.
-jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
-jest.mock("./screen", () => ({ __esModule: true, default: () => null }));
+// `mockPage.shows` is what the Pane route has on its screen: a Pane's page, by its id, or the canvas.
+const mockPage = { shows: null as string | null };
+jest.mock("./pane-screen", () => {
+  const { useEffect } = jest.requireActual<typeof import("react")>("react");
+  return {
+    __esModule: true,
+    default: function MockPaneScreen({ pane }: { pane: { id: string } }) {
+      useEffect(() => void (mockPage.shows = pane.id), [pane.id]);
+      return null;
+    },
+  };
+});
+jest.mock("./screen", () => {
+  const { useEffect } = jest.requireActual<typeof import("react")>("react");
+  return {
+    __esModule: true,
+    default: function MockCanvasScreen() {
+      useEffect(() => void (mockPage.shows = "canvas"), []);
+      return null;
+    },
+  };
+});
 
 function pane(id: string): Pane {
   return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
@@ -320,6 +340,7 @@ beforeEach(() => {
   mockTransitionEnd.clear();
   mockGestureCancel.clear();
   mockBack.held = false;
+  mockPage.shows = null;
   mockLeaving.value = undefined;
   mockLeaving.held = false;
   mockUi.busy = false;
@@ -888,13 +909,49 @@ describe("a swipe from the left edge on a Pane screen its tile opened", () => {
     expect(session.zoomed?.id).toBe("a1");
   });
 
-  it("keeps the Workspace named as a swipe let go far enough takes the screen away", async () => {
+  // The stack takes the route away only once the system's zoom has ended, most of a second after
+  // the finger lifts, with the canvas showing all that time.
+  it("zooms the Tab out, with Back working, as a swipe is let go far enough", async () => {
     await open(tabs, view);
     await startsOut();
     await act(async () => mockEdge.letGo(false));
 
     expect(session.named).toBeNull();
-    expect(mockBack.held).toBe(true);
+    expect(session.zoomed).toBeNull();
+    expect(mockBack.held).toBe(false);
+    // The system moves the screen away: the Workspace takes none.
+    expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps its Pane's page on a screen the swipe has on its way out", async () => {
+    await open(tabs, view);
+    await startsOut();
+    await act(async () => mockEdge.letGo(false));
+    expect(mockPage.shows).toBe("a1");
+  });
+
+  it("stays zoomed out as the Machine lists the Pane again on the screen's way out", async () => {
+    const machine = await open(tabs, view);
+    await startsOut();
+    await act(async () => mockEdge.letGo(false));
+    await act(async () => machine.publish([tab("t1", "a1", "a2")]));
+
+    expect(session.zoomed).toBeNull();
+    expect(mockBack.held).toBe(false);
+    // The stack then takes the route away, which changes nothing.
+    await act(async () => session.onShow(null));
+    expect(session.zoomed).toBeNull();
+    expect(mockBack.held).toBe(false);
+  });
+
+  it("zooms the Tab back in should that screen come back after all", async () => {
+    await open(tabs, view);
+    await startsOut();
+    await act(async () => mockEdge.letGo(false));
+    await comesBack();
+
+    expect(session.zoomed?.id).toBe("a1");
+    expect(mockPage.shows).toBe("a1");
   });
 
   it("names the Pane again once a swipe let go short has brought the screen back", async () => {

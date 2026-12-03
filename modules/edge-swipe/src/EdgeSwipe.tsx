@@ -31,9 +31,10 @@ export type EdgeSwipeRef = {
   finish: (cancelled: boolean) => Promise<void>;
   /**
    * How the system's own swipe on the view's screen ends, as the finger lifts: `true` when it is
-   * let go short and the screen starts back, `false` when the screen leaves. `null` with no
-   * transition of the stack under way. The stack reports a swipe let go short only once the
-   * screen is back in place, about half a second after the lift.
+   * let go short and the screen starts back, `false` when the screen leaves. Asked after the
+   * finger has lifted, it resolves at once. `null` with no transition of the stack under way.
+   * The stack reports either end only once the screen is back in place or gone, half a second
+   * or more after the lift.
    */
   letGo: () => Promise<boolean | null>;
 };

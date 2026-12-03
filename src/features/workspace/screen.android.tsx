@@ -38,6 +38,7 @@ import { ScreenHost } from "@/shared/ui/android/screen-host";
 
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
 import { PaneSnapshot } from "./components/android/pane-snapshot";
+import { PaneKeys } from "./components/pane-keys";
 import { BarInset } from "./frame-model";
 import { paneOpener } from "./open-pane";
 import type ScreenContract from "./screen";
@@ -59,7 +60,13 @@ const MENU_WIDTH = 196;
  * Tab of several as the canvas of their tiles. The frame covers both with the Machine's state
  * while it is not connected.
  */
-export default function CanvasScreen({ session }: { session: WorkspaceSession }) {
+export default function CanvasScreen({
+  session,
+  keys = false,
+}: {
+  session: WorkspaceSession;
+  keys?: boolean;
+}) {
   const { tab, only } = session;
   const inset = use(BarInset);
   const terminal = useTerminalColors();
@@ -80,6 +87,7 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
             <PaneSnapshot screen={session.screens[only.id]} terminal={terminal} scale={1.6} />
           </Box>
         </ScreenHost>
+        <PaneKeys pane={only.id} active={keys} terminal={terminal} />
       </View>
     );
   }

@@ -28,6 +28,7 @@ import { useColors } from "@/shared/theme/colors";
 
 import { CANVAS } from "./canvas";
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
+import { PaneKeys } from "./components/pane-keys";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, HeaderInset } from "./frame-model";
@@ -62,9 +63,15 @@ function zoomAlignment(width: number, height: number, header: number) {
 /**
  * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars, or a
  * Tab of several as the canvas of their tiles. The frame covers both with the Machine's state
- * while it is not connected.
+ * while it is not connected. A Tab of one Pane takes its keys here, as its Pane's screen would.
  */
-export default function CanvasScreen({ session }: { session: WorkspaceSession }) {
+export default function CanvasScreen({
+  session,
+  keys = false,
+}: {
+  session: WorkspaceSession;
+  keys?: boolean;
+}) {
   const { tab, only } = session;
   const inset = use(BarInset);
   const header = use(HeaderInset);
@@ -81,6 +88,7 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
         ]}
       >
         <Snapshot session={session} paneId={only.id} scale={1.6} framed={false} />
+        <PaneKeys pane={only.id} active={keys} terminal={terminal} />
       </View>
     );
   }

@@ -6,6 +6,7 @@ import { StyleSheet, View } from "react-native";
 
 import type { Pane, PaneScreen as Screen } from "@/shared/machines/model";
 
+import { PaneKeys } from "./components/pane-keys";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { BarInset, HeaderInset } from "./frame-model";
 import type PaneScreenContract from "./pane-screen";
@@ -22,10 +23,12 @@ export default function PaneScreen({
   session,
   pane,
   kept,
+  keys = false,
 }: {
   session: WorkspaceSession;
   pane: Pane;
   kept?: Screen;
+  keys?: boolean;
 }) {
   const terminal = useTerminalColors();
   const inset = use(BarInset);
@@ -51,6 +54,7 @@ export default function PaneScreen({
           />
         </ZStack>
       </Host>
+      <PaneKeys pane={pane.id} active={keys} terminal={terminal} />
     </View>
   );
 }

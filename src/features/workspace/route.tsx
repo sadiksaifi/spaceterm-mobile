@@ -52,5 +52,5 @@ export default function CanvasRoute() {
 
   const pane = ahead ?? (focused || session.zoomed?.id !== held?.id ? null : held);
   if (pane !== null) return <PaneScreen session={session} pane={pane} />;
-  return <CanvasScreen session={session} />;
+  return <CanvasScreen session={session} keys={focused && !session.swiping} />;
 }

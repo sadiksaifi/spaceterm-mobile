@@ -91,6 +91,8 @@ const mockParams: Record<string, string> = {
   __internal_expo_router_zoom_transition_screen_id: "pane-route",
 };
 let mockStored: string | null = null;
+// What the saved views last wrote to the device's storage.
+let mockSaved: string | null = null;
 
 jest.mock("expo-router", () => {
   const { useEffect, useSyncExternalStore } = jest.requireActual<typeof import("react")>("react");
@@ -150,31 +152,14 @@ jest.mock("react-native-worklets", () => ({
 }));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
-  default: { getItemSync: () => mockStored, setItem: async () => {} },
+  default: {
+    getItemSync: () => mockStored,
+    setItem: async (_key: string, value: string) => void (mockSaved = value),
+  },
 }));
 // The Pane screen and the canvas draw natively; the route's part is reporting itself and leaving.
-// `mockPage.shows` is what the Pane route has on its screen: a Pane's page, by its id, or the canvas.
-const mockPage = { shows: null as string | null };
-jest.mock("./pane-screen", () => {
-  const { useEffect } = jest.requireActual<typeof import("react")>("react");
-  return {
-    __esModule: true,
-    default: function MockPaneScreen({ pane }: { pane: { id: string } }) {
-      useEffect(() => void (mockPage.shows = pane.id), [pane.id]);
-      return null;
-    },
-  };
-});
-jest.mock("./screen", () => {
-  const { useEffect } = jest.requireActual<typeof import("react")>("react");
-  return {
-    __esModule: true,
-    default: function MockCanvasScreen() {
-      useEffect(() => void (mockPage.shows = "canvas"), []);
-      return null;
-    },
-  };
-});
+jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
+jest.mock("./screen", () => ({ __esModule: true, default: () => null }));
 
 function pane(id: string): Pane {
   return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
@@ -325,7 +310,7 @@ async function open(
     );
   const screen = await render(<>{tree()}</>);
   const rerender = () => act(async () => screen.rerender(<>{tree()}</>));
-  return { ...fake, machineId, rerender };
+  return { ...fake, machineId, rerender, unmount: () => act(async () => screen.unmount()) };
 }
 
 /** Lets the Machine's answers, and a Pane screen's leaving on the next frame, arrive. */
@@ -340,7 +325,6 @@ beforeEach(() => {
   mockTransitionEnd.clear();
   mockGestureCancel.clear();
   mockBack.held = false;
-  mockPage.shows = null;
   mockLeaving.value = undefined;
   mockLeaving.held = false;
   mockUi.busy = false;
@@ -352,6 +336,7 @@ beforeEach(() => {
 
 afterEach(() => {
   mockStored = null;
+  mockSaved = null;
 });
 
 // A Pane screen told to leave asks for its pop on the next frame. A test that ends before that
@@ -911,47 +896,64 @@ describe("a swipe from the left edge on a Pane screen its tile opened", () => {
 
   // The stack takes the route away only once the system's zoom has ended, most of a second after
   // the finger lifts, with the canvas showing all that time.
-  it("zooms the Tab out, with Back working, as a swipe is let go far enough", async () => {
+  it("lets Back work as the finger lifts from a swipe that takes the screen away", async () => {
     await open(tabs, view);
     await startsOut();
     await act(async () => mockEdge.letGo(false));
 
     expect(session.named).toBeNull();
-    expect(session.zoomed).toBeNull();
     expect(mockBack.held).toBe(false);
-    // The system moves the screen away: the Workspace takes none.
+    // The screen is on top until the stack says otherwise, and the Workspace takes none away.
+    expect(session.zoomed?.id).toBe("a1");
     expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+
+    await act(async () => session.onShow(null));
+    expect(session.zoomed).toBeNull();
+    expect(session.named).toBeNull();
+    expect(mockBack.held).toBe(false);
   });
 
-  it("keeps its Pane's page on a screen the swipe has on its way out", async () => {
-    await open(tabs, view);
-    await startsOut();
-    await act(async () => mockEdge.letGo(false));
-    expect(mockPage.shows).toBe("a1");
-  });
-
-  it("stays zoomed out as the Machine lists the Pane again on the screen's way out", async () => {
+  it("keeps the Workspace named as the Machine lists the Pane again on its screen's way out", async () => {
     const machine = await open(tabs, view);
     await startsOut();
     await act(async () => mockEdge.letGo(false));
     await act(async () => machine.publish([tab("t1", "a1", "a2")]));
 
-    expect(session.zoomed).toBeNull();
-    expect(mockBack.held).toBe(false);
-    // The stack then takes the route away, which changes nothing.
-    await act(async () => session.onShow(null));
-    expect(session.zoomed).toBeNull();
+    expect(session.named).toBeNull();
     expect(mockBack.held).toBe(false);
   });
 
-  it("zooms the Tab back in should that screen come back after all", async () => {
+  it("names the Pane again should that screen come back after all", async () => {
     await open(tabs, view);
     await startsOut();
     await act(async () => mockEdge.letGo(false));
     await comesBack();
 
+    expect(session.named?.id).toBe("a1");
     expect(session.zoomed?.id).toBe("a1");
-    expect(mockPage.shows).toBe("a1");
+  });
+
+  // Back shows before the stack has said the screen is gone, and no canvas comes on top of a
+  // Workspace that has left.
+  it("leaves the Tab zoomed out when Back leaves the Workspace on the screen's way out", async () => {
+    const machine = await open(tabs, view);
+    await startsOut();
+    await act(async () => mockEdge.letGo(false));
+    await machine.unmount();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 450)));
+
+    expect(JSON.parse(mockSaved!)[machine.machineId].w.zoom).toEqual({});
+  });
+
+  it("leaves the Tab zoomed in when the Workspace leaves with its Pane screen held or in place", async () => {
+    const machine = await open(tabs, view);
+    await startsOut();
+    await machine.unmount();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 450)));
+
+    // Nothing written leaves the view as it was read.
+    const saved = mockSaved === null ? view : JSON.parse(mockSaved)[machine.machineId].w;
+    expect(saved.zoom).toEqual({ t1: "a1" });
   });
 
   it("names the Pane again once a swipe let go short has brought the screen back", async () => {

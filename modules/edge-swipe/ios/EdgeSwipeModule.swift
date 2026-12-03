@@ -1,7 +1,6 @@
 import ExpoModulesCore
 import RNScreens
 import UIKit
-import UIKit.UIGestureRecognizerSubclass
 
 public class EdgeSwipeModule: Module {
   public func definition() -> ModuleDefinition {
@@ -50,10 +49,11 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   var edge: Double?
   let onSwipe = EventDispatcher()
   private let pan = UIPanGestureRecognizer()
-  private let fingers = Fingers()
   /// The stack whose pop this view holds, and the screen's view it hides meanwhile.
   private weak var held: RNSScreenStackView?
   private weak var unseen: UIView?
+  /// Whether the swipe this view watched has ended with a transition of the stack under way.
+  private var lifted = false
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -61,9 +61,6 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     pan.maximumNumberOfTouches = 1
     pan.delegate = self
     addGestureRecognizer(pan)
-    fingers.cancelsTouchesInView = false
-    fingers.delaysTouchesEnded = false
-    addGestureRecognizer(fingers)
   }
 
   func hold() -> Bool {
@@ -88,20 +85,14 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   /// let go short. `nil` with no transition under way.
   func letGo(_ promise: Promise) {
     guard let coordinator = navigation?.transitionCoordinator else { return promise.resolve(nil) }
-    // The system's zoom counts as interactive until it ends, and reports a swipe's end only to
+    // The system's zoom counts as interactive until it ends, and tells of a swipe's end only
     // those who asked before the finger lifted. Asked after, the transition says how it ended.
-    guard coordinator.isInteractive, fingers.down > 0 else {
+    guard coordinator.isInteractive, !lifted else {
       return promise.resolve(coordinator.isCancelled)
     }
-    var told = false
-    let tell = { (context: UIViewControllerTransitionCoordinatorContext) in
-      if told { return }
-      told = true
+    coordinator.notifyWhenInteractionChanges { context in
       promise.resolve(context.isCancelled)
     }
-    coordinator.notifyWhenInteractionChanges(tell)
-    // The transition's end says so too, should the swipe's end go unreported.
-    coordinator.animate(alongsideTransition: nil, completion: tell)
   }
 
   // A view taken out of the window can no longer be told to let go of the pop it holds.
@@ -120,6 +111,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     case .changed:
       onSwipe(["phase": "move", "dx": moved.x, "dy": moved.y])
     case .ended, .cancelled, .failed:
+      lifted = navigation?.transitionCoordinator != nil
       let speed = pan.velocity(in: self)
       onSwipe([
         "phase": "end", "dx": moved.x, "dy": moved.y, "vx": speed.x, "vy": speed.y,
@@ -167,6 +159,8 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   // MARK: UIGestureRecognizerDelegate
 
   func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    // A new touch is a new swipe, whether or not this view watches it.
+    lifted = false
     guard let edge = edge else { return false }
     return touch.location(in: window).x <= edge
   }
@@ -190,23 +184,4 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   ) -> Bool {
     (other.view as? UIScrollView)?.panGestureRecognizer != other
   }
-}
-
-/// Counts the fingers on the screen while one is on its view, and recognizes nothing. It stays
-/// possible, so it takes no touch from another recognizer or from the view, and sees every touch
-/// to its end.
-private final class Fingers: UIGestureRecognizer {
-  private(set) var down = 0
-
-  private func count(_ event: UIEvent) {
-    down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count ?? 0
-  }
-
-  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { count(event) }
-  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { count(event) }
-  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { count(event) }
-  override func reset() { down = 0 }
-
-  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
-  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }

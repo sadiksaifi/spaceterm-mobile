@@ -812,7 +812,7 @@ describe("a swipe from the left edge on a Pane screen", () => {
 
   it("is taken within the edge, while the screen shows its Pane on top", async () => {
     const machine = await open(tabs, view);
-    expect(mockEdge.edge).toBe(28);
+    expect(mockEdge.edge).toBe(36);
 
     mockNavigation.focused = false;
     await machine.rerender();
@@ -822,7 +822,7 @@ describe("a swipe from the left edge on a Pane screen", () => {
   it("is taken on a screen a split brought in too", async () => {
     mockParams.enter = "right";
     await open(tabs, view);
-    expect(mockEdge.edge).toBe(28);
+    expect(mockEdge.edge).toBe(36);
   });
 
   it("is not taken under the Machine's state", async () => {

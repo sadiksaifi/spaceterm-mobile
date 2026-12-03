@@ -1,17 +1,8 @@
 import { requireNativeView } from "expo";
 import type { ViewProps } from "react-native";
 
-/** The input modes a terminal turns on and off, which change what some keys send. */
-export type TerminalModes = {
-  /** DECCKM: unmodified arrows, Home and End send SS3 sequences. */
-  applicationCursor?: boolean;
-  /** Pasted text comes between the bracketed paste markers. */
-  bracketedPaste?: boolean;
-};
-
 type NativeProps = Pick<ViewProps, "style" | "accessibilityLabel" | "accessibilityHint"> & {
   active?: boolean;
-  modes?: TerminalModes;
   onSend?: (event: { nativeEvent: { bytes: number[] } }) => void;
 };
 
@@ -23,9 +14,10 @@ export type KeyInputProps = Pick<
 > & {
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. Defaults to true. */
   active?: boolean;
-  /** The terminal's input modes, as it last set them. All off if not given. */
-  modes?: TerminalModes;
-  /** The bytes a key sent, as a terminal reads them. */
+  /**
+   * The bytes a key sent, as a terminal reads them, for the echo that stands in for the terminal.
+   * The terminal's own native view takes the bytes, and sets the input modes, without JavaScript.
+   */
   onSend?: (bytes: number[]) => void;
 };
 

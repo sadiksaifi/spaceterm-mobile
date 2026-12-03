@@ -101,6 +101,9 @@ interface RowActions {
   val latches: Latches
   /** A key tapped: sent, or for a modifier, turned on, locked, or off. */
   fun press(key: RowKey)
+  /** A modifier locked, or turned off, at once: for TalkBack, whose double tap is one tap. */
+  fun lock(modifier: KeyModifier)
+  fun turnOff(modifier: KeyModifier)
   /** A held key sent again, as Delete and the stick repeat; its modifiers stay on until `release`. */
   fun hold(key: Key)
   fun release()
@@ -312,6 +315,17 @@ private fun KeyButton(key: RowKey, latch: Latch, actions: RowActions) {
         if (key is RowKey.Toggle) {
           selected = on
           if (latch == Latch.LOCKED) stateDescription = "Locked"
+          // TalkBack's double tap is one activation, so locking has actions of its own.
+          customActions = listOf(
+            CustomAccessibilityAction("Lock") {
+              actions.lock(key.modifier)
+              true
+            },
+            CustomAccessibilityAction("Turn off") {
+              actions.turnOff(key.modifier)
+              true
+            }
+          )
         }
         onClick {
           tap()
@@ -352,13 +366,25 @@ private fun KeyButton(key: RowKey, latch: Latch, actions: RowActions) {
     when (key) {
       is RowKey.Named -> if (key.icon != null) KeyIcon(key.icon) else KeyText(key.text.orEmpty(), 17)
       is RowKey.Text -> KeyText(key.text, 20)
-      is RowKey.Toggle -> KeyIcon(
-        when (key.modifier) {
-          KeyModifier.CONTROL -> R.drawable.key_row_control
-          KeyModifier.OPTION -> R.drawable.key_row_alt
-          KeyModifier.SHIFT -> if (latch == Latch.LOCKED) R.drawable.key_row_shift_lock else R.drawable.key_row_shift
+      is RowKey.Toggle -> {
+        KeyIcon(
+          when (key.modifier) {
+            KeyModifier.CONTROL -> R.drawable.key_row_control
+            KeyModifier.OPTION -> R.drawable.key_row_alt
+            KeyModifier.SHIFT -> if (latch == Latch.LOCKED) R.drawable.key_row_shift_lock else R.drawable.key_row_shift
+          }
+        )
+        // Shift Lock has a symbol of its own; Control and Alt take a bar under theirs, as Caps
+        // Lock's arrow has, so locked reads apart from on.
+        if (latch == Latch.LOCKED && key.modifier != KeyModifier.SHIFT) {
+          Box(
+            Modifier
+              .offset(y = 16.dp)
+              .size(width = 10.dp, height = 2.5.dp)
+              .background(colors.onSurface, CircleShape)
+          )
         }
-      )
+      }
       RowKey.Paste -> KeyIcon(R.drawable.key_row_paste)
     }
   }
@@ -414,7 +440,7 @@ private fun Controls(actions: RowActions) {
 private val BALL = 18.dp
 private const val BALL_LIFT = 1.3f
 private const val SWELL = 1.36f
-/** The ball stays this far inside the well's edge; past there it gives a little and no more. */
+/** The ball stays this far inside the well's edge; past there it gives a little, up to the edge. */
 private val RIM = 4.dp
 private const val GIVE = 0.18f
 /** The ball this far from the middle pushes the stick; back within `REST`, it lets go. */
@@ -446,7 +472,9 @@ private fun Stick(onPush: (Key) -> Unit, onLetGo: (Boolean) -> Unit) {
   val px = remember(density) {
     with(density) {
       object {
-        val reach = (HEIGHT.toPx() / 2 * SWELL) - BALL.toPx() * BALL_LIFT / 2 - RIM.toPx()
+        // From the well as drawn, swollen.
+        val reach = (FILL.toPx() / 2 * SWELL) - BALL.toPx() * BALL_LIFT / 2 - RIM.toPx()
+        val rim = RIM.toPx()
         val push = PUSH.toPx()
         val rest = REST.toPx()
       }
@@ -497,7 +525,8 @@ private fun Stick(onPush: (Key) -> Unit, onLetGo: (Boolean) -> Unit) {
             val finger = change.position - down.position
             val distance = finger.getDistance()
             // Up to the rim the ball sits under the finger; past it, it gives a little.
-            val travel = if (distance <= px.reach) distance else px.reach + (distance - px.reach) * GIVE
+            // Past the rim it stops at the well's edge.
+            val travel = if (distance <= px.reach) distance else minOf(px.reach + (distance - px.reach) * GIVE, px.reach + px.rim)
             offset = if (distance > 0) finger * (travel / distance) else Offset.Zero
             val moved = hypot(offset.x, offset.y)
             val next = when {

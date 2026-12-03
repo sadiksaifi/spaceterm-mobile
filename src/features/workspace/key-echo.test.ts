@@ -23,4 +23,9 @@ describe("echoed", () => {
     const long = echoed("", bytes("a".repeat(150)));
     expect(echoed(long, bytes("b".repeat(20)))).toBe("a".repeat(140) + "b".repeat(20));
   });
+
+  it("never cuts a character in two", () => {
+    const echo = echoed("", bytes("😀" + "a".repeat(159)));
+    expect(echoed(echo, bytes("b"))).toBe("a".repeat(159) + "b");
+  });
 });

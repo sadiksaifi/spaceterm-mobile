@@ -117,6 +117,8 @@ impl Held {
 struct State {
     latches: Latches,
     modes: Modes,
+    /// The modifiers a held key took when it was first sent, which its repeats keep.
+    holding: Option<Held>,
 }
 
 /// The key row's modifiers and the terminal's modes, and the bytes each key sends with them. One
@@ -174,23 +176,35 @@ impl KeyInput {
         bytes
     }
 
-    /// A key sent again and again while it is held, as the stick repeats an arrow. The modifiers
-    /// stay on until `release`.
+    /// A key sent again and again while it is held, as the stick repeats an arrow. The first
+    /// send takes the modifiers that are on, which turn off for other keys, and every repeat
+    /// until `release` keeps them.
     pub fn hold(&self, key: Key) -> Vec<u8> {
-        let state = self.lock();
-        key_bytes(key, state.latches.held(), state.modes)
+        let mut state = self.lock();
+        let held = match state.holding {
+            Some(held) => held,
+            None => {
+                let held = state.latches.held();
+                state.latches.spend();
+                state.holding = Some(held);
+                held
+            }
+        };
+        key_bytes(key, held, state.modes)
     }
 
-    /// A held key let go after it was sent at least once.
+    /// A held key let go. Its modifiers were spent when it was first sent; any turned on since
+    /// stay on for the next key.
     pub fn release(&self) -> Latches {
         let mut state = self.lock();
-        state.latches.spend();
+        state.holding = None;
         state.latches
     }
 
     /// Text from the system keyboard. A single character takes the modifiers; longer text, as
     /// dictation or a suggestion types, goes as it is. Either way the modifiers that were on turn
-    /// off. A line break is Return.
+    /// off. A line break is Return. Longer text with a line break is a paste, as a keyboard's
+    /// clipboard types it, so a shell does not run its lines as they come.
     pub fn type_text(&self, text: String) -> Vec<u8> {
         self.type_with(text, Modifiers::default())
     }
@@ -205,23 +219,33 @@ impl KeyInput {
         match (chars.next(), chars.next()) {
             (Some('\n' | '\r'), None) => key_bytes(Key::Return, held, modes),
             (Some(c), None) => char_bytes(c, held),
-            _ => text.replace('\n', "\r").into_bytes(),
+            _ if text.contains(['\n', '\r']) => paste_bytes(&text, modes),
+            _ => text.into_bytes(),
         }
     }
 
     /// Text pasted from the clipboard: line breaks as Return, between the bracketed paste markers
     /// when the terminal asks for them. It leaves the modifiers as they are.
     pub fn paste(&self, text: String) -> Vec<u8> {
-        let bracketed = self.lock().modes.bracketed_paste;
-        let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
-        if !bracketed {
-            return text.into_bytes();
-        }
-        // Text that held an end marker would end the paste early and run what follows.
-        while text.contains(PASTE_START) || text.contains(PASTE_END) {
-            text = text.replace(PASTE_START, "").replace(PASTE_END, "");
-        }
+        let modes = self.lock().modes;
+        paste_bytes(&text, modes)
+    }
+}
+
+/// Pasted text as xterm sends it by default: tabs and line breaks kept, line breaks as Return,
+/// and every other control character dropped, so a paste cannot interrupt a program, send
+/// escape sequences, or end its own bracket and run what follows.
+fn paste_bytes(text: &str, modes: Modes) -> Vec<u8> {
+    let text: String = text
+        .replace("\r\n", "\r")
+        .chars()
+        .filter(|&c| matches!(c, '\t' | '\n' | '\r') || !c.is_control())
+        .map(|c| if c == '\n' { '\r' } else { c })
+        .collect();
+    if modes.bracketed_paste {
         format!("{PASTE_START}{text}{PASTE_END}").into_bytes()
+    } else {
+        text.into_bytes()
     }
 }
 
@@ -407,9 +431,43 @@ mod tests {
             ..Modes::default()
         });
         assert_eq!(
-            keys.paste("ls\x1b[201~\x1b[20\x1b[201~1~rm".into()),
-            b"\x1b[200~lsrm\x1b[201~"
+            keys.paste("ls\x1b[201~\nrm".into()),
+            b"\x1b[200~ls[201~\rrm\x1b[201~"
         );
+    }
+
+    #[test]
+    fn a_paste_drops_control_characters_but_tabs_and_line_breaks() {
+        let keys = KeyInput::new();
+        assert_eq!(keys.paste("a\tb\x03c\x7f\u{9b}d\r\n".into()), b"a\tbcd\r");
+    }
+
+    #[test]
+    fn longer_typed_text_with_a_line_break_is_a_paste() {
+        let keys = KeyInput::new();
+        keys.set_modes(Modes {
+            bracketed_paste: true,
+            ..Modes::default()
+        });
+        assert_eq!(
+            keys.type_text("ls\npwd".into()),
+            b"\x1b[200~ls\rpwd\x1b[201~"
+        );
+        assert_eq!(keys.type_text("ls".into()), b"ls");
+    }
+
+    #[test]
+    fn a_held_key_takes_the_modifiers_once_and_keeps_them_for_its_repeats() {
+        let keys = KeyInput::new();
+        keys.tap(Modifier::Control);
+        assert_eq!(keys.hold(Key::Right), b"\x1b[1;5C");
+        // Another key while the stick is held does not take Control too.
+        assert_eq!(keys.type_text("c".into()), b"c");
+        assert_eq!(keys.hold(Key::Right), b"\x1b[1;5C");
+        // A modifier turned on during the hold stays for the next key.
+        keys.tap(Modifier::Shift);
+        assert_eq!(keys.release().shift, Latch::On);
+        assert_eq!(keys.hold(Key::Up), b"\x1b[1;2A");
     }
 
     #[test]

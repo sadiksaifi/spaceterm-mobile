@@ -150,8 +150,9 @@ final class Stick: UIView {
   private func follow(_ finger: CGPoint) {
     let distance = hypot(finger.x, finger.y)
     let reach = reach
-    // Up to the rim the ball sits under the finger; past it, it gives a little and no more.
-    let travel = distance <= reach ? distance : reach + (distance - reach) * Self.give
+    // Up to the rim the ball sits under the finger; past it, it gives a little, and stops at the
+    // lens's edge.
+    let travel = distance <= reach ? distance : min(reach + (distance - reach) * Self.give, reach + Self.rim)
     let scale = distance > 0 ? travel / distance : 0
     offset = CGPoint(x: finger.x * scale, y: finger.y * scale)
     aim(direction(of: offset))

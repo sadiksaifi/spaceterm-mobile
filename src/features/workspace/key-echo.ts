@@ -44,6 +44,7 @@ const KEPT = 160;
 
 /** `echo` with what one key sent added to its end. */
 export function echoed(echo: string, bytes: readonly number[]): string {
-  const next = echo + echoText(bytes);
-  return next.length > KEPT ? next.slice(next.length - KEPT) : next;
+  // Counted in code points, so a cut never splits a character's surrogate pair.
+  const next = Array.from(echo + echoText(bytes));
+  return (next.length > KEPT ? next.slice(next.length - KEPT) : next).join("");
 }

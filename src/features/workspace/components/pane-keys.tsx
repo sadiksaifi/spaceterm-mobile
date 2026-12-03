@@ -29,6 +29,8 @@ export function PaneKeys({
   return (
     <View style={[styles.keys, { top: header, bottom: inset }]}>
       <KeyInput
+        // A Pane of its own: another Pane's held modifiers and keyboard do not carry over.
+        key={pane}
         style={styles.fill}
         active={active}
         accessibilityLabel={text.showKeyboard}

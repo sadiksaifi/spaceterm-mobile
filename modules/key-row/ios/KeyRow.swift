@@ -115,6 +115,22 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
       let button = KeyButton(key: key)
       button.pasteTarget = self
       button.addAction(UIAction { [weak self] _ in self?.pressed(key) }, for: .touchUpInside)
+      if case .modifier(let modifier, _) = key {
+        // VoiceOver's double tap is one activation, so locking has actions of its own.
+        button.accessibilityCustomActions = [
+          UIAccessibilityCustomAction(name: "Lock") { [weak self] _ in
+            guard let self else { return false }
+            self.show(self.keys.doubleTap(modifier: modifier))
+            return true
+          },
+          UIAccessibilityCustomAction(name: "Turn off") { [weak self] _ in
+            guard let self, self.keys.latches()[modifier] != .off else { return false }
+            // A tap turns a modifier that is on or locked off.
+            self.show(self.keys.tap(modifier: modifier))
+            return true
+          },
+        ]
+      }
       if case .key(let held, _, _) = key, held == .backspace {
         button.addAction(UIAction { [weak self] _ in self?.hold(held) }, for: .touchDown)
         button.addAction(
@@ -165,7 +181,8 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
     _ = provider.loadObject(ofClass: NSString.self) { [weak self] text, _ in
       guard let text = text as? String, !text.isEmpty else { return }
       DispatchQueue.main.async {
-        guard let self else { return }
+        // Not if the keyboard went down while the clipboard loaded.
+        guard let self, self.window != nil else { return }
         self.send(self.keys.paste(text: text))
       }
     }
@@ -376,6 +393,7 @@ private final class KeyButton: UIControl {
       guard latch != oldValue else { return }
       if case .modifier(.shift, _) = key { symbol.image = shiftImage }
       accessibilityValue = latch == .locked ? "Locked" : nil
+      lockBar.alpha = latch == .locked ? 1 : 0
       paint()
     }
   }
@@ -389,6 +407,8 @@ private final class KeyButton: UIControl {
   private var paste: UIPasteControl?
   private let name = UILabel()
   private let symbol = UIImageView()
+  /** Under a locked modifier's symbol, as under Caps Lock's arrow, so locked reads apart from on. */
+  private let lockBar = UIView()
 
   init(key: RowKey) {
     self.key = key
@@ -410,6 +430,11 @@ private final class KeyButton: UIControl {
       setSymbol(
         modifier == .shift ? shiftImage : UIImage(systemName: modifier == .control ? "control" : "option"))
       accessibilityLabel = label
+      lockBar.isUserInteractionEnabled = false
+      lockBar.backgroundColor = .label
+      lockBar.cornerConfiguration = .capsule()
+      lockBar.alpha = 0
+      addSubview(lockBar)
     case .paste:
       makePaste()
       isAccessibilityElement = false
@@ -506,5 +531,7 @@ private final class KeyButton: UIControl {
     name.frame = bounds
     symbol.frame = bounds
     paste?.frame = fill.frame
+    let under = (symbol.image?.size.height ?? 0) / 2 + 4
+    lockBar.frame = CGRect(x: bounds.midX - 5, y: bounds.midY + under, width: 10, height: 2.5)
   }
 }

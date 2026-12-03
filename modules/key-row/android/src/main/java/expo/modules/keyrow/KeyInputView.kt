@@ -48,6 +48,8 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   var active = true
     set(value) {
       field = value
+      // Unfocusable while inactive, so focus cannot come back to it by itself.
+      isFocusable = value
       if (!value) hideKeyboard()
     }
 
@@ -64,6 +66,10 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   private var row: ComposeView? = null
   /** When each modifier was last turned on by a tap, for a second tap that locks it. */
   private val turnedOn = mutableMapOf<KeyModifier, Long>()
+  /** The keyboard's connection now; an older one sends nothing. */
+  private var connection: Connection? = null
+  /** A hardware keyboard's accent waiting for the letter it goes on. */
+  private var accent = 0
 
   init {
     // Focusable in touch mode only while it has the keyboard: a view that is gives focus back to
@@ -83,7 +89,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 
   private fun hideKeyboard() {
-    inputMethods.hideSoftInputFromWindow(windowToken, 0)
+    if (!hasFocus()) return
     // In touch mode this also clears its focus.
     isFocusableInTouchMode = false
     clearFocus()
@@ -91,12 +97,14 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
 
   override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
     super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
-    if (gainFocus) {
+    if (gainFocus && active) {
       showRow()
     } else {
       removeRow()
-      inputMethods.hideSoftInputFromWindow(windowToken, 0)
+      accent = 0
       isFocusableInTouchMode = false
+      // The keyboard goes down unless focus went to another text field, which keeps it.
+      if (rootView.findFocus()?.onCheckIsTextEditor() != true) inputMethods.hideSoftInputFromWindow(windowToken, 0)
     }
   }
 
@@ -155,6 +163,15 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
     latches = next
   }
 
+  override fun lock(modifier: KeyModifier) {
+    latches = keys.doubleTap(modifier)
+  }
+
+  override fun turnOff(modifier: KeyModifier) {
+    // A tap turns a modifier that is on or locked off.
+    if (latches[modifier] != Latch.OFF) latches = keys.tap(modifier)
+  }
+
   override fun hold(key: Key) = send(keys.hold(key))
 
   override fun release() {
@@ -188,28 +205,65 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       EditorInfo.IME_FLAG_NO_ENTER_ACTION or
       EditorInfo.IME_FLAG_NO_EXTRACT_UI or
       EditorInfo.IME_FLAG_NO_FULLSCREEN
-    return Connection()
+    return Connection().also { connection = it }
   }
 
-  /** Sends what the keyboard types as it types it, and keeps nothing. */
+  /**
+   * Sends what the keyboard types once it is committed, and keeps only text still being
+   * composed, which the keyboard can change or delete before it goes.
+   */
   private inner class Connection : BaseInputConnection(this, true) {
+    private var closed = false
+    private val live get() = !closed && connection === this && active
+
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+      if (!live) return false
       super.commitText(text, newCursorPosition)
       flush()
       return true
     }
 
     override fun finishComposingText(): Boolean {
+      if (!live) return false
       super.finishComposingText()
       flush()
       return true
     }
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-      // Text being composed is still here; past it, each character is one Delete to the terminal.
+      if (!live) return false
+      // Text being composed is here; past it, each character is one Delete to the terminal.
       val kept = editable?.length ?: 0
       super.deleteSurroundingText(beforeLength, afterLength)
-      repeat(beforeLength - kept) { send(keys.press(Key.BACKSPACE)) }
+      repeat((beforeLength - kept).coerceAtLeast(0)) { send(keys.press(Key.BACKSPACE)) }
+      repeat(afterLength.coerceAtLeast(0)) { send(keys.press(Key.FORWARD_DELETE)) }
+      return true
+    }
+
+    // Nothing kept here is past one code point per character that matters to the terminal.
+    override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int) =
+      deleteSurroundingText(beforeLength, afterLength)
+
+    override fun performContextMenuAction(id: Int): Boolean {
+      if (!live) return false
+      if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) paste()
+      return true
+    }
+
+    /** Text still being composed goes with the connection, unsent. */
+    override fun closeConnection() {
+      closed = true
+      editable?.clear()
+      super.closeConnection()
+      if (connection === this) connection = null
+    }
+
+    /** Deletes a character of the text being composed, if there is any, for a Delete key event. */
+    fun deleteComposing(): Boolean {
+      val editable = editable ?: return false
+      if (!live || editable.isEmpty()) return false
+      editable.delete(editable.length - 1, editable.length)
+      if (editable.isEmpty()) removeComposingSpans(editable)
       return true
     }
 
@@ -225,22 +279,43 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   // A hardware keyboard, and the keys the system keyboard sends as key events
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+    if (!active || !hasFocus() || event.isMetaPressed) return super.onKeyDown(keyCode, event)
     if (keyCode == KeyEvent.KEYCODE_PASTE) {
       paste()
       return true
     }
-    if (event.isMetaPressed) return super.onKeyDown(keyCode, event)
     val held = Modifiers(control = event.isCtrlPressed, option = event.isAltPressed, shift = event.isShiftPressed)
+    // A keyboard's Delete takes back text still being composed before it reaches the terminal.
+    if (keyCode == KeyEvent.KEYCODE_DEL && held == Modifiers(false, false, false) && connection?.deleteComposing() == true) {
+      return true
+    }
     NAMED_KEYS[keyCode]?.let { key ->
+      accent = 0
       send(keys.pressWith(key, held))
       return true
     }
-    // The character without Control and Alt, which the terminal applies instead.
-    val char = event.getUnicodeChar(event.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK).inv())
-    if (char == 0 || char and KeyCharacterMap.COMBINING_ACCENT != 0) return super.onKeyDown(keyCode, event)
+    // Right Alt is AltGr where the layout gives it characters of its own, as German's @ on Q;
+    // otherwise Alt is the terminal's Meta, and Control too is applied by the terminal.
+    val noControl = event.metaState and KeyEvent.META_CTRL_MASK.inv()
+    val plain = event.getUnicodeChar(noControl and KeyEvent.META_ALT_MASK.inv())
+    val altGr = if (event.metaState and KeyEvent.META_ALT_RIGHT_ON != 0) event.getUnicodeChar(noControl) else 0
+    val layout = altGr != 0 && altGr != plain
+    var char = if (layout) altGr else plain
+    if (char == 0) return super.onKeyDown(keyCode, event)
+    // An accent waits for the next character, and goes on it where they combine.
+    if (char and KeyCharacterMap.COMBINING_ACCENT != 0) {
+      accent = char and KeyCharacterMap.COMBINING_ACCENT_MASK
+      return true
+    }
+    if (accent != 0) {
+      char = KeyEvent.getDeadChar(accent, char).takeIf { it != 0 } ?: char
+      accent = 0
+    }
     val text = String(Character.toChars(char))
+    val meta = held.option && !layout
     send(
-      if (held.control || held.option) keys.typeWith(text, held.copy(shift = false)) else keys.typeText(text)
+      if (held.control || meta) keys.typeWith(text, Modifiers(control = held.control, option = meta, shift = false))
+      else keys.typeText(text)
     )
     return true
   }

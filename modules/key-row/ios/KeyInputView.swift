@@ -4,8 +4,9 @@ import UIKit
 
 /**
  * What a terminal will take its keys through: a tap raises the system keyboard with the key row
- * over it, and each key, from either, is sent as the bytes a terminal reads. It stands in for the
- * terminal's own view until there is one, which will take this role over.
+ * over it, and each key, from either or a hardware keyboard, is sent as the bytes a terminal
+ * reads. It stands in for the terminal's own view until there is one, which will take this role
+ * over, its keys and modes going to the terminal natively rather than through `onSend`.
  */
 final class KeyInputView: ExpoView, UIKeyInput {
   let onSend = EventDispatcher()
@@ -32,14 +33,25 @@ final class KeyInputView: ExpoView, UIKeyInput {
    * screen, so the keyboard would stay up out of sight and come back without rising.
    */
   private var tapping = false
-  /** The hardware key held now that this view sends itself, and its next repeat. */
-  private var heldKey: UIKeyboardHIDUsage?
+  /** The hardware keys down now that this view sends itself rather than the system's input. */
+  private var handled = Set<UIKeyboardHIDUsage>()
+  /** The last of them, which repeats while held, and its next repeat. */
+  private var heldKey: UIKey?
   private var keyRepeater: Timer?
+  /** The hardware modifiers held now, which a repeat reads as they change. */
+  private var flags: UIKeyModifierFlags = []
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     tap.addTarget(self, action: #selector(tapped))
     addGestureRecognizer(tap)
+  }
+
+  // VoiceOver's activation raises the keyboard as a tap does.
+  override func accessibilityActivate() -> Bool {
+    guard active, !isFirstResponder else { return false }
+    tapped()
+    return true
   }
 
   @objc private func tapped() {
@@ -65,6 +77,7 @@ final class KeyInputView: ExpoView, UIKeyInput {
 
   override func resignFirstResponder() -> Bool {
     stopRepeat()
+    handled.removeAll()
     return super.resignFirstResponder()
   }
 
@@ -107,41 +120,53 @@ final class KeyInputView: ExpoView, UIKeyInput {
    * system's layouts and Option's characters still work, and Command keeps its shortcuts.
    */
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if let event { flags = event.modifierFlags }
     var rest = Set<UIPress>()
     for press in presses {
-      guard let key = press.key, let bytes = Self.bytes(for: key) else {
+      guard let key = press.key, let bytes = Self.bytes(for: key, with: key.modifierFlags) else {
         rest.insert(press)
         continue
       }
+      handled.insert(key.keyCode)
       send(bytes(keys))
-      startRepeat(key.keyCode) { [weak self] in
-        guard let self else { return }
-        self.send(bytes(self.keys))
-      }
+      startRepeat(key)
     }
     if !rest.isEmpty { super.pressesBegan(rest, with: event) }
   }
 
+  override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if let event { flags = event.modifierFlags }
+    super.pressesChanged(presses.filter { !isHandled($0) }, with: event)
+  }
+
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if let event { flags = event.modifierFlags }
     super.pressesEnded(endPresses(presses), with: event)
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+    if let event { flags = event.modifierFlags }
     super.pressesCancelled(endPresses(presses), with: event)
   }
 
-  /** Stops the repeat of a key among `presses` and returns the presses this view did not send. */
+  private func isHandled(_ press: UIPress) -> Bool {
+    press.key.map { handled.contains($0.keyCode) } ?? false
+  }
+
+  /**
+   * Stops the repeat of a key among `presses` and returns the presses this view did not send,
+   * matched by the key that went down, whatever the modifiers are now.
+   */
   private func endPresses(_ presses: Set<UIPress>) -> Set<UIPress> {
     presses.filter { press in
-      guard let key = press.key, Self.bytes(for: key) != nil else { return true }
-      if key.keyCode == heldKey { stopRepeat() }
+      guard let code = press.key?.keyCode, handled.remove(code) != nil else { return true }
+      if code == heldKey?.keyCode { stopRepeat() }
       return false
     }
   }
 
-  /** What `key` sends, if this view sends it rather than the system's text input. */
-  private static func bytes(for key: UIKey) -> ((KeyInput) -> Data)? {
-    let flags = key.modifierFlags
+  /** What `key` sends with `flags` held, if this view sends it rather than the system's input. */
+  private static func bytes(for key: UIKey, with flags: UIKeyModifierFlags) -> ((KeyInput) -> Data)? {
     if flags.contains(.command) { return nil }
     let held = Modifiers(
       control: flags.contains(.control), option: flags.contains(.alternate),
@@ -149,8 +174,14 @@ final class KeyInputView: ExpoView, UIKeyInput {
     if let named = namedKeys[key.keyCode] {
       return { $0.pressWith(key: named, modifiers: held) }
     }
-    let text = key.charactersIgnoringModifiers
-    guard held.control, !text.isEmpty else { return nil }
+    guard held.control else { return nil }
+    // The control character the layout made, as Control-Shift-/ makes 0x7f from ?; otherwise the
+    // key's own character, which the encoder applies Control to.
+    let made = key.characters.unicodeScalars
+    let text =
+      made.count == 1 && made.allSatisfy({ $0.value < 0x20 || $0.value == 0x7f })
+      ? key.characters : key.charactersIgnoringModifiers
+    guard !text.isEmpty else { return nil }
     return { $0.typeWith(text: text, modifiers: held) }
   }
 
@@ -175,17 +206,19 @@ final class KeyInputView: ExpoView, UIKeyInput {
   private static let keyRepeatDelay: TimeInterval = 0.4
   private static let keyRepeatEvery: TimeInterval = 1.0 / 25
 
-  private func startRepeat(_ code: UIKeyboardHIDUsage, _ send: @escaping () -> Void) {
+  private func startRepeat(_ key: UIKey) {
     stopRepeat()
-    heldKey = code
-    scheduleRepeat(after: Self.keyRepeatDelay, send)
+    heldKey = key
+    scheduleRepeat(after: Self.keyRepeatDelay)
   }
 
-  private func scheduleRepeat(after interval: TimeInterval, _ send: @escaping () -> Void) {
+  /** The next repeat, with the modifiers held then; one let go since stops a chord that needs it. */
+  private func scheduleRepeat(after interval: TimeInterval) {
     let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
-      guard let self, self.heldKey != nil else { return }
-      send()
-      self.scheduleRepeat(after: Self.keyRepeatEvery, send)
+      guard let self, let key = self.heldKey else { return }
+      guard let bytes = Self.bytes(for: key, with: self.flags) else { return self.stopRepeat() }
+      self.send(bytes(self.keys))
+      self.scheduleRepeat(after: Self.keyRepeatEvery)
     }
     RunLoop.main.add(timer, forMode: .common)
     keyRepeater = timer

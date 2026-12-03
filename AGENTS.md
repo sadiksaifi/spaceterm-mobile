@@ -36,7 +36,7 @@ modules/                            # Local Expo modules with native code
 ## Documentation
 
 - Document only intent and constraints that code, configuration, or UI cannot express. State facts once; reference their source of truth.
-- Keep plans and validation reports in issues or PRs. Avoid documentation that merely describes the current implementation.
+- Avoid documentation that merely describes the current implementation.
 
 ## Tooling
 

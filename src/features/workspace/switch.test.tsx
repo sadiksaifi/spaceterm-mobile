@@ -56,6 +56,8 @@ jest.mock("expo-sqlite/kv-store", () => ({
 const mockDrawn: string[] = [];
 // What each route draws while another screen is over it.
 const mockUnder: string[] = [];
+// The swipe view around a Pane screen fills behind it with the terminal's background.
+jest.mock("./terminal", () => ({ useTerminalColors: () => ({ background: "#fff" }) }));
 jest.mock("./screen", () => {
   const { useIsFocused } = jest.requireActual<typeof import("expo-router")>("expo-router");
   return {
@@ -102,7 +104,6 @@ jest.mock("./slide-stage", () => {
           stage: null,
           tiles: null,
           canvasShown: () => {},
-          canvasComing: () => {},
           tileDrawn: () => {},
         }}
       >
@@ -235,7 +236,6 @@ const mockSlide: ContentSlide = {
     apply(false);
     moved?.();
   },
-  swipeOut: () => ({ drag: () => {}, end: () => {} }),
 };
 
 function MockProbe() {
@@ -487,8 +487,8 @@ it.each([
 );
 
 // The stack's own swipe back would take a Pane screen away by the animation it came in with, and
-// the zoom's drag down and pinch are blocked for a screen whose gestures are off. The swipe from
-// the left edge is the Workspace's own: see `EDGE_SWIPE`.
+// the zoom's own gestures are blocked for a screen whose gestures are off. The swipe from the left
+// edge is the Workspace's own: see `EDGE_SWIPE`.
 it("keeps the stack's own gestures off every Pane screen, however it came in", async () => {
   const machine = fakeClient();
   await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);

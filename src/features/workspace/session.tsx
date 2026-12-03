@@ -101,7 +101,8 @@ export type WorkspaceSession = {
   headerLeft: HeaderText | null;
   /**
    * Whether Back and the swipe back do nothing: from a tap that zooms in until its Pane screen
-   * starts to move, from Zoom Out until the screen starts out, and while a swipe holds the screen.
+   * starts to move, from Zoom Out until the screen starts out, and while a swipe holds the screen,
+   * until the finger lifts.
    */
   backHeld: boolean;
   /**
@@ -116,6 +117,11 @@ export type WorkspaceSession = {
    * for Zoom Out.
    */
   settled: string | null;
+  /**
+   * Whether a swipe has the Pane screen on top: under the finger, or let go and on its way out.
+   * The screen moves over the canvas as the canvas shows then, so the canvas stays as it is.
+   */
+  swiping: boolean;
   /** Whether the Workspaces sheet is open over the Workspace. */
   sheet: boolean;
   /** Opens the Workspaces sheet, which ends a pending split. */
@@ -168,11 +174,14 @@ export type WorkspaceSession = {
   /** The canvas's screen has come all the way back on top. */
   canvasIn: () => void;
   /**
-   * A swipe from the left edge takes the Pane screen on top away, `moving`, or let go short
-   * starts it `back`. Unlike Zoom Out, the Workspace learns of it from the screen as it moves.
-   * The header names the Workspace while the swipe has the screen, and Back is held.
+   * A swipe from the left edge takes the Pane screen on top away, `moving`; let go short, it
+   * starts the screen `back`; let go far enough, the screen is `gone`. Unlike Zoom Out, the
+   * Workspace learns of it from the screen as it moves. The header names the Workspace from the
+   * swipe's start until the screen is back, and Back is held until the finger lifts. A screen
+   * that is `gone` leaves its stack as the finger lifts, and the stack says so a moment later:
+   * Back shows meanwhile, and nothing else changes.
    */
-  swipe: (phase: "moving" | "back") => void;
+  swipe: (phase: "moving" | "back" | "gone") => void;
   switchTo: (row: WorkspaceRow) => void;
   /** The Worktree submenu of a Workspaces sheet row. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
@@ -195,6 +204,16 @@ export function useWorkspace(): WorkspaceSession {
 }
 
 type Params = { machineId: string; workspaceId: string };
+
+/** A Pane screen a swipe took away, and the Tab it showed in. */
+type SwipedOut = { machineId: string; workspaceId: string; tab: string; pane: string };
+
+/** Zooms the Tab of `out` out of its Pane, unless the Tab has zoomed elsewhere since. */
+function zoomOutOf(views: ReturnType<typeof useSavedViews>, out: SwipedOut) {
+  if (views.get(out.machineId, out.workspaceId).zoom[out.tab] === out.pane) {
+    views.zoom(out.machineId, out.workspaceId, out.tab, null);
+  }
+}
 
 /**
  * A Workspace as a layout: its Tabs, the selected Tab's canvas, and the Pane screens over it, or
@@ -432,8 +451,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const timer = setTimeout(() => setLeaving(null), MOVE_FOR);
     return () => clearTimeout(timer);
   }, [leaving]);
-  // Whether a swipe has the Pane screen on top: until the screen is gone, or let go to stay.
-  const [swiping, setSwiping] = useState(false);
+  // Whether a swipe has the Pane screen on top, `held` under the finger or let go and `leaving`:
+  // until the stack says the screen is gone, or the swipe is let go to stay.
+  const [swiping, setSwiping] = useState<"held" | "leaving" | null>(null);
+  // The zoom a swipe is taking away, until the stack says its screen is gone. The Workspace may
+  // leave first, by the Back that shows meanwhile, and then no canvas comes on top to say so.
+  const swipedOut = useRef<SwipedOut>(null);
+  useEffect(
+    () => () => {
+      if (swipedOut.current !== null) zoomOutOf(views, swipedOut.current);
+    },
+    [views],
+  );
   const leaveZoomed = () => {
     if (zoomed == null) return;
     // Set first: the stage may say at once that nothing will move.
@@ -681,11 +710,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Workspace under another screen waits to be shown again.
   const gone = view.kind === "gone";
   // Back does nothing while a Pane screen tapped open has yet to start in, while one told to zoom
-  // out has yet to start, and while a swipe holds it. The header shows Back as the screen starts
-  // out, and Back works from then on, as the system's own Back does after a zoom out. A second tap
-  // of a double tap on Zoom Out leaves the Workspace by it: a hold that only blocks a tap comes too
-  // late on iOS, which hands the blocked tap to JavaScript some 0.3 s on.
-  const backHeld = !gone && (arriving !== null || waitingOut || swiping);
+  // out has yet to start, and while a swipe holds it under the finger. The header shows Back as
+  // the screen starts out, or as the finger lifts from a swipe that takes it away, and Back works
+  // from then on, as the system's own Back does after a zoom out. A second tap of a double tap on
+  // Zoom Out leaves the Workspace by it: a hold that only blocks a tap comes too late on iOS,
+  // which hands the blocked tap to JavaScript some 0.3 s on.
+  const backHeld = !gone && (arriving !== null || waitingOut || swiping === "held");
   usePreventRemove(backHeld, () => {});
   useFocusEffect(
     useCallback(() => {
@@ -741,7 +771,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // The Machine's state covers a Pane screen too, so the header names the Workspace then.
   const named =
-    !connected || swiping
+    !connected || swiping !== null
       ? null
       : (leavingPane ?? (wanted !== null && wanted.id === arriving?.id ? arriving.over : wanted));
   const pickingSide = zoomed ? null : (picking?.side ?? null);
@@ -796,6 +826,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     backHeld,
     ahead: connected && showing == null ? wanted : null,
     settled,
+    swiping: swiping !== null,
     picking: pickingSide,
     sheet,
     openWorkspaces: () => {
@@ -845,10 +876,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setZoomed(next);
       setSettled((now) => (now === next?.id ? now : null));
       if (next !== null) setLeaving(null);
-      // A swipe that took its screen away left the view, as Zoom Out does. The screen it holds
-      // may report itself again meanwhile, as the Machine lists its Pane anew.
-      if (swiping && next === null) commands.leaveView();
-      if (next?.id !== left?.id) setSwiping(false);
+      if (next?.id !== left?.id) {
+        // The screen a swipe took away is gone, and the Tab it was in zooms out. Another Tab may
+        // show by now, picked on the screen's way out.
+        const out = swipedOut.current;
+        if (out !== null && out.pane === left?.id) zoomOutOf(views, out);
+        setSwiping(null);
+        swipedOut.current = null;
+      }
       if (next === null) {
         setHeld(null);
         setArriving(null);
@@ -882,9 +917,23 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setLeaving((now) => (now?.by === "system" && !now.moving ? { ...now, moving: true } : now)),
     canvasIn: () => setLeaving((now) => (now?.by === "system" ? null : now)),
     swipe: (phase) => {
-      // A Pane screen starts out of the window with its Workspace too, which is no swipe.
-      if (phase === "moving" && !(connected && focused && zoomed != null)) return;
-      setSwiping(phase === "moving");
+      swipedOut.current = null;
+      if (phase === "back") return setSwiping(null);
+      if (phase === "moving") {
+        // A swipe that begins as the Workspace is covered, or with no Pane screen, changes nothing.
+        if (connected && focused && zoomed != null) setSwiping("held");
+        return;
+      }
+      // The swipe leaves the view as Zoom Out does, at once: a split answered before the stack
+      // says the screen is gone would bring its new Pane's screen in over it.
+      commands.leaveView();
+      // Only the swipe the Workspace knows of lets go. What the Workspace shows stays as it is
+      // until the stack says the screen is gone.
+      setSwiping((now) => (now === null ? null : "leaving"));
+      const pane = showingNow.current?.id;
+      if (tab !== null && pane !== undefined) {
+        swipedOut.current = { machineId, workspaceId, tab: tab.id, pane };
+      }
     },
     switchTo: (next) => {
       if (next.key !== key) switchTo(next);

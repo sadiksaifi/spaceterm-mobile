@@ -1,109 +1,21 @@
 diff --git a/build/link/zoom/usePreventZoomTransitionDismissal.ios.js b/build/link/zoom/usePreventZoomTransitionDismissal.ios.js
-index b5533b97e96d950fe0e8aad08115f0d29a26fc7a..f575dad3ae77d21dce6c26ef557053313bd671ec 100644
+index b5533b97e96d950fe0e8aad08115f0d29a26fc7a..64bfe7c9a4c5f6241b73a875ab676f530bbd7a61 100644
 --- a/build/link/zoom/usePreventZoomTransitionDismissal.ios.js
 +++ b/build/link/zoom/usePreventZoomTransitionDismissal.ios.js
-@@ -86,6 +86,9 @@ function usePreventZoomTransitionDismissal(options) {
+@@ -86,6 +86,8 @@ function usePreventZoomTransitionDismissal(options) {
          options?.unstable_dismissalBoundsRect?.maxX,
          options?.unstable_dismissalBoundsRect?.minY,
          options?.unstable_dismissalBoundsRect?.maxY,
-+        options?.unstable_dismissalBoundsRect?.fromLeftEdge,
 +        // The enabler says it is there in an effect of its own, after this hook's first render.
 +        context.hasEnabler,
          context.setDismissalBoundsRect,
          gestureEnabled,
          navigation,
-diff --git a/build/link/zoom/zoom-transition-context.d.ts b/build/link/zoom/zoom-transition-context.d.ts
-index 2b2796d44a5370b13a3dba1bff4af3016651d62b..09d6a22f7a33b802927b355c9814a13535ef89b8 100644
---- a/build/link/zoom/zoom-transition-context.d.ts
-+++ b/build/link/zoom/zoom-transition-context.d.ts
-@@ -27,6 +27,11 @@ export interface DismissalBoundsRect {
-      * Maximum Y coordinate (bottom edge) where dismissal gestures are allowed.
-      */
-     maxY?: number;
-+    /**
-+     * Allows one dismissal gesture alone: one finger that lands within this many points of the
-+     * screen's left edge and moves right more than up or down. The other bounds are not read.
-+     */
-+    fromLeftEdge?: number;
- }
- export interface ZoomTransitionTargetContextValueType {
-     identifier: string | null;
-diff --git a/ios/LinkPreview/LinkPreviewNativeModule.swift b/ios/LinkPreview/LinkPreviewNativeModule.swift
-index b1ace2316f403c35783dc9c2ca9d23d5de544018..a10b0fe28e972984db874d1739856bf453d7ddda 100644
---- a/ios/LinkPreview/LinkPreviewNativeModule.swift
-+++ b/ios/LinkPreview/LinkPreviewNativeModule.swift
-@@ -216,4 +216,7 @@ struct DismissalBoundsRect: Record {
-   @Field var maxX: Double?
-   @Field var minY: Double?
-   @Field var maxY: Double?
-+  // A dismissal gesture begins only as one finger that landed within this many points of the
-+  // screen's left edge and moves right more than up or down: the swipe back from the edge.
-+  @Field var fromLeftEdge: Double?
- }
 diff --git a/ios/LinkPreview/LinkZoomTransition.swift b/ios/LinkPreview/LinkZoomTransition.swift
-index d4ea49ff7fd57d1e2324d8fba3fbdb11168097cd..3e30365a86a3f41c298474c78766ec64729167cd 100644
+index d4ea49ff7fd57d1e2324d8fba3fbdb11168097cd..52acc24435037a86c67bb459d041bdea7ae97379 100644
 --- a/ios/LinkPreview/LinkZoomTransition.swift
 +++ b/ios/LinkPreview/LinkZoomTransition.swift
-@@ -1,6 +1,7 @@
- import ExpoModulesCore
- import RNScreens
- import UIKit
-+import UIKit.UIGestureRecognizerSubclass
- 
- class LinkSourceInfo {
-   var alignment: CGRect?
-@@ -275,6 +276,27 @@ class LinkZoomTransitionAlignmentRectDetector: LinkZoomExpoView {
-   }
- }
- 
-+/// Notes where a touch lands on the zoomed screen, and how many fingers follow it, and recognizes
-+/// nothing. The zoom's dismissal gestures say where they are once recognized, which is some
-+/// points on from where the finger landed, and not how many fingers they have.
-+class TouchLanding: UIGestureRecognizer {
-+  private(set) var x: CGFloat?
-+  private(set) var fingers = 0
-+
-+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-+    // It stays possible, so the system never resets it: a touch with no other down starts over.
-+    let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count
-+    if (down ?? 0) <= touches.count {
-+      x = touches.first?.location(in: nil).x
-+      fingers = 0
-+    }
-+    fingers += touches.count
-+  }
-+
-+  override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
-+  override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
-+}
-+
- class LinkZoomTransitionEnabler: LinkZoomExpoView {
-   var zoomTransitionSourceIdentifier: String = ""
-   var dismissalBoundsRect: DismissalBoundsRect? {
-@@ -346,7 +368,22 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
-         // Only set up interactiveDismissShouldBegin when dismissalBoundsRect is set
-         // If dismissalBoundsRect is nil, don't set the callback - iOS uses default behavior
-         if let rect = self.dismissalBoundsRect {
-+          var landing: TouchLanding?
-+          if rect.fromLeftEdge != nil, let screen = controller.viewIfLoaded {
-+            landing = screen.gestureRecognizers?.lazy.compactMap { $0 as? TouchLanding }.first
-+            if landing == nil {
-+              let added = TouchLanding()
-+              added.cancelsTouchesInView = false
-+              added.delaysTouchesEnded = false
-+              screen.addGestureRecognizer(added)
-+              landing = added
-+            }
-+          }
-           options.interactiveDismissShouldBegin = { context in
-+            if let edge = rect.fromLeftEdge {
-+              guard let landing, let x = landing.x, landing.fingers == 1 else { return false }
-+              return x <= edge && context.velocity.dx > abs(context.velocity.dy)
-+            }
-             let location = context.location
-             // Check each optional bound independently
-             if let minX = rect.minX, location.x < minX { return false }
-@@ -356,7 +393,7 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
+@@ -356,7 +356,7 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
              return true
            }
          }
@@ -112,7 +24,7 @@ index d4ea49ff7fd57d1e2324d8fba3fbdb11168097cd..3e30365a86a3f41c298474c78766ec64
            let sourceInfo = sourceRepository?.getSource(
              identifier: identifier
            )
-@@ -364,13 +401,22 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
+@@ -364,13 +364,22 @@ class LinkZoomTransitionEnabler: LinkZoomExpoView {
            if let linkPreviewView = view as? NativeLinkPreviewView {
              view = linkPreviewView.directChild
            }

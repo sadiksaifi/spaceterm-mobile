@@ -22,6 +22,7 @@ import { Link, useNavigation, type NativeStackNavigationProp } from "expo-router
 import { use, useEffect, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
+import { EdgeSwipeTarget } from "@/modules/edge-swipe";
 import type { SplitSide } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
 
@@ -87,7 +88,10 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
     <CanvasView
       key={tab.id}
       tab={tab}
-      covered={session.settled}
+      // A swipe may move the Pane screen over a picture of the canvas from before the screen came
+      // in. So the canvas does not scroll to the Pane's tile under a swipe: it scrolls once the
+      // swipe is let go short, and never under a screen that leaves.
+      covered={session.swiping ? null : session.settled}
       onEmpty={() => session.pickSplit(null)}
       renderTile={(props) => (
         <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />
@@ -202,12 +206,15 @@ function Tile({
     return () => clearTimeout(timer);
   }, [touch]);
   const size = { width: tile.width, height: snapshotHeight };
-  // A Pane screen that came in another way than from this tile zooms out into it all the same.
+  // A Pane screen that came in another way than from this tile zooms out into it all the same,
+  // and so does one a swipe takes away, which finds the tile by the Pane.
   const target = useZoomTarget(pane.id);
   const drawn = useTileDrawn(pane.id);
   const snapshot = (
     <View ref={target} style={size}>
-      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden onDrawn={drawn} />
+      <EdgeSwipeTarget name={pane.id} style={styles.fill}>
+        <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden onDrawn={drawn} />
+      </EdgeSwipeTarget>
     </View>
   );
   // The system hides the zoom's source while it zooms, so a copy under it keeps the tile in place:

@@ -1,52 +1,36 @@
 import { requireNativeView } from "expo";
-import type { Ref } from "react";
-import type { ViewProps } from "react-native";
+import type { ColorValue, ViewProps } from "react-native";
 
 /**
- * A swipe as it goes: where the touch landed in the view, then how far it has moved from there,
- * then how far and how fast as it lifts. `cancelled` says the system took the touch away, and
- * `taken` that a swipe of the system's own moves the view's stack as this one ends.
+ * A swipe as the view reports it. `start`: the view holds its screen, whose picture follows the
+ * finger over the screen under it. `end`, as the finger lifts: `out` says the swipe was let go far
+ * or fast enough to take the screen away. A `held` screen is on its way by then, gone or back into
+ * place, with nothing left to ask of it. A swipe that could hold nothing reports no `start`, and
+ * its `end` leaves what `out` does to the app.
  */
-export type EdgeSwipeEvent =
-  | { phase: "start"; x: number; y: number; dx: number; dy: number }
-  | { phase: "move"; dx: number; dy: number }
-  | {
-      phase: "end";
-      dx: number;
-      dy: number;
-      vx: number;
-      vy: number;
-      cancelled: boolean;
-      taken: boolean;
-    };
-
-export type EdgeSwipeRef = {
-  /**
-   * Starts the pop of the screen the view is in and holds it at its start: the screen under it is
-   * put in the window, under this one, and stays until `finish`. Resolves `false`, and starts
-   * nothing, with no screen under it or a transition under way.
-   */
-  hold: () => Promise<boolean>;
-  /** Ends the pop `hold` started: the screen leaves at once, or stays when `cancelled`. */
-  finish: (cancelled: boolean) => Promise<void>;
-  /**
-   * How the system's own swipe on the view's screen ends, as the finger lifts: `true` when it is
-   * let go short and the screen starts back, `false` when the screen leaves. `null` with no
-   * transition of the stack under way. The stack reports a swipe let go short only once the
-   * screen is back in place, about half a second after the lift.
-   */
-  letGo: () => Promise<boolean | null>;
-};
+export type EdgeSwipeEvent = { phase: "start" } | { phase: "end"; held: boolean; out: boolean };
 
 /**
- * Its children, and a swipe right that starts within `edge` points of the screen's left edge.
- * With no `edge` it takes no swipe. It reports the swipe and takes it from nothing but a scroll
- * inside it: a swipe of the system's own on the same screen goes on. iOS only.
+ * Its children, and the swipe right that starts within `edge` points of the screen's left edge,
+ * which takes the screen the view is in back to the one under it. With no `edge` it takes no
+ * swipe. The view moves the screen itself, natively: a picture of the screen follows the finger,
+ * then shrinks into the `EdgeSwipeTarget` named `target`, or fades with none on screen, or springs
+ * back when the swipe is let go short. The part of the screen from `anchor` points down, at one
+ * `scale`th of its size, lands on the target, over `fill` where the target is larger. iOS only.
  */
 export const EdgeSwipe = requireNativeView<
   ViewProps & {
-    ref?: Ref<EdgeSwipeRef>;
     edge?: number;
+    target?: string;
+    anchor?: number;
+    scale?: number;
+    fill?: ColorValue;
     onSwipe?: (event: { nativeEvent: EdgeSwipeEvent }) => void;
   }
->("SpaceTermEdgeSwipe");
+>("SpaceTermEdgeSwipe", "EdgeSwipeView");
+
+/** Its children, as the view a screen swiped away by an `EdgeSwipe` with this `name` lands on. */
+export const EdgeSwipeTarget = requireNativeView<ViewProps & { name: string }>(
+  "SpaceTermEdgeSwipe",
+  "EdgeSwipeTargetView",
+);

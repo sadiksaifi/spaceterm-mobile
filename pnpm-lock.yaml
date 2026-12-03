@@ -7,7 +7,7 @@ settings:
 patchedDependencies:
   '@expo/ui': ddd384aeddbef38f157ae492a15af73c8d374d1ad840d4b5637660d8fb22c017
   expo-device: 2d45c2ffb2215a7fb50b81d40775519f5b371f054046b78ab8f3b17402c7152d
-  expo-router: c273c08954ee98845fc692c27360b69ec707b11243674bc2f171c34e6e43bf72
+  expo-router: ccd0a4aafa9d036c49f8f428ca4cc33c3267b820f507c7463dc00d4b07907c77
   expo-sqlite: c418d66208c735f989bfbbd2249b99d6dda60534ef659cbac976c3715c8e4917
   react-native-screens: 2e000ce1127181326758464f3b627c869e325f856ae2bbf444cfbc154ebc8e2a
 
@@ -65,7 +65,7 @@ importers:
         version: 58.0.5(expo@58.0.25)(react@19.3.0)
       expo-router:
         specifier: ~58.0.31
-        version: 58.0.31(patch_hash=c273c08954ee98845fc692c27360b69ec707b11243674bc2f171c34e6e43bf72)(119bf8b635a0a648580bbb9bd60147e5)
+        version: 58.0.31(patch_hash=ccd0a4aafa9d036c49f8f428ca4cc33c3267b820f507c7463dc00d4b07907c77)(119bf8b635a0a648580bbb9bd60147e5)
       expo-splash-screen:
         specifier: ~58.0.14
         version: 58.0.14(expo@58.0.25)(supports-color@8.1.1)(typescript@6.0.3)
@@ -5739,7 +5739,7 @@ snapshots:
       wrap-ansi: 7.0.0
       ws: 8.23.0
     optionalDependencies:
-      expo-router: 58.0.31(patch_hash=c273c08954ee98845fc692c27360b69ec707b11243674bc2f171c34e6e43bf72)(119bf8b635a0a648580bbb9bd60147e5)
+      expo-router: 58.0.31(patch_hash=ccd0a4aafa9d036c49f8f428ca4cc33c3267b820f507c7463dc00d4b07907c77)(119bf8b635a0a648580bbb9bd60147e5)
       react-native: 0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1)
     transitivePeerDependencies:
       - '@expo/dom-webview'
@@ -6032,7 +6032,7 @@ snapshots:
       react: 19.3.0
     optionalDependencies:
       '@expo/metro-runtime': 58.0.17(@expo/log-box@58.0.15)(expo@58.0.25)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
-      expo-router: 58.0.31(patch_hash=c273c08954ee98845fc692c27360b69ec707b11243674bc2f171c34e6e43bf72)(119bf8b635a0a648580bbb9bd60147e5)
+      expo-router: 58.0.31(patch_hash=ccd0a4aafa9d036c49f8f428ca4cc33c3267b820f507c7463dc00d4b07907c77)(119bf8b635a0a648580bbb9bd60147e5)
       react-dom: 19.3.0(react@19.3.0)
     transitivePeerDependencies:
       - supports-color
@@ -7893,7 +7893,7 @@ snapshots:
       '@expo/modules-macros-win32-arm64': 0.33.0
       '@expo/modules-macros-win32-x64': 0.33.0
 
-  expo-router@58.0.31(patch_hash=c273c08954ee98845fc692c27360b69ec707b11243674bc2f171c34e6e43bf72)(119bf8b635a0a648580bbb9bd60147e5):
+  expo-router@58.0.31(patch_hash=ccd0a4aafa9d036c49f8f428ca4cc33c3267b820f507c7463dc00d4b07907c77)(119bf8b635a0a648580bbb9bd60147e5):
     dependencies:
       '@expo/log-box': 58.0.15(@expo/dom-webview@58.0.2)(expo@58.0.25)(react-native@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@expo/metro-runtime': 58.0.17(@expo/log-box@58.0.15)(expo@58.0.25)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(@react-native/metro-config@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)

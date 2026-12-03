@@ -14,43 +14,310 @@ public class EdgeSwipeModule: Module {
         view.edge = edge
       }
 
-      AsyncFunction("hold") { (view: EdgeSwipeView) -> Bool in
-        view.hold()
-      }.runOnQueue(.main)
+      Prop("target") { (view: EdgeSwipeView, target: String?) in
+        view.target = target
+      }
 
-      AsyncFunction("finish") { (view: EdgeSwipeView, cancelled: Bool) in
-        view.finish(cancelled: cancelled)
-      }.runOnQueue(.main)
+      Prop("anchor") { (view: EdgeSwipeView, anchor: Double?) in
+        view.anchor = anchor ?? 0
+      }
 
-      AsyncFunction("letGo") { (view: EdgeSwipeView, promise: Promise) in
-        view.letGo(promise)
-      }.runOnQueue(.main)
+      Prop("scale") { (view: EdgeSwipeView, scale: Double?) in
+        view.scale = max(scale ?? 1, 0.01)
+      }
+
+      Prop("fill") { (view: EdgeSwipeView, fill: UIColor?) in
+        view.fill = fill
+      }
+    }
+
+    View(EdgeSwipeTargetView.self) {
+      Prop("name") { (view: EdgeSwipeTargetView, name: String?) in
+        view.name = name
+      }
     }
   }
 }
 
+/// Where the screen an `EdgeSwipeView` swipes away lands: the view that goes by the swipe's `target`.
+class EdgeSwipeTargetView: ExpoView {
+  private static let all = NSHashTable<EdgeSwipeTargetView>.weakObjects()
+  var name: String?
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    Self.all.add(self)
+  }
+
+  /// The view named `name` that shows inside `host`.
+  static func named(_ name: String, in host: UIView) -> EdgeSwipeTargetView? {
+    all.allObjects.first { $0.name == name && $0.window != nil && $0.isDescendant(of: host) }
+  }
+}
+
+/// How the page is drawn on its way: see `Flight`.
+private enum Look {
+  /// How much smaller the page is once a swipe has crossed the screen, as the system's zoom has it.
+  static let shrink: CGFloat = 0.65
+  /// How dark the screen under the page is as the swipe holds it, as the system draws it.
+  static let dim: CGFloat = 0.26
+  /// The page's corners while it is held, about the screen's own, and its target's.
+  static let heldCorner: CGFloat = 55
+  static let landedCorner: CGFloat = 16
+  /// How long the page takes to come under the finger, which has moved by the time it can follow.
+  static let grip: CFTimeInterval = 0.1
+  /// The system's zoom out, measured on iOS 26: a critically damped spring of about 25 rad/s.
+  static let spring = (mass: CGFloat(1), stiffness: CGFloat(625), damping: CGFloat(50))
+  /// The landed page fades over its target, and a page with no target on screen fades where it is.
+  static let landedFade: TimeInterval = 0.12
+  static let fade: TimeInterval = 0.2
+  /// How long after a screen zooms in it shows whole, though its stack still moves for longer.
+  static let settles: CFTimeInterval = 0.3
+}
+
+/// Which touches start a swipe, and when a swipe let go takes the screen away.
+private enum Rule {
+  /// Points a second. A swipe let go faster than this goes where it is heading: on, or back.
+  static let flick: CGFloat = 300
+  /// The part of the screen's width past which a swipe let go slower takes the screen away.
+  static let far: CGFloat = 0.35
+
+  /// How many times as fast up or down as right a touch may move and still start a swipe. A
+  /// thumb swings up as it starts across: of 56 swipes measured on a phone, 14 started faster
+  /// up than right, the steepest 1.8 times.
+  static let steep: CGFloat = 4
+
+  static func begins(speed: CGPoint) -> Bool {
+    speed.x > 0 && abs(speed.y) <= speed.x * steep
+  }
+
+  static func leaves(moved: CGFloat, speed: CGFloat, width: CGFloat) -> Bool {
+    if speed > flick { return true }
+    if speed < -flick { return false }
+    return moved > width * far
+  }
+}
+
+/// The picture of a swiped screen over the screen under it, in a view of the screen's size.
+private final class Flight: UIView {
+  private var floor: UIImageView?
+  private let shade = UIView()
+  private let clip = UIView()
+  private let picture = UIImageView()
+  private let size: CGSize
+
+  /// `floor` is a picture of the screen under for the page to move over while that screen
+  /// cannot be shown itself: where it goes, and the color that shows through it. Until
+  /// `dropFloor`, it hides the screen the page is a picture of, and no touch reaches that screen.
+  init(
+    frame: CGRect, image: UIImage, fill: UIColor?,
+    floor: (image: UIImage, place: CGRect, backdrop: UIColor)?
+  ) {
+    size = frame.size
+    super.init(frame: frame)
+    isUserInteractionEnabled = floor != nil
+    if let floor = floor {
+      let view = UIImageView(image: floor.image)
+      view.backgroundColor = floor.backdrop
+      view.frame = floor.place
+      addSubview(view)
+      self.floor = view
+    }
+    shade.backgroundColor = .black
+    shade.alpha = 0
+    shade.frame = bounds
+    clip.backgroundColor = fill
+    clip.clipsToBounds = true
+    clip.layer.cornerCurve = .continuous
+    clip.layer.cornerRadius = Look.heldCorner
+    clip.frame = bounds
+    picture.image = image
+    // Scaled about its top-left corner, which is what a hold and a landing place.
+    picture.layer.anchorPoint = .zero
+    picture.bounds = bounds
+    picture.center = .zero
+    addSubview(shade)
+    addSubview(clip)
+    clip.addSubview(picture)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  /// The page where a swipe that landed at `start` and has moved `moved` holds it, `grip` of the
+  /// way from its own place: smaller the further right, with the point touched under the finger.
+  func hold(start: CGPoint, moved: CGPoint, grip: CGFloat) {
+    let dx = max(0, moved.x)
+    let scale = 1 - Look.shrink * min(1, size.width > 0 ? dx / size.width : 0)
+    let held = 1 + (scale - 1) * grip
+    let x = (start.x + dx - start.x * scale) * grip
+    let y = (start.y + moved.y - start.y * scale) * grip
+    clip.frame = CGRect(x: x, y: y, width: size.width * held, height: size.height * held)
+    picture.transform = CGAffineTransform(scaleX: held, y: held)
+    shade.alpha = Look.dim * grip
+  }
+
+  /// How fast the page's middle moves under a finger that moves at `speed` from `start`.
+  func speed(start: CGPoint, finger speed: CGPoint) -> CGPoint {
+    guard size.width > 0 else { return speed }
+    let shrinks = Look.shrink / size.width
+    return CGPoint(
+      x: speed.x * (1 + shrinks * (start.x - size.width / 2)),
+      y: speed.y + speed.x * shrinks * (start.y - size.height / 2))
+  }
+
+  /// Springs the page from where it is held, moving at `speed`, back whole into its place.
+  func back(speed: CGPoint, then done: @escaping () -> Void) {
+    spring(to: bounds, speed: speed, shape: {
+      self.picture.transform = .identity
+    }, then: done)
+  }
+
+  /// Springs the page into `tile`: the part of it from `anchor` down, at one `scale`th of its
+  /// size, lands on the tile, and then fades over it.
+  func land(
+    on tile: CGRect, anchor: CGFloat, scale: CGFloat, speed: CGPoint, then done: @escaping () -> Void
+  ) {
+    spring(to: tile, speed: speed, shape: {
+      self.clip.layer.cornerRadius = Look.landedCorner
+      self.picture.center = CGPoint(x: 0, y: -anchor / scale)
+      self.picture.transform = CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)
+    }, then: {
+      UIView.animate(withDuration: Look.landedFade, animations: { self.clip.alpha = 0 }) { _ in done() }
+    })
+  }
+
+  /// Fades the page where it is held.
+  func fade(then done: @escaping () -> Void) {
+    UIView.animate(
+      withDuration: Look.fade,
+      animations: {
+        self.clip.alpha = 0
+        self.shade.alpha = 0
+      }, completion: { _ in done() })
+  }
+
+  /// The screen under shows itself from here.
+  func dropFloor() {
+    floor?.removeFromSuperview()
+    floor = nil
+    isUserInteractionEnabled = false
+  }
+
+  /// The page's middle keeps the finger's speed as it is let go. Its size starts from rest.
+  private func spring(
+    to rect: CGRect, speed: CGPoint, shape: @escaping () -> Void, then done: @escaping () -> Void
+  ) {
+    let from = clip.center
+    let to = CGPoint(x: rect.midX, y: rect.midY)
+    let part = { (speed: CGFloat, way: CGFloat) -> CGFloat in
+      abs(way) < 1 ? 0 : max(-40, min(40, speed / way))
+    }
+    let moving = CGVector(dx: part(speed.x, to.x - from.x), dy: part(speed.y, to.y - from.y))
+    let timing = { (speed: CGVector) in
+      UISpringTimingParameters(
+        mass: Look.spring.mass, stiffness: Look.spring.stiffness, damping: Look.spring.damping,
+        initialVelocity: speed)
+    }
+    var left = 2
+    let landed: (UIViewAnimatingPosition) -> Void = { _ in
+      left -= 1
+      if left == 0 { done() }
+    }
+    let place = UIViewPropertyAnimator(duration: 0, timingParameters: timing(moving))
+    place.addAnimations { self.clip.center = to }
+    place.addCompletion(landed)
+    let size = UIViewPropertyAnimator(duration: 0, timingParameters: timing(.zero))
+    size.addAnimations {
+      self.clip.bounds.size = rect.size
+      self.shade.alpha = 0
+      shape()
+    }
+    size.addCompletion(landed)
+    place.startAnimation()
+    size.startAnimation()
+  }
+}
+
 /**
- * Its children, and a swipe right that starts within `edge` points of the screen's left edge,
- * reported from its start to its end. It decides nothing: what the swipe does is the app's.
+ * Its children, and the swipe right that starts within `edge` points of the screen's left edge,
+ * which takes the screen this view is in back to the one under it.
  *
- * `hold` starts the pop of the screen this view is in and holds it at its start, with the screen
- * hidden, so the screen under it shows in the window for as long. `finish` ends that pop, or
- * takes it back and shows the screen again. The system's own swipe back moves the screen itself,
- * by the stack's transition; this one is for a screen that leaves by a picture the app draws.
+ * The swipe is this view's from its start to its end, on the main thread. As it starts, a picture
+ * of this screen follows the finger over the screen under it. Let go far or fast enough, the
+ * screen leaves its stack and the picture shrinks into the `EdgeSwipeTargetView` named `target`.
+ * Let go short, the picture springs back. `onSwipe` says each of these as it happens, so nothing
+ * of the swipe waits for JavaScript.
  *
- * `letGo` is for a screen the system does swipe away: it says how that swipe ends as the finger
- * lifts. The stack says a swipe let go short only once the screen is back, half a second later.
- * On such a screen this view sees the swipe along with the system, and the swipe's end says
- * whether the system took it: the system's zoom takes no swipe whose first move is some 30 points
- * long, which a quick one's is.
+ * What shows under the picture is the stack's own pop, held open, which puts the screen under in
+ * the window. A stack cannot start a pop while a transition of its own is still under way, as it
+ * is for most of a second after a zoom in, long after the zoom looks over. The picture then moves
+ * over a picture of the screen under, and the pop comes once the stack is at rest, with the
+ * screen still held or already let go.
  */
 class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
-  var edge: Double?
+  var edge: Double? {
+    // A swipe under way ends as the view stops taking one.
+    didSet { if edge == nil, pan.state == .began || pan.state == .changed { cancel() } }
+  }
+  var target: String?
+  var anchor: Double = 0
+  var scale: Double = 1
+  var fill: UIColor?
   let onSwipe = EventDispatcher()
   private let pan = UIPanGestureRecognizer()
-  /// The stack whose pop this view holds, and the screen's view it hides meanwhile.
-  private weak var held: RNSScreenStackView?
-  private weak var unseen: UIView?
+
+  /// A screen a swipe has taken: its stack, the screen it hides, and that screen's picture.
+  private final class Hold {
+    let stack: RNSScreenStackView
+    let navigation: UINavigationController
+    let screen: UIView
+    let controller: UIViewController
+    /// The screen under, and where its top-left corner is in the picture's view.
+    let under: UIView
+    let place: CGPoint
+    let flight: Flight
+    let start: CGPoint
+    var since: CFTimeInterval?
+    /// Whether the stack's pop is held open, and the zoom the system would take the screen away
+    /// by, put back should the screen stay.
+    var taken = false
+    var zoom: UIViewController.Transition?
+    /// Once the finger has lifted, whether the screen goes.
+    var leaves: Bool?
+    /// What the picture of a screen that goes waits for before it goes too: to be on its
+    /// target, and the pop to be over.
+    var finishing = false
+    var landed = false
+    var popped = false
+
+    init(
+      stack: RNSScreenStackView, navigation: UINavigationController, screen: UIView,
+      controller: UIViewController, under: UIView, place: CGPoint, flight: Flight, start: CGPoint
+    ) {
+      self.stack = stack
+      self.navigation = navigation
+      self.screen = screen
+      self.controller = controller
+      self.under = under
+      self.place = place
+      self.flight = flight
+      self.start = start
+    }
+  }
+  private var hold: Hold?
+  private var ticks: CADisplayLink?
+  /// Counts the swipes, so what a swipe left waiting finds out whether it is still the one.
+  private var swipe = 0
+  /// When the view came into the window, with its screen.
+  private var shown: CFTimeInterval = 0
+  /// The screen under as it showed when this one came in over it, kept while the stack still
+  /// moves this one in. The stack shows the screen under out of place meanwhile, and takes it
+  /// out of the window after.
+  private var floor: UIImage?
+  /// The view's picture, taken as a touch lands at the edge, for the swipe it may become.
+  private var ready: (image: UIImage, at: CFTimeInterval)?
+  /// How many fingers were down as the last touch landed.
+  private var fingers = 1
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -60,59 +327,306 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     addGestureRecognizer(pan)
   }
 
-  func hold() -> Bool {
-    guard held == nil, let stack = stack, let navigation = navigation,
-      navigation.viewControllers.count > 1, navigation.transitionCoordinator == nil
-    else { return false }
-    held = stack
-    unseen = navigation.topViewController?.viewIfLoaded
-    stack.startScreenTransition()
-    unseen?.alpha = 0
-    return true
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard window != nil else { return }
+    shown = CACurrentMediaTime()
+    pictureUnder()
   }
 
-  func finish(cancelled: Bool) {
-    if cancelled { unseen?.alpha = 1 }
-    unseen = nil
-    held?.finishScreenTransition(cancelled)
-    held = nil
-  }
-
-  /// Resolves as the finger lifts from the stack's interactive transition: whether the swipe was
-  /// let go short. `nil` with no transition under way.
-  func letGo(_ promise: Promise) {
-    guard let coordinator = navigation?.transitionCoordinator else { return promise.resolve(nil) }
-    guard coordinator.isInteractive else { return promise.resolve(coordinator.isCancelled) }
-    coordinator.notifyWhenInteractionChanges { context in
-      promise.resolve(context.isCancelled)
+  /// Pictures the screen under the one this view has just come in with, before the stack moves it.
+  private func pictureUnder() {
+    floor = nil
+    guard let navigation = navigation, navigation.viewControllers.count > 1,
+      let screen = navigation.topViewController?.viewIfLoaded, isDescendant(of: screen),
+      let under = navigation.viewControllers[navigation.viewControllers.count - 2].viewIfLoaded,
+      under.window != nil
+    else { return }
+    floor = Self.picture(of: under, sharp: false)
+    // Kept for one pass of the run loop at least: the stack may not have said yet that it moves.
+    DispatchQueue.main.async { [weak self] in
+      Self.atRest(navigation) { self?.floor = nil }
     }
   }
 
-  // A view taken out of the window can no longer be told to let go of the pop it holds.
+  // A view taken out of the window can no longer let go of the screen it holds.
   override func willMove(toWindow newWindow: UIWindow?) {
     super.willMove(toWindow: newWindow)
-    if newWindow == nil, held != nil { finish(cancelled: true) }
+    guard newWindow == nil, let held = hold else { return }
+    hold = nil
+    stopTicks()
+    held.leaves = false
+    held.flight.removeFromSuperview()
+    if held.taken { Self.stay(held) }
+    onSwipe(["phase": "end", "held": true, "out": false])
   }
 
   @objc private func swiped() {
-    let moved = pan.translation(in: self)
     switch pan.state {
     case .began:
+      swipe += 1
       cancelTouches()
-      let now = pan.location(in: self)
-      onSwipe(["phase": "start", "x": now.x - moved.x, "y": now.y - moved.y, "dx": moved.x, "dy": moved.y])
+      begin()
     case .changed:
-      onSwipe(["phase": "move", "dx": moved.x, "dy": moved.y])
+      follow()
     case .ended, .cancelled, .failed:
       let speed = pan.velocity(in: self)
-      onSwipe([
-        "phase": "end", "dx": moved.x, "dy": moved.y, "vx": speed.x, "vy": speed.y,
-        "cancelled": pan.state != .ended,
-        "taken": navigation?.transitionCoordinator?.initiallyInteractive ?? false,
-      ])
+      let moved = pan.translation(in: self)
+      let leaves = pan.state == .ended
+        && Rule.leaves(moved: moved.x, speed: speed.x, width: bounds.width)
+      ready = nil
+      guard let held = hold else {
+        return onSwipe(["phase": "end", "held": false, "out": leaves])
+      }
+      hold = nil
+      stopTicks()
+      held.leaves = leaves
+      onSwipe(["phase": "end", "held": true, "out": leaves])
+      let flying = held.flight.speed(start: held.start, finger: speed)
+      if leaves { leave(held, speed: flying) } else { goBack(held, speed: flying) }
     default:
       break
     }
+  }
+
+  /// Takes the screen for the swipe that has begun: its picture is under the finger from here.
+  private func begin() {
+    guard let navigation = navigation, let stack = stack else { return }
+    let screens = navigation.viewControllers
+    guard screens.count > 1, let controller = navigation.topViewController,
+      let screen = controller.viewIfLoaded, isDescendant(of: screen),
+      let host = navigation.viewIfLoaded, let under = screens[screens.count - 2].viewIfLoaded
+    else { return }
+    // With the stack still moving, the screen under shows as the picture taken of it, once this
+    // screen has come in far enough to be pictured whole itself. Only a screen that zooms in has
+    // that picture: the stack moves it for a second, over a screen that stays as pictured. Under
+    // a screen a split brings in, the canvas has yet to draw the tile the swipe lands on.
+    var floor: UIImage?
+    if navigation.transitionCoordinator != nil {
+      let wait = Look.settles - (CACurrentMediaTime() - shown)
+      if wait <= 0, controller.preferredTransition != nil { floor = self.floor }
+      guard floor != nil else { return retry(navigation, in: wait) }
+    }
+    let fresh = ready.flatMap { CACurrentMediaTime() - $0.at < 1 ? $0.image : nil }
+    ready = nil
+    guard let image = fresh ?? Self.picture(of: self) else { return }
+    let moved = pan.translation(in: self)
+    let now = pan.location(in: self)
+    let frame = convert(bounds, to: host)
+    let place = CGPoint(x: -frame.minX, y: -frame.minY)
+    let whole = CGRect(origin: place, size: host.bounds.size)
+    let flight = Flight(
+      frame: frame, image: image, fill: fill,
+      floor: floor.map { ($0, whole, Self.backdrop(of: host)) })
+    host.addSubview(flight)
+    let held = Hold(
+      stack: stack, navigation: navigation, screen: screen, controller: controller, under: under,
+      place: place, flight: flight, start: CGPoint(x: now.x - moved.x, y: now.y - moved.y))
+    hold = held
+    Self.take(held)
+    let link = CADisplayLink(target: Ticks(self), selector: #selector(Ticks.tick))
+    link.add(to: .main, forMode: .common)
+    ticks = link
+    onSwipe(["phase": "start"])
+  }
+
+  /// Begins again once the screen can be taken: in `wait` seconds, or with the stack at rest.
+  private func retry(_ navigation: UINavigationController, in wait: CFTimeInterval) {
+    let waiting = swipe
+    let again = { [weak self] in
+      guard let self = self, self.swipe == waiting, self.hold == nil,
+        self.pan.state == .began || self.pan.state == .changed
+      else { return }
+      self.begin()
+    }
+    if wait > 0 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: again)
+    } else {
+      Self.atRest(navigation, again)
+    }
+  }
+
+  /// Holds the stack's pop open for the screen `held` has, now or once the stack is at rest.
+  private static func take(_ held: Hold) {
+    atRest(held.navigation) {
+      // Let go short meanwhile, the screen stays, and there is nothing to hold.
+      guard !held.taken, held.leaves != false else { return }
+      guard held.navigation.topViewController === held.controller, held.screen.window != nil else {
+        // The screen left another way meanwhile.
+        held.popped = true
+        return settle(held)
+      }
+      // UIKit asks the stack for no animator of its own when it zooms, and a zoom cannot be held.
+      held.zoom = held.controller.preferredTransition
+      held.controller.preferredTransition = nil
+      held.stack.startScreenTransition()
+      held.screen.alpha = 0
+      held.taken = true
+      whenStarted(held) {
+        held.flight.dropFloor()
+        if held.leaves == true { finish(held) }
+      }
+    }
+  }
+
+  /// Puts the picture where the finger holds it. It comes under the finger over a few frames,
+  /// counted from the first frame after the hold, which is the one that drew the screen under it.
+  fileprivate func follow(at time: CFTimeInterval? = nil) {
+    guard let held = hold else { return }
+    if held.since == nil, let time = time { held.since = time }
+    let passed = held.since.map { (time ?? CACurrentMediaTime()) - $0 } ?? 0
+    let part = CGFloat(min(1, max(0, passed / Look.grip)))
+    // Eases out: fast at first, as the finger is already ahead.
+    let grip = 1 - (1 - part) * (1 - part) * (1 - part)
+    held.flight.hold(start: held.start, moved: pan.translation(in: self), grip: grip)
+    if part >= 1 { stopTicks() }
+  }
+
+  private func stopTicks() {
+    ticks?.invalidate()
+    ticks = nil
+  }
+
+  /// The swipe was let go far enough: the screen goes, and its picture lands on the target.
+  private func leave(_ held: Hold, speed: CGPoint) {
+    let flight = held.flight
+    let (target, anchor, scale) = (self.target, CGFloat(self.anchor), CGFloat(self.scale))
+    let land = {
+      let tile = target.flatMap { EdgeSwipeTargetView.named($0, in: held.navigation.view) }
+      let rect = tile.flatMap { Self.place(of: $0, in: held.under) }?
+        .offsetBy(dx: held.place.x, dy: held.place.y)
+      let done = {
+        held.landed = true
+        Self.settle(held)
+      }
+      if let rect = rect, rect.width > 0, rect.height > 0, rect.intersects(flight.bounds) {
+        flight.land(on: rect, anchor: anchor, scale: scale, speed: speed, then: done)
+      } else {
+        flight.fade(then: done)
+      }
+    }
+    // A screen not yet taken has its picture over one of the screen under, whose target is in
+    // the window still. Its pop comes with the stack at rest: see `take`.
+    guard held.taken else { return land() }
+    // A flick is let go before UIKit has put the screen under in the window, and its picture
+    // stays where it is held until the target is there to land on.
+    Self.whenStarted(held) {
+      land()
+      Self.finish(held)
+    }
+  }
+
+  /// Ends the pop `held` holds open: the screen is gone.
+  private static func finish(_ held: Hold) {
+    guard !held.finishing else { return }
+    held.finishing = true
+    held.stack.finishScreenTransition(false)
+    // The screen is gone with the pop. Shown again before that, it would be over the picture.
+    afterTransition(held.navigation) {
+      held.screen.alpha = 1
+      held.popped = true
+      settle(held)
+    }
+  }
+
+  /// Takes away the picture of a screen that has gone, once it has landed and the screen under
+  /// shows in its place.
+  private static func settle(_ held: Hold) {
+    if held.landed, held.popped { held.flight.removeFromSuperview() }
+  }
+
+  /// The swipe was let go short: the picture goes back, and then the screen stays.
+  private func goBack(_ held: Hold, speed: CGPoint) {
+    held.flight.back(speed: speed) {
+      held.flight.removeFromSuperview()
+      if held.taken { Self.stay(held) }
+    }
+  }
+
+  /// Shows the screen again and takes its pop back.
+  private static func stay(_ held: Hold) {
+    held.screen.alpha = 1
+    whenStarted(held) {
+      held.stack.finishScreenTransition(true)
+      afterTransition(held.navigation) {
+        if held.controller.preferredTransition == nil {
+          held.controller.preferredTransition = held.zoom
+        }
+      }
+    }
+  }
+
+  /// Runs `block` once UIKit has started the pop `held` asked for: the screen under is in the
+  /// window. In every run measured UIKit had started it by the time the ask returned. A pop told
+  /// to end before it starts would stay open for good, so one UIKit put off is waited for.
+  private static func whenStarted(_ held: Hold, tries: Int = 0, _ block: @escaping () -> Void) {
+    if held.under.window != nil || tries >= 20 { return block() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) {
+      whenStarted(held, tries: tries + 1, block)
+    }
+  }
+
+  /// Where `view` is laid out in `host`, a view over it. The stack moves the screen under by
+  /// its layers while a transition is under way, which the views' own conversion would count in.
+  private static func place(of view: UIView, in host: UIView) -> CGRect? {
+    var rect = view.bounds
+    var each = view
+    while each !== host {
+      guard let above = each.superview else { return nil }
+      rect.origin.x += each.frame.minX - each.bounds.minX
+      rect.origin.y += each.frame.minY - each.bounds.minY
+      each = above
+    }
+    return rect
+  }
+
+  /// The color that shows through `view`, whose screens draw no background of their own.
+  private static func backdrop(of view: UIView) -> UIColor {
+    var each: UIView? = view
+    while let now = each {
+      if let color = now.layer.backgroundColor, color.alpha >= 1 { return UIColor(cgColor: color) }
+      each = now.superview
+    }
+    return .systemBackground
+  }
+
+  private static func afterTransition(
+    _ navigation: UINavigationController, _ block: @escaping () -> Void
+  ) {
+    guard let coordinator = navigation.transitionCoordinator else { return block() }
+    coordinator.animate(alongsideTransition: nil) { _ in block() }
+  }
+
+  /// Runs `block` with no transition of the stack's under way: now, or once those that are have
+  /// ended. The stack counts a transition as under way until the pass of the run loop that ends
+  /// it is over.
+  private static func atRest(_ navigation: UINavigationController, _ block: @escaping () -> Void) {
+    guard let coordinator = navigation.transitionCoordinator else { return block() }
+    coordinator.animate(alongsideTransition: nil) { _ in
+      DispatchQueue.main.async { atRest(navigation, block) }
+    }
+  }
+
+  /// Ends the swipe under way as one the system took away.
+  private func cancel() {
+    pan.isEnabled = false
+    pan.isEnabled = true
+  }
+
+  /// A view's pixels as they show now. The render server's own copy (`snapshotView`) shares the
+  /// surfaces SwiftUI draws into, so text drawn after shows in it, misplaced. A picture not
+  /// `sharp` has fewer pixels than the screen and takes less time, for what shows dimmed and
+  /// briefly.
+  private static func picture(of view: UIView, sharp: Bool = true) -> UIImage? {
+    let bounds = view.bounds
+    guard bounds.width > 0, bounds.height > 0 else { return nil }
+    var whole = false
+    let format = UIGraphicsImageRendererFormat.preferred()
+    if !sharp { format.scale = min(format.scale, 2) }
+    let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+      whole = view.drawHierarchy(in: bounds, afterScreenUpdates: false)
+    }
+    return whole ? image : nil
   }
 
   /// Ends the touch for React Native's views, as the stack does for its own swipe back: a press
@@ -150,15 +664,33 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
 
   // MARK: UIGestureRecognizerDelegate
 
+  // UIKit asks this once for the event that brings a touch, before it asks about the touch.
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive event: UIEvent) -> Bool {
+    let down = event.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }
+    fingers = down?.count ?? 1
+    return true
+  }
+
   func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-    guard let edge = edge else { return false }
-    return touch.location(in: window).x <= edge
+    // Two fingers pinch or drag, which is the terminal's, wherever they land: the touch at the
+    // edge starts no swipe then. A swipe that has begun goes on under the finger it began with.
+    guard fingers <= 1 else {
+      if pan.state == .possible { cancel() }
+      return false
+    }
+    guard let edge = edge, touch.location(in: window).x <= edge else { return false }
+    // The picture a swipe needs takes a few frames to draw, which a touch that has just landed
+    // has to spare and a swipe that has begun does not.
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, self.hold == nil, let image = Self.picture(of: self) else { return }
+      self.ready = (image, CACurrentMediaTime())
+    }
+    return true
   }
 
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
     guard recognizer == pan else { return super.gestureRecognizerShouldBegin(recognizer) }
-    let speed = pan.velocity(in: self)
-    return speed.x > abs(speed.y)
+    return Rule.begins(speed: pan.velocity(in: self))
   }
 
   // A swipe from the edge comes before a scroll inside the screen, as the system's own does.
@@ -168,10 +700,24 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     (other.view as? UIScrollView)?.panGestureRecognizer == other
   }
 
-  // The system's own swipe on the screen goes on with this one, which only watches it then.
+  // It takes the touch from nothing else: the system's own gestures on a screen that takes
+  // this swipe are off, and React Native's touches are ended as the swipe begins.
   func gestureRecognizer(
     _ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
   ) -> Bool {
     (other.view as? UIScrollView)?.panGestureRecognizer != other
+  }
+}
+
+/// Calls its view each frame without keeping it: a display link keeps its target.
+private final class Ticks: NSObject {
+  private weak var view: EdgeSwipeView?
+
+  init(_ view: EdgeSwipeView) {
+    self.view = view
+  }
+
+  @objc func tick(_ link: CADisplayLink) {
+    view?.follow(at: link.targetTimestamp)
   }
 }

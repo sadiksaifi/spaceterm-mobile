@@ -126,7 +126,7 @@ final class KeyInputView: ExpoView, UIKeyInput {
    * system's layouts and Option's characters still work, and Command keeps its shortcuts.
    */
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    if let event { flags = event.modifierFlags }
+    observe(event)
     var rest = Set<UIPress>()
     for press in presses {
       guard let key = press.key, let bytes = Self.bytes(for: key, with: key.modifierFlags) else {
@@ -141,18 +141,30 @@ final class KeyInputView: ExpoView, UIKeyInput {
   }
 
   override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    if let event { flags = event.modifierFlags }
+    observe(event)
     super.pressesChanged(presses.filter { !isHandled($0) }, with: event)
   }
 
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    if let event { flags = event.modifierFlags }
+    observe(event)
     super.pressesEnded(endPresses(presses), with: event)
   }
 
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    if let event { flags = event.modifierFlags }
+    observe(event)
     super.pressesCancelled(endPresses(presses), with: event)
+  }
+
+  /** The modifiers held now. A held key that typed a character stops repeating as soon as they
+   * change, even if they change back before its next repeat. */
+  private func observe(_ event: UIPressesEvent?) {
+    guard let event else { return }
+    flags = event.modifierFlags
+    if let key = heldKey, Self.namedKeys[key.keyCode] == nil,
+      flags.intersection(Self.chordFlags) != heldFlags
+    {
+      stopRepeat()
+    }
   }
 
   private func isHandled(_ press: UIPress) -> Bool {

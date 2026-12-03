@@ -213,6 +213,9 @@ internal fun KeyRow(actions: RowActions) {
     Modifier
       .fillMaxWidth()
       .then(if (imeVisible) Modifier else Modifier.background(colors.surface))
+      // A touch between the controls stops here rather than reaching what the row covers, as the
+      // pill bar's tabs while it is docked over them.
+      .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
       .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
       .padding(start = side, end = side, top = ABOVE, bottom = if (imeVisible) BELOW else DOCKED_BELOW)
       .height(HEIGHT),

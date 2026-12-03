@@ -1,5 +1,5 @@
-import { use, useState } from "react";
-import { Platform, StyleSheet, Text, View } from "react-native";
+import { type ComponentRef, use, useRef, useState } from "react";
+import { Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 
 import { KeyInput } from "@/modules/key-row";
 import type { TerminalColors } from "@/shared/preferences/model";
@@ -43,8 +43,15 @@ export function PaneKeys({
   );
 }
 
-/** The line of what the keys sent. It shows once a key has been sent. */
+/** The echo grows with the text size up to this much, and shows at most `LINES` lines of it. */
+const LARGEST = 1.5;
+const LINES = 3;
+const LINE = 18;
+
+/** What the keys sent, its latest lines. It shows once a key has been sent. */
 function KeyEcho({ echo, terminal }: { echo: string; terminal: TerminalColors }) {
+  const { fontScale } = useWindowDimensions();
+  const lines = useRef<ComponentRef<typeof ScrollView>>(null);
   if (echo === "") return null;
   return (
     <View
@@ -54,7 +61,19 @@ function KeyEcho({ echo, terminal }: { echo: string; terminal: TerminalColors })
         { backgroundColor: terminal.background, borderColor: terminal.foreground },
       ]}
     >
-      <Text style={[styles.text, { color: terminal.foreground }]}>{echo}</Text>
+      {/* Kept at its end, so lines past `LINES` go off the top. Text measures to fit the height it
+      is given, so only a scroll view lets it run past. */}
+      <ScrollView
+        ref={lines}
+        scrollEnabled={false}
+        showsVerticalScrollIndicator={false}
+        style={{ maxHeight: LINES * LINE * Math.min(fontScale, LARGEST) }}
+        onContentSizeChange={() => lines.current?.scrollToEnd({ animated: false })}
+      >
+        <Text maxFontSizeMultiplier={LARGEST} style={[styles.text, { color: terminal.foreground }]}>
+          {echo}
+        </Text>
+      </ScrollView>
     </View>
   );
 }
@@ -72,5 +91,9 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  text: { fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", fontSize: 13, lineHeight: 18 },
+  text: {
+    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+    fontSize: 13,
+    lineHeight: LINE,
+  },
 });

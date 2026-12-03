@@ -167,7 +167,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
 
   override fun press(key: RowKey) {
     when (key) {
-      is RowKey.Named -> send(keys.press(key.key))
+      is RowKey.Named -> if (!deletesComposing(key.key)) send(keys.press(key.key))
       is RowKey.Text -> send(keys.typeText(key.text))
       is RowKey.Toggle -> toggle(key.modifier)
       RowKey.Paste -> paste()
@@ -195,8 +195,11 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
 
   override fun hold(): (Key) -> Unit {
     val hold = keys.beginHold()
-    return { key -> send(hold.send(key)) }
+    return { key -> if (!deletesComposing(key)) send(hold.send(key)) }
   }
+
+  /** The row's Delete takes back text still being composed before it reaches the terminal. */
+  private fun deletesComposing(key: Key) = key == Key.BACKSPACE && connection?.deleteComposing() == true
 
   override fun letGo() {
     latches = keys.latches()
@@ -270,16 +273,28 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       return true
     }
 
-    /** The text kept here before and after the cursor, measured by `size`. */
+    /**
+     * The text kept here that a surrounding delete can take, measured by `size`: before and after
+     * the selection and the text being composed, which such a delete leaves as it is.
+     */
     private fun around(size: (CharSequence) -> Int): Pair<Int, Int> {
       val editable = editable ?: return 0 to 0
-      val start = Selection.getSelectionStart(editable).takeIf { it >= 0 } ?: editable.length
-      val end = Selection.getSelectionEnd(editable).takeIf { it >= 0 } ?: editable.length
-      return size(editable.subSequence(0, minOf(start, end))) to size(editable.subSequence(maxOf(start, end), editable.length))
+      val ends = listOf(
+        Selection.getSelectionStart(editable),
+        Selection.getSelectionEnd(editable),
+        getComposingSpanStart(editable),
+        getComposingSpanEnd(editable)
+      ).filter { it >= 0 }.ifEmpty { listOf(editable.length) }
+      return size(editable.subSequence(0, ends.min())) to size(editable.subSequence(ends.max(), editable.length))
     }
 
-    /** Past the text kept here, each character deleted is one Delete to the terminal. */
+    /**
+     * Past the text kept here, each character deleted is one Delete to the terminal. A keyboard
+     * asking for more than a few words is clearing its field, as some keyboards' Clear does with
+     * every character there is, which is not the terminal's to lose.
+     */
     private fun deleteSent(before: Int, after: Int) {
+      if (before > MOST_DELETED || after > MOST_DELETED) return
       repeat(before.coerceAtLeast(0)) { send(keys.press(Key.BACKSPACE)) }
       repeat(after.coerceAtLeast(0)) { send(keys.press(Key.FORWARD_DELETE)) }
     }
@@ -294,13 +309,21 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       textAttribute: android.view.inputmethod.TextAttribute?
     ): Boolean {
       if (!live) return false
+      // Only text kept here can be replaced; what has gone to the terminal stays as it went.
+      val kept = editable?.length ?: 0
+      if (minOf(start, end) < 0 || maxOf(start, end) > kept) return false
       super.replaceText(start, end, text, newCursorPosition, textAttribute)
       flush()
       return true
     }
 
-    // Key events from a keyboard that has lost this view go nowhere.
-    override fun sendKeyEvent(event: KeyEvent): Boolean = live && super.sendKeyEvent(event)
+    // Handled here at once rather than queued, where a key could reach a view that took focus
+    // meanwhile. Key events from a keyboard that has lost this view go nowhere.
+    override fun sendKeyEvent(event: KeyEvent): Boolean {
+      if (!live) return false
+      dispatchKeyEvent(event)
+      return true
+    }
 
     override fun performContextMenuAction(id: Int): Boolean {
       if (!live) return false
@@ -324,6 +347,14 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       val at = Selection.getSelectionEnd(editable).takeIf { it >= 0 } ?: editable.length
       if (at > 0) editable.delete(Character.offsetByCodePoints(editable, at, -1), at)
       if (editable.isEmpty()) removeComposingSpans(editable)
+      // The keyboard learns the text it is composing changed, and starts over from it.
+      inputMethods.updateSelection(
+        this@KeyInputView,
+        Selection.getSelectionStart(editable),
+        Selection.getSelectionEnd(editable),
+        getComposingSpanStart(editable),
+        getComposingSpanEnd(editable)
+      )
       return true
     }
 
@@ -389,6 +420,9 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   private companion object {
     /** Two taps on a modifier this close together, in milliseconds, lock it. */
     const val DOUBLE_TAP = 350L
+
+    /** The most characters past its own text a keyboard deletes as keys to the terminal. */
+    const val MOST_DELETED = 64
 
     val NAMED_KEYS = mapOf(
       KeyEvent.KEYCODE_ESCAPE to Key.ESCAPE,

@@ -88,7 +88,10 @@ export default function CanvasScreen({ session }: { session: WorkspaceSession })
     <CanvasView
       key={tab.id}
       tab={tab}
-      covered={session.settled}
+      // A swipe may move the Pane screen over a picture of the canvas from before the screen came
+      // in. So the canvas does not scroll to the Pane's tile under a swipe: it scrolls once the
+      // swipe is let go short, and never under a screen that leaves.
+      covered={session.swiping ? null : session.settled}
       onEmpty={() => session.pickSplit(null)}
       renderTile={(props) => (
         <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />

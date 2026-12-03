@@ -117,6 +117,11 @@ export type WorkspaceSession = {
    * for Zoom Out.
    */
   settled: string | null;
+  /**
+   * Whether a swipe has the Pane screen on top: under the finger, or let go and on its way out.
+   * The screen moves over the canvas as the canvas shows then, so the canvas stays as it is.
+   */
+  swiping: boolean;
   /** Whether the Workspaces sheet is open over the Workspace. */
   sheet: boolean;
   /** Opens the Workspaces sheet, which ends a pending split. */
@@ -817,6 +822,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     backHeld,
     ahead: connected && showing == null ? wanted : null,
     settled,
+    swiping: swiping !== null,
     picking: pickingSide,
     sheet,
     openWorkspaces: () => {

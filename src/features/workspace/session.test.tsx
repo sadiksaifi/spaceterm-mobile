@@ -837,6 +837,7 @@ describe("a swipe from the left edge on a Pane screen", () => {
     await holds();
 
     expect(session.named).toBeNull();
+    expect(session.swiping).toBe(true);
     expect(mockBack.held).toBe(true);
     // The Workspace took no screen away: the swipe may still be let go short.
     expect(mockNavigation.dispatch).not.toHaveBeenCalled();
@@ -860,6 +861,7 @@ describe("a swipe from the left edge on a Pane screen", () => {
     await lifts(false);
 
     expect(session.named?.id).toBe("a1");
+    expect(session.swiping).toBe(false);
     expect(session.zoomed?.id).toBe("a1");
     expect(mockBack.held).toBe(false);
     expect(mockNavigation.dispatch).not.toHaveBeenCalled();
@@ -873,6 +875,7 @@ describe("a swipe from the left edge on a Pane screen", () => {
     await lifts(true);
 
     expect(session.named).toBeNull();
+    expect(session.swiping).toBe(true);
     expect(mockBack.held).toBe(false);
     // The screen is on top until the stack says otherwise, and the Workspace takes none away.
     expect(session.zoomed?.id).toBe("a1");

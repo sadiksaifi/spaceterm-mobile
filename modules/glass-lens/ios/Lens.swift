@@ -3,39 +3,70 @@ import UIKit
 import os
 
 /**
- * The held highlight, drawn as a lens of clear glass over the capsule. It shows the names under
- * it sharp and larger. Its rim looks past its own edge, so names bend and split into colors
- * there, and where it stands past the capsule the rim shows what lies around the capsule.
+ * A held control, drawn as a lens of clear glass over the capsule it is on. It shows the names
+ * and symbols under it sharp and larger. Its rim looks past its own edge, so they bend and split
+ * into colors there, and where it stands past the capsule the rim shows what lies around the
+ * capsule.
  *
- * The system's glass blurs what is under it and cannot magnify it, so the lens is drawn here. It
- * draws over the bar and does not see it: the row's names are drawn again for it, and where the
- * rim looks past the capsule it paints over the capsule's own glass.
+ * The system's glass blurs what is under it and cannot magnify it, and glass over glass shows
+ * nothing under it, so the lens is drawn here. It draws over the capsule and does not see it: the
+ * names and symbols are drawn again for it, and where the rim looks past the capsule it paints
+ * over the capsule's own glass.
  */
-final class Lens: UIView {
+public final class Lens: UIView {
   /** What the lens shows in one frame, in this view's points. */
-  struct Look {
+  public struct Look {
     /** The lens and the capsule it is over. */
-    var frame: CGRect
-    var capsule: CGRect
+    public var frame: CGRect
+    public var capsule: CGRect
     /** How much larger the lens shows the names. */
-    var zoom: CGFloat
+    public var zoom: CGFloat
     /** How far the lens is lifted, from 0 to 1: how much its rim bends. */
-    var lift: CGFloat
+    public var lift: CGFloat
     /** How much of the glass shows, from 0 to 1. The names do not fade with it. */
-    var glass: CGFloat
-    /** The row's names, where each is, and how much of each shows, from 0 to 1. */
-    var names: [(label: UILabel, frame: CGRect, alpha: CGFloat)]
+    public var glass: CGFloat
+    /** The names and symbols on the capsule. */
+    public var names: [Name]
+
+    public init(
+      frame: CGRect, capsule: CGRect, zoom: CGFloat, lift: CGFloat, glass: CGFloat, names: [Name]
+    ) {
+      self.frame = frame
+      self.capsule = capsule
+      self.zoom = zoom
+      self.lift = lift
+      self.glass = glass
+      self.names = names
+    }
   }
 
-  /** How far past the bar the lens can draw. */
-  static let margin: CGFloat = 16
+  /** A name or a symbol, where it is, and how much of it shows, from 0 to 1. */
+  public struct Name {
+    public enum Ink {
+      case label(UILabel)
+      case image(UIImage)
+    }
+
+    public var ink: Ink
+    public var frame: CGRect
+    public var alpha: CGFloat
+
+    public init(_ ink: Ink, frame: CGRect, alpha: CGFloat) {
+      self.ink = ink
+      self.frame = frame
+      self.alpha = alpha
+    }
+  }
+
+  /** How far past what it is over the lens can draw. */
+  public static let margin: CGFloat = 16
   /** The farthest past its edge the lens shows a name from, in points. */
   private static let reach: CGFloat = 16
 
   /** Asked each frame while the lens shows. */
-  var look: () -> Look? = { nil }
-  /** Whether the lens can draw. Until then the bar keeps its highlight. */
-  var ready: Bool { pipeline != nil }
+  public var look: () -> Look? = { nil }
+  /** Whether the lens can draw. Until then the control keeps its highlight. */
+  public var ready: Bool { pipeline != nil }
 
   private let device = MTLCreateSystemDefaultDevice()
   private let queue: MTLCommandQueue?
@@ -57,7 +88,12 @@ final class Lens: UIView {
 
   /** A name as drawn. */
   private struct Mark: Equatable {
-    var text: NSAttributedString?
+    enum Content: Equatable {
+      case text(NSAttributedString?)
+      case image(ObjectIdentifier)
+    }
+
+    var content: Content
     var frame: CGRect
     var alpha: CGFloat
   }
@@ -70,9 +106,9 @@ final class Lens: UIView {
     var marks: [Mark]
   }
 
-  override class var layerClass: AnyClass { CAMetalLayer.self }
+  override public class var layerClass: AnyClass { CAMetalLayer.self }
 
-  override init(frame: CGRect) {
+  override public init(frame: CGRect) {
     queue = device?.makeCommandQueue()
     super.init(frame: frame)
     isUserInteractionEnabled = false
@@ -97,7 +133,7 @@ final class Lens: UIView {
   }
 
   @available(*, unavailable)
-  required init?(coder: NSCoder) {
+  public required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
   }
 
@@ -105,7 +141,7 @@ final class Lens: UIView {
    * Draws the lens each frame until `stop()`, from the next frame on: by then the springs that
    * start with it are under way, and `look` can read where they have its parts.
    */
-  func start() {
+  public func start() {
     guard ready, link == nil else { return }
     let link = CADisplayLink(target: self, selector: #selector(paint))
     link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
@@ -113,14 +149,14 @@ final class Lens: UIView {
     self.link = link
   }
 
-  func stop() {
+  public func stop() {
     link?.invalidate()
     link = nil
     isHidden = true
     shown = nil
   }
 
-  override func willMove(toWindow next: UIWindow?) {
+  override public func willMove(toWindow next: UIWindow?) {
     super.willMove(toWindow: next)
     if next == nil { stop() }
   }
@@ -167,8 +203,13 @@ final class Lens: UIView {
         glass: Float(min(max(look.glass, 0), 1)),
         scale: Float(scale),
         dark: traitCollection.userInterfaceStyle == .dark ? 1 : 0)
-      marks = look.names.map {
-        Mark(text: $0.label.attributedText, frame: $0.frame, alpha: $0.alpha)
+      marks = look.names.map { name in
+        let content: Mark.Content =
+          switch name.ink {
+          case .label(let label): .text(label.attributedText)
+          case .image(let image): .image(ObjectIdentifier(image))
+          }
+        return Mark(content: content, frame: name.frame, alpha: name.alpha)
       }
     }
     // A lens that stays shows the frame it has.
@@ -225,7 +266,10 @@ final class Lens: UIView {
         UIGraphicsPushContext(context)
         for name in look.names {
           context.setAlpha(name.alpha)
-          name.label.drawText(in: name.frame)
+          switch name.ink {
+          case .label(let label): label.drawText(in: name.frame)
+          case .image(let image): image.draw(in: name.frame)
+          }
         }
         UIGraphicsPopContext()
       }

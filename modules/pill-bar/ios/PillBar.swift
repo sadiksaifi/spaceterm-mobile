@@ -1,3 +1,4 @@
+import GlassLens
 import UIKit
 
 /**
@@ -886,7 +887,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     // Each as much as its pill shows now. The trailing action's pill, faint in the row, shows
     // in full.
     let names = (keys.compactMap { pills[$0] } + [extra]).compactMap {
-      pill -> (label: UILabel, frame: CGRect, alpha: CGFloat)? in
+      pill -> Lens.Name? in
       let label = pill.label
       guard let shown = label.layer.presentation(), let whole = pill.layer.presentation() else {
         return nil
@@ -896,13 +897,12 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       // The name as laid out, where its middle is now.
       let middle = shown.convert(CGPoint(x: shown.bounds.midX, y: shown.bounds.midY), to: onto)
       let size = label.bounds.size
-      return (
-        label,
-        CGRect(
+      return Lens.Name(
+        .label(label),
+        frame: CGRect(
           x: middle.x - size.width / 2, y: middle.y - size.height / 2, width: size.width,
           height: size.height),
-        min(alpha, 1)
-      )
+        alpha: min(alpha, 1))
     }
     return Lens.Look(
       frame: frame, capsule: capsule.convert(capsule.bounds, to: onto), zoom: zoom,

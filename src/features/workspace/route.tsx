@@ -52,5 +52,7 @@ export default function CanvasRoute() {
 
   const pane = ahead ?? (focused || session.zoomed?.id !== held?.id ? null : held);
   if (pane !== null) return <PaneScreen session={session} pane={pane} />;
-  return <CanvasScreen session={session} />;
+  // Under a state of the Machine's, such as a dropped connection, the keys have nowhere to go.
+  const keys = focused && !session.swiping && session.view.kind === "tabs";
+  return <CanvasScreen session={session} keys={keys} />;
 }

@@ -5,6 +5,7 @@ uniffi::setup_scaffolding!();
 
 mod edits;
 mod inventories;
+mod keys;
 mod previews;
 mod record_file;
 mod tabs;

@@ -7,10 +7,12 @@ import type { WorkspaceSession } from "./session";
 /**
  * A Pane's screen. `kept` is the screen last read of the Pane, which shows once the Workspace no
  * longer has one for it, as a closed Pane's screen leaves. Implemented per platform in
- * `pane-screen.ios.tsx` and `pane-screen.android.tsx`.
+ * `pane-screen.ios.tsx` and `pane-screen.android.tsx`. With `keys`, a tap on it raises the keyboard
+ * with the key row, until `keys` turns false.
  */
 export default function PaneScreen(props: {
   session: WorkspaceSession;
   pane: Pane;
   kept?: Screen;
+  keys?: boolean;
 }): JSX.Element;

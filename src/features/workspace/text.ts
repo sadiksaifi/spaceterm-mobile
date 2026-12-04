@@ -24,6 +24,7 @@ export const text = {
   tapPaneToSplit: "Tap the Pane to split",
   cancelSplit: cased("Cancel Split", "Cancel split"),
   zoomOut: cased("Zoom Out", "Zoom out"),
+  showKeyboard: "Show keyboard",
   workspaces: "Workspaces",
   newWorkspace: "New Workspace",
   cancelSearch: cased("Cancel Search", "Cancel search"),

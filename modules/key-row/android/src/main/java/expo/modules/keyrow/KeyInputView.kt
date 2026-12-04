@@ -23,6 +23,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
@@ -68,8 +70,11 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   private var row: ComposeView? = null
   /** When each modifier was last turned on by a tap, for a second tap that locks it. */
   private val turnedOn = mutableMapOf<KeyModifier, Long>()
-  /** The keyboard's connection now; an older one sends nothing. */
-  private var connection: Connection? = null
+  /**
+   * The keyboard's connections since this view took focus. A keyboard may keep typing through one
+   * opened before its latest, as one switched to does; one from before focus left sends nothing.
+   */
+  private val connections = mutableListOf<Connection>()
   /** A hardware keyboard's accent waiting for the letter it goes on. */
   private var accent = 0
 
@@ -106,6 +111,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       showRow()
     } else {
       removeRow()
+      removeCallbacks(putAway)
       accent = 0
       isFocusableInTouchMode = false
       // The keyboard's connection sends nothing once the keyboard is another view's or gone.
@@ -122,14 +128,15 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
 
   override fun onDetachedFromWindow() {
     removeRow()
+    removeCallbacks(putAway)
     dropConnection()
     super.onDetachedFromWindow()
   }
 
   /** Text still being composed goes with the connection, unsent. */
   private fun dropConnection() {
-    connection?.editable?.clear()
-    connection = null
+    for (connection in connections) connection.drop()
+    connections.clear()
   }
 
   private fun send(bytes: ByteArray) {
@@ -199,7 +206,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 
   /** The row's Delete takes back text still being composed before it reaches the terminal. */
-  private fun deletesComposing(key: Key) = key == Key.BACKSPACE && connection?.deleteComposing() == true
+  private fun deletesComposing(key: Key) = key == Key.BACKSPACE && connections.any { it.deleteComposing() }
 
   override fun letGo() {
     latches = keys.latches()
@@ -215,7 +222,16 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
 
   override fun keyboardGone() {
     // A hardware keyboard keeps the row up with no system keyboard.
-    if (resources.configuration.hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_NO) hideKeyboard()
+    if (resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO) return
+    // Switching keyboards takes one down before the next comes up, so only a keyboard still
+    // gone a moment later was put away.
+    removeCallbacks(putAway)
+    postDelayed(putAway, KEYBOARD_SWITCH)
+  }
+
+  private val putAway = Runnable {
+    val shown = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    if (!shown) hideKeyboard()
   }
 
   // The system keyboard
@@ -232,7 +248,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       EditorInfo.IME_FLAG_NO_ENTER_ACTION or
       EditorInfo.IME_FLAG_NO_EXTRACT_UI or
       EditorInfo.IME_FLAG_NO_FULLSCREEN
-    return Connection().also { connection = it }
+    return Connection().also { connections += it }
   }
 
   /**
@@ -241,7 +257,14 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
    */
   private inner class Connection : BaseInputConnection(this, true) {
     private var closed = false
-    private val live get() = !closed && connection === this && active && hasFocus()
+    private var dropped = false
+    private val live get() = !closed && !dropped && active && hasFocus()
+
+    /** Focus left: text still being composed goes unsent, and nothing more is. */
+    fun drop() {
+      dropped = true
+      editable?.clear()
+    }
 
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
       if (!live) return false
@@ -336,7 +359,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       closed = true
       editable?.clear()
       super.closeConnection()
-      if (connection === this) connection = null
+      connections -= this
     }
 
     /** Deletes the character before the cursor in text being composed, if there is any, for a
@@ -377,7 +400,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
     }
     val held = Modifiers(control = event.isCtrlPressed, option = event.isAltPressed, shift = event.isShiftPressed)
     // A keyboard's Delete takes back text still being composed before it reaches the terminal.
-    if (keyCode == KeyEvent.KEYCODE_DEL && held == Modifiers(false, false, false) && connection?.deleteComposing() == true) {
+    if (keyCode == KeyEvent.KEYCODE_DEL && held == Modifiers(false, false, false) && connections.any { it.deleteComposing() }) {
       return true
     }
     NAMED_KEYS[keyCode]?.let { key ->
@@ -420,6 +443,9 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   private companion object {
     /** Two taps on a modifier this close together, in milliseconds, lock it. */
     const val DOUBLE_TAP = 350L
+
+    /** How long, in milliseconds, a keyboard may be gone while another takes its place. */
+    const val KEYBOARD_SWITCH = 500L
 
     /** The most characters past its own text a keyboard deletes as keys to the terminal. */
     const val MOST_DELETED = 64

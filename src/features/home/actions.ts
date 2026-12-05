@@ -1,3 +1,4 @@
+import type { LeftRemoval } from "@/features/workspace/left-removals";
 import type { CommandResult, MachinesSnapshot, Workspace } from "@/shared/machines/model";
 
 import { isSearchable, type HomeView, type WorkspaceRow } from "./model";
@@ -27,7 +28,11 @@ export type HomeActions = {
   onGetDesktop: () => void;
 };
 
-export type HomeScreenProps = HomeActions & { snapshot: MachinesSnapshot };
+export type HomeScreenProps = HomeActions & {
+  snapshot: MachinesSnapshot;
+  /** Remove Worktree's refusal for a Workspace whose screen went before it came, with only OK. */
+  removal: LeftRemoval;
+};
 
 /** A control that shows, with its handler, `undefined` while it is unavailable. */
 export type Control = { onPress: (() => void) | undefined };

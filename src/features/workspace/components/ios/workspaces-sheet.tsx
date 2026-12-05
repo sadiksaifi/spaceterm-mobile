@@ -2,18 +2,17 @@ import {
   BottomSheet,
   Button,
   ContextMenu,
+  DisclosureGroup,
   Divider,
   Group,
   HStack,
   Image,
   List,
-  Menu,
   Section,
   Spacer,
   SwipeActions,
   Text,
   TextField,
-  Toggle,
   VStack,
   type TextFieldRef,
 } from "@expo/ui/swift-ui";
@@ -44,10 +43,20 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { Color } from "expo-router";
-import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
+import { useCollapsedGroups } from "@/features/home/collapsed-groups";
+import { listedRows, listEntries } from "@/features/home/groups";
+import { GroupLabel } from "@/features/home/components/ios/workspace-list";
 import type { WorkspaceRow } from "@/features/home/model";
 import { connectionStateText } from "@/shared/machines/text";
 import { useColors } from "@/shared/theme/colors";
@@ -61,9 +70,8 @@ import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
 const SEARCHING: PresentationDetent = { fraction: 0.3 };
 
 /**
- * Search and New Workspace, then the Workspaces Home lists, with the one on screen checked.
- * Picking a Workspace closes the sheet on it. Touch and hold a row for its menu, with its
- * Worktrees in a submenu. `alertsView` shows Rename and Kill over the sheet while it is open.
+ * Search and New Workspace, then the Workspaces Home lists, with the one on screen checked and its
+ * Group open. Picking a Workspace closes the sheet on it. Touch and hold a row for its menu. `alertsView` shows Rename and Kill over the sheet while it is open.
  * While Search has the keyboard, New Workspace turns into Cancel, which clears and leaves Search
  * and brings the sheet back to half height, as the system's search does.
  */
@@ -101,10 +109,27 @@ export function WorkspacesSheet({
         : ["medium", "large"];
   const field = useRef<TextFieldRef>(null);
   const needle = query.trim().toLocaleLowerCase();
-  const shown =
+  // Search lists the matches on their own, out of their Groups.
+  const entries =
     needle === ""
-      ? rows
-      : rows.filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle));
+      ? listEntries(rows)
+      : rows
+          .filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle))
+          .map((row) => ({ kind: "workspace" as const, row }));
+  useEffect(() => session.listedAs(listedRows(entries)));
+  const { collapsed, setCollapsed } = useCollapsedGroups();
+  // The Groups opened or closed in this sheet. Until then the Group of the Workspace on screen as
+  // it came up is open, and stays open as the sheet slides down for a switch.
+  const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const currentGroup = session.row.workspace.group?.id;
+  const [up, setUp] = useState({ open, group: currentGroup });
+  if (up.open !== open) setUp({ open, group: open ? currentGroup : up.group });
+  const expanded = (group: string) =>
+    toggled.get(group) ?? (group === up.group || !collapsed.has(group));
+  const toggle = (group: string, open: boolean) => {
+    setToggled((current) => new Map(current).set(group, open));
+    setCollapsed(group, !open);
+  };
   // The field keeps its own text: the sheet's content stays mounted while it is closed, so it
   // would come back with the old query over every Workspace. Clearing it clears both.
   // Cancel ends Search and leaves the sheet at the height it had before.
@@ -126,8 +151,25 @@ export function WorkspacesSheet({
     setSearching(false);
     setSettled(false);
     setBrowsing("medium");
+    setToggled(new Map());
     session.sheetGone();
   };
+
+  const sheetRow = (row: WorkspaceRow) => (
+    <SheetRow
+      key={row.key}
+      row={row}
+      checked={row.key === selected}
+      commands={rowCommands(row, alerts.handlers, alerts.underway.get(row.key) ?? null)}
+      detail={rowDetail(row)}
+      worktrees={session.worktreeMenu(row)}
+      onMenu={close}
+      onPick={() => {
+        close();
+        session.switchTo(row);
+      }}
+    />
+  );
 
   return (
     <BottomSheet
@@ -188,25 +230,22 @@ export function WorkspacesSheet({
             </HStack>
             <List modifiers={[listStyle("plain")]}>
               <Section>
-                {shown.map((row) => (
-                  <SheetRow
-                    key={row.key}
-                    row={row}
-                    checked={row.key === selected}
-                    commands={rowCommands(
-                      row,
-                      alerts.handlers,
-                      alerts.underway.get(row.key) ?? null,
-                    )}
-                    detail={rowDetail(row, session.worktreesOf(row))}
-                    worktrees={session.worktreeMenu(row)}
-                    onMenu={close}
-                    onPick={() => {
-                      close();
-                      session.switchTo(row);
-                    }}
-                  />
-                ))}
+                {entries.map((entry) =>
+                  entry.kind === "workspace" ? (
+                    sheetRow(entry.row)
+                  ) : (
+                    <DisclosureGroup
+                      key={`group/${entry.id}`}
+                      isExpanded={expanded(entry.id)}
+                      onIsExpandedChange={(open) => toggle(entry.id, open)}
+                    >
+                      <DisclosureGroup.Label>
+                        <GroupLabel name={entry.name} members={entry.rows.length} />
+                      </DisclosureGroup.Label>
+                      {entry.rows.map(sheetRow)}
+                    </DisclosureGroup>
+                  ),
+                )}
               </Section>
             </List>
           </VStack>,
@@ -279,7 +318,7 @@ function SearchField({
 }
 
 /**
- * The Workspace's name with its Machine at the end, over its active Worktree or its directory,
+ * The Workspace's name with its Machine at the end, over its Worktree's branch or its directory,
  * and the Machine's state while it is not connected. The one on screen is checked.
  */
 function SheetRow({
@@ -360,32 +399,20 @@ function SheetRow({
           checked ? commands.newTab : leaving(commands.newTab),
         )}
         {menuItem(text.renameWorkspace, "pencil", commands.rename)}
-        {worktrees !== null && (
-          <Menu label={text.worktree} systemImage="arrow.triangle.branch">
-            {worktrees.choices.map((choice) => (
-              <Toggle
-                key={choice.worktree.path}
-                label={choice.worktree.name}
-                isOn={choice.active}
-                // A Worktree of another Workspace leaves the sheet, as the items under it do.
-                onIsOnChange={() => (checked ? choice : leaving(choice)).onPress?.()}
-                modifiers={[disabled(!choice.active && !choice.onPress)]}
-              />
-            ))}
-            <Divider />
-            {menuItem(
-              text.newWorktree,
-              "plus",
-              checked ? worktrees.newWorktree : leaving(worktrees.newWorktree),
-            )}
-            {menuItem(
-              text.removeWorktree,
-              "trash",
-              checked ? worktrees.removeWorktree : leaving(worktrees.removeWorktree),
-              true,
-            )}
-          </Menu>
-        )}
+        {worktrees !== null && <Divider />}
+        {worktrees !== null &&
+          menuItem(
+            text.newWorktree,
+            "arrow.triangle.branch",
+            checked ? worktrees.newWorktree : leaving(worktrees.newWorktree),
+          )}
+        {worktrees !== null &&
+          menuItem(
+            text.removeWorktree,
+            "trash",
+            checked ? worktrees.removeWorktree : leaving(worktrees.removeWorktree),
+            true,
+          )}
         <Divider />
         {menuItem(text.killWorkspace, "xmark", commands.kill, true)}
       </ContextMenu.Items>

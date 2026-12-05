@@ -17,7 +17,9 @@ const row = (id: string, name: string): WorkspaceRow => ({
     directory: `~/Projects/${name}`,
     terminalSessions: 2,
     tabs: [],
-    repository: null,
+    worktree: null,
+    group: null,
+    missing: null,
   },
   connection: "connected",
 });
@@ -89,7 +91,14 @@ describe("a command the Machine refuses", () => {
 
     const busier = {
       ...app,
-      workspace: { ...app.workspace, terminalSessions: 3, tabs: [], repository: null },
+      workspace: {
+        ...app.workspace,
+        terminalSessions: 3,
+        tabs: [],
+        worktree: null,
+        group: null,
+        missing: null,
+      },
     };
     await rerender({ snapshot: listing(busier, web) });
     await act(async () => result.current.retry(failureOf(result.current)));
@@ -268,7 +277,14 @@ it("kills the Workspace as the alert showed it, even after the list changes", as
 
   const busier = {
     ...app,
-    workspace: { ...app.workspace, terminalSessions: 3, tabs: [], repository: null },
+    workspace: {
+      ...app.workspace,
+      terminalSessions: 3,
+      tabs: [],
+      worktree: null,
+      group: null,
+      missing: null,
+    },
   };
   await rerender({ snapshot: listing(busier, web) });
   await act(async () => result.current.kill());

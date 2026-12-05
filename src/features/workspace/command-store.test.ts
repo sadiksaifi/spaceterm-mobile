@@ -12,18 +12,26 @@ import {
 } from "./command-store";
 
 function pane(id: string): Pane {
-  return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
+  return { id, name: id, source: null, side: "right", running: false };
 }
 
 const tab = (id: string, ...panes: string[]): Tab => ({
   id,
   name: id,
-  worktree: null,
   panes: panes.map(pane),
 });
 
 function workspace(id: string, tabs: Tab[]): Workspace {
-  return { id, name: id, directory: `~/${id}`, terminalSessions: 1, tabs, repository: null };
+  return {
+    id,
+    name: id,
+    directory: `~/${id}`,
+    terminalSessions: 1,
+    tabs,
+    worktree: null,
+    group: null,
+    missing: null,
+  };
 }
 
 /** A snapshot of Machine `id`, connected and listing `workspaces`, or in `connection`. */
@@ -73,7 +81,7 @@ describe("the commands kept for a Workspace", () => {
     try {
       const mac = machine();
       send(mac, "new-tab");
-      answerCommand(mac, "w", "new-tab", { command: "new-tab", worktree: null }, Date.now() + 1000);
+      answerCommand(mac, "w", "new-tab", { command: "new-tab" }, Date.now() + 1000);
       vi.advanceTimersByTime(999);
       expect(readCommands(mac, "w").failure).not.toBeNull();
 
@@ -87,7 +95,7 @@ describe("the commands kept for a Workspace", () => {
   it("read the same refusal past its time until the store changes", () => {
     const mac = machine();
     send(mac, "new-tab");
-    answerCommand(mac, "w", "new-tab", { command: "new-tab", worktree: null }, Date.now() + 1000);
+    answerCommand(mac, "w", "new-tab", { command: "new-tab" }, Date.now() + 1000);
     const before = readCommands(mac, "w");
 
     const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1000);
@@ -106,7 +114,7 @@ describe("the commands kept for a Workspace", () => {
     pruneCommands(snapshot(mac, []));
     expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
 
-    answerCommand(mac, "w", "new-tab", { command: "new-tab", worktree: null }, null);
+    answerCommand(mac, "w", "new-tab", { command: "new-tab" }, null);
     expect(readCommands(mac, "w")).toBe(NO_COMMANDS);
   });
 

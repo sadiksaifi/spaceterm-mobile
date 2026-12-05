@@ -196,12 +196,8 @@ public class LibspacetermModule: Module {
       }
     }.runOnQueue(edits)
 
-    AsyncFunction("newTab") {
-      (machineId: String, workspaceId: String, root: String?, path: String?, again: Bool) -> String?
-      in
-      let worktree = root.flatMap { root in path.map { WorktreeTarget(root: root, path: $0) } }
-      return shared.newTab(
-        machineId: machineId, workspaceId: workspaceId, worktree: worktree, again: again)
+    AsyncFunction("newTab") { (machineId: String, workspaceId: String, again: Bool) -> String? in
+      shared.newTab(machineId: machineId, workspaceId: workspaceId, again: again)
     }.runOnQueue(edits)
 
     AsyncFunction("newPane") {
@@ -267,7 +263,7 @@ public class LibspacetermModule: Module {
         machineId: machineId, workspaceId: workspaceId, root: root, home: home, location: location,
         branch: branch)
       {
-      case .created(let tab): return ["kind": "created", "tab": tab]
+      case .created(let workspace): return ["kind": "created", "workspaceId": workspace]
       case .invalidName: return ["kind": "invalid-name"]
       case .branchExists: return ["kind": "branch-exists"]
       case .notEmpty: return ["kind": "not-empty"]
@@ -285,8 +281,8 @@ public class LibspacetermModule: Module {
           "confirmation": review.confirmation,
           "changes": review.changes,
           "submodules": review.submodules,
-          "tabs": review.tabs,
-          "sessions": review.sessions,
+          "workspaces": Int(review.workspaces),
+          "sessions": Int(review.sessions),
         ]
       case .resumed(let removal): return ["kind": "resumed", "removal": removalAnswer(removal)]
       case .failed(let failure): return ["kind": "failed", "failure": removalFailure(failure)]
@@ -358,8 +354,9 @@ private func workspace(_ workspace: WorkspaceSummary) -> [String: Any] {
     "terminalSessions": Int(workspace.terminalSessions),
     "seen": workspace.seen,
     "tabs": workspace.tabs.map(tab),
-    "repository": workspace.repository.map(repository) as Any? ?? NSNull(),
-    "fixedTabOrder": workspace.fixedTabOrder,
+    "worktree": workspace.worktree.map(worktree) as Any? ?? NSNull(),
+    "group": workspace.group.map(group) as Any? ?? NSNull(),
+    "missing": workspace.missing.map(missing) as Any? ?? NSNull(),
   ]
 }
 
@@ -367,7 +364,6 @@ private func tab(_ tab: TabSummary) -> [String: Any] {
   [
     "id": tab.id,
     "name": tab.name,
-    "worktree": tab.worktree as Any? ?? NSNull(),
     "panes": tab.panes.map(pane),
     "seen": tab.seen,
   ]
@@ -419,7 +415,6 @@ private func pane(_ pane: PaneSummary) -> [String: Any] {
     "source": pane.source as Any? ?? NSNull(),
     "side": side(pane.side),
     "running": pane.running,
-    "controlledElsewhere": pane.controlledElsewhere,
     "seen": pane.seen,
   ]
 }
@@ -433,11 +428,19 @@ private func side(_ side: PaneSide) -> String {
   }
 }
 
-private func repository(_ repository: RepositorySummary) -> [String: Any] {
-  [
-    "root": repository.root,
-    "worktrees": repository.worktrees.map { ["path": $0.path, "name": $0.name] },
-  ]
+private func worktree(_ worktree: WorktreeSummary) -> [String: Any] {
+  ["root": worktree.root, "path": worktree.path, "name": worktree.name, "main": worktree.main]
+}
+
+private func group(_ group: GroupSummary) -> [String: Any] {
+  ["id": group.id, "name": group.name, "namedAt": Double(group.namedAt)]
+}
+
+private func missing(_ missing: MissingDirectory) -> String {
+  switch missing {
+  case .worktree: return "worktree"
+  case .directory: return "directory"
+  }
 }
 
 private func connection(_ connection: Connection) -> String {
@@ -460,7 +463,6 @@ private func removalFailure(_ failure: WorktreeRemovalFailure) -> String {
   switch failure {
   case .main: return "main"
   case .locked: return "locked"
-  case .pinned: return "pinned"
   case .missing: return "missing"
   case .changed: return "changed"
   case .changedAfterClosing: return "changed-after-closing"

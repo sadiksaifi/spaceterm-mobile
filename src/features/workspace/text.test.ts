@@ -5,11 +5,11 @@ import type { Pane, Tab } from "@/shared/machines/model";
 import { closeAlertText, sessionText } from "./text";
 
 function pane(id: string, name: string): Pane {
-  return { id, name, source: null, side: "right", running: true, controlledElsewhere: false };
+  return { id, name, source: null, side: "right", running: true };
 }
 
 function tab(panes: Pane[]): Tab {
-  return { id: "t", name: panes[0]?.name ?? "", worktree: null, panes };
+  return { id: "t", name: panes[0]?.name ?? "", panes };
 }
 
 const expo = pane("p-expo", "expo start");

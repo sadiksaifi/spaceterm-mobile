@@ -1,8 +1,10 @@
 //! Workspace edits, each pairing's through one journal so a lost answer is never applied twice.
 use crate::record_file::{Publication, hex, publish_private, read_private};
+use serde_json::Value;
 use spaceterm_client::connection::link::RequestError;
 use spaceterm_client::hierarchy::{Mutation, Outcome};
 use spaceterm_client::protocol::Refusal;
+use spaceterm_client::workspace::journal::readable_journal;
 use spaceterm_client::workspace::{ClientJournal, EditError, JournalStore, WorkspaceEditor};
 use spaceterm_client::{CoreError, DirectRouteId, PairedMachine};
 use std::collections::HashMap;
@@ -177,13 +179,23 @@ impl Edits {
     }
 
     /// Deletes the journals of pairings `removed` says are gone. A removal whose save failed
-    /// keeps its journal, and a later save of it calls no one, so each start sweeps.
+    /// keeps its journal, and a later save of it calls no one, so each start sweeps. A journal of
+    /// work protocol 1 becomes its pairing's journal first, as the Machine's own update carries
+    /// its clients' journals.
     pub(crate) fn sweep(&self, removed: impl Fn(&DirectRouteId) -> bool) {
         let Ok(entries) = fs::read_dir(&self.directory) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
+            if let Some(route) = name.to_str().and_then(retired_journal_route) {
+                if removed(&route) {
+                    let _ = fs::remove_file(entry.path());
+                } else {
+                    self.carried_over(&route);
+                }
+                continue;
+            }
             let Some(route) = name.to_str().and_then(journal_route) else {
                 continue;
             };
@@ -191,6 +203,53 @@ impl Edits {
                 self.forget(&route);
             }
         }
+    }
+
+    /// Carries `route`'s work protocol 1 journal over, if it has one. Returns whether it has none
+    /// left, so its own journal holds every pending edit. One that could not be read or written
+    /// stays, and no editor opens for the pairing until it is carried over: a journal written
+    /// meanwhile would hide it.
+    fn carried_over(&self, route: &DirectRouteId) -> bool {
+        let path = self.directory.join(retired_journal_name(route));
+        if !path.exists() {
+            return true;
+        }
+        if !self.upgrade(&path, route) {
+            return false;
+        }
+        let _ = fs::remove_file(&path);
+        true
+    }
+
+    /// Writes the work protocol 1 journal at `path` as `route`'s journal, unless it has one
+    /// already. Returns whether the old one can go: kept on disk, or one this build cannot read,
+    /// which was never going to be sent again.
+    fn upgrade(&self, path: &std::path::Path, route: &DirectRouteId) -> bool {
+        let name = journal_name(route);
+        let kept = self.directory.join(&name);
+        // One published before whose sync failed may not survive a power loss yet.
+        if kept.exists() {
+            return File::open(&kept)
+                .and_then(|file| file.sync_all())
+                .and_then(|()| File::open(&self.directory))
+                .and_then(|directory| directory.sync_all())
+                .is_ok();
+        }
+        let Ok(bytes) = read_private(path) else {
+            return false;
+        };
+        let upgraded = bytes
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|mut journal| upgrade_work_1(&mut journal).map(|()| journal))
+            .filter(readable_journal)
+            .and_then(|journal| serde_json::to_vec(&journal).ok());
+        let Some(upgraded) = upgraded else {
+            return true;
+        };
+        matches!(
+            publish_private(&self.directory, &name, &upgraded),
+            Publication::Published { synchronized: true }
+        )
     }
 
     fn take_recovered(
@@ -222,6 +281,9 @@ impl Edits {
             .is_none_or(|(held, _)| !held.same_handle(machine))
         {
             *slot = None;
+            if !self.carried_over(&route) {
+                return None;
+            }
             let editor = machine
                 .workspace_edits(Box::new(self.journal(route)))
                 .ok()?;
@@ -232,6 +294,9 @@ impl Edits {
 
     /// Drops the pending edit from the journal, which no editor holds now.
     fn abandon(&self, route: DirectRouteId, machine: &PairedMachine) -> bool {
+        if !self.carried_over(&route) {
+            return false;
+        }
         // This app acts as no agent, so its Client Identity is the pairing's own.
         let paired = machine.paired();
         ClientJournal::open(
@@ -285,15 +350,31 @@ impl Recovered {
     }
 }
 
+/// Each pairing's journal, for work protocol 3.
+const JOURNAL_PREFIX: &str = "work-3-edits-";
+/// The journals of work protocol 1.
+const RETIRED_JOURNAL_PREFIX: &str = "workspace-edits-";
+
 fn journal_name(route: &DirectRouteId) -> String {
-    format!("workspace-edits-{}.json", hex(route))
+    format!("{JOURNAL_PREFIX}{}.json", hex(route))
+}
+
+fn retired_journal_name(route: &DirectRouteId) -> String {
+    format!("{RETIRED_JOURNAL_PREFIX}{}.json", hex(route))
 }
 
 /// The pairing a journal file belongs to, read back from its name.
 fn journal_route(name: &str) -> Option<DirectRouteId> {
-    let hex = name
-        .strip_prefix("workspace-edits-")?
-        .strip_suffix(".json")?;
+    route_named(name.strip_prefix(JOURNAL_PREFIX)?)
+}
+
+/// The pairing a journal of work protocol 1 belongs to, read back from its name.
+fn retired_journal_route(name: &str) -> Option<DirectRouteId> {
+    route_named(name.strip_prefix(RETIRED_JOURNAL_PREFIX)?)
+}
+
+fn route_named(rest: &str) -> Option<DirectRouteId> {
+    let hex = rest.strip_suffix(".json")?;
     let mut route = DirectRouteId::default();
     if hex.len() != route.len() * 2 {
         return None;
@@ -302,6 +383,51 @@ fn journal_route(name: &str) -> Option<DirectRouteId> {
         *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
     Some(route)
+}
+
+/// Carries a journal of work protocol 1 to work protocol 3, as SpaceTerm Core's own update does
+/// for its clients' journals (`drop_work_1_edits` in its `migration/client_files.rs`). The edits
+/// that name an operation work 3 no longer has go, since the Machine retired their outcomes, and
+/// each unseen one dropped counts as forgotten. Every other edit stays, and its retry receives
+/// the outcome the Machine kept. `None` when the journal is not one.
+fn upgrade_work_1(journal: &mut Value) -> Option<()> {
+    let retired = |edit: &Value| {
+        edit.pointer("/mutation/Close/target/Worktree").is_some()
+            || edit.pointer("/mutation/Worktree/OpenTab").is_some()
+    };
+    let current = |edit: &mut Value| {
+        // Create Workspace now names a Group, and an edit from before Groups names none.
+        if let Some(create) = edit
+            .pointer_mut("/mutation/CreateWorkspace")
+            .and_then(Value::as_object_mut)
+        {
+            create.entry("group").or_insert(Value::Null);
+        }
+        // Work 3 removes no Worktree for a pinned Workspace, and the Machine keeps that refusal
+        // as a Worktree changed since its review.
+        if let Some(failure) = edit
+            .pointer_mut("/outcome/WorktreeFailed")
+            .filter(|failure| *failure == "Pinned")
+        {
+            *failure = Value::from("Changed");
+        }
+    };
+    let journal = journal.as_object_mut()?;
+    for field in ["pending", "last"] {
+        let edit = journal.get_mut(field)?;
+        if retired(edit) {
+            *edit = Value::Null;
+        }
+        current(edit);
+    }
+    let unseen = journal.get_mut("unseen").and_then(Value::as_array_mut)?;
+    let before = unseen.len();
+    unseen.retain(|edit| !retired(edit));
+    unseen.iter_mut().for_each(current);
+    let dropped = (before - unseen.len()) as u64;
+    let forgotten = journal.get("forgotten").and_then(Value::as_u64)?;
+    journal.insert("forgotten".into(), forgotten.saturating_add(dropped).into());
+    Some(())
 }
 
 /// One pairing's journal in a private file beside the Saved Connections. Only one editor per
@@ -364,6 +490,7 @@ mod tests {
         let new_tab = |workspace: u8| Mutation::CreateTab {
             workspace: [workspace; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = Outcome::Accepted { target: [7; 32] };
@@ -390,6 +517,7 @@ mod tests {
         let new_tab = |workspace: u8| Mutation::CreateTab {
             workspace: [workspace; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = |tab: u8| Outcome::Accepted { target: [tab; 32] };
@@ -423,6 +551,7 @@ mod tests {
         let new_tab = Mutation::CreateTab {
             workspace: [1; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = |tab: u8| Outcome::Accepted { target: [tab; 32] };
@@ -457,6 +586,109 @@ mod tests {
         assert!(directory.join(journal_name(&kept)).exists());
         assert!(!directory.join(journal_name(&removed)).exists());
         assert!(directory.join("saved-connections.json").exists());
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_sweep_carries_a_work_1_journal_over_with_the_edits_work_3_still_has() {
+        use serde_json::json;
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let directory = std::env::temp_dir().join(format!("spaceterm-upgrade-{}", hex(&nonce)));
+        fs::create_dir_all(&directory).unwrap();
+        let id = |byte: u8| json!(vec![byte; 32]);
+        let rename = json!({
+            "sequence": 6,
+            "mutation": { "RenameWorkspace": { "workspace": id(1), "version": 0, "name": "web" } },
+        });
+        let open_tab = json!({
+            "sequence": 5,
+            "mutation": { "Worktree": { "OpenTab": {
+                "workspace": id(1), "source": null, "root": "/src/api",
+                "path": "/worktrees/api/feature", "control": "Creator",
+            } } },
+            "outcome": { "Accepted": { "target": id(2) } },
+        });
+        let journal = |last: Value, unseen: Value, forgotten: u64| {
+            json!({
+                "core": id(7),
+                "client": id(8),
+                "pending": rename,
+                "last": last,
+                "unseen": unseen,
+                "forgotten": forgotten,
+                "forgotten_presented": 0,
+            })
+        };
+        let (kept, removed, unreadable) = ([1; 32], [2; 32], [3; 32]);
+        let retired = |route: &DirectRouteId| directory.join(retired_journal_name(route));
+        let before = journal(open_tab.clone(), json!([open_tab]), 0);
+        for route in [kept, removed] {
+            fs::write(retired(&route), serde_json::to_vec(&before).unwrap()).unwrap();
+        }
+        fs::write(retired(&unreadable), b"{}").unwrap();
+
+        Edits::new(directory.clone()).sweep(|route| *route == removed);
+
+        let upgraded: Value =
+            serde_json::from_slice(&fs::read(directory.join(journal_name(&kept))).unwrap())
+                .unwrap();
+        assert_eq!(upgraded, journal(Value::Null, json!([]), 1));
+        for route in [removed, unreadable] {
+            assert!(!directory.join(journal_name(&route)).exists());
+        }
+        for route in [kept, removed, unreadable] {
+            assert!(!retired(&route).exists());
+        }
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_journal_that_could_not_be_carried_over_holds_its_pairing_until_it_is() {
+        use serde_json::json;
+        use std::os::unix::fs::PermissionsExt;
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let directory = std::env::temp_dir().join(format!("spaceterm-held-{}", hex(&nonce)));
+        fs::create_dir_all(&directory).unwrap();
+        let id = |byte: u8| json!(vec![byte; 32]);
+        let journal = json!({
+            "core": id(7),
+            "client": id(8),
+            "pending": {
+                "sequence": 6,
+                "mutation": { "RenameWorkspace": {
+                    "workspace": id(1), "version": 0, "name": "web",
+                } },
+            },
+            "last": null,
+            "unseen": [],
+            "forgotten": 0,
+            "forgotten_presented": 0,
+        });
+        let route = [1; 32];
+        let retired = directory.join(retired_journal_name(&route));
+        fs::write(&retired, serde_json::to_vec(&journal).unwrap()).unwrap();
+        let edits = Edits::new(directory.clone());
+        let writable = |on: bool| {
+            let mode = if on { 0o700 } else { 0o500 };
+            fs::set_permissions(&directory, fs::Permissions::from_mode(mode)).unwrap();
+        };
+
+        // No room to write it: it stays, and the pairing waits for it.
+        writable(false);
+        edits.sweep(|_| false);
+        assert!(!edits.carried_over(&route));
+        writable(true);
+        assert!(retired.exists());
+        assert!(!directory.join(journal_name(&route)).exists());
+
+        assert!(edits.carried_over(&route));
+        let carried: Value =
+            serde_json::from_slice(&fs::read(directory.join(journal_name(&route))).unwrap())
+                .unwrap();
+        assert_eq!(carried, journal);
+        assert!(!retired.exists());
         let _ = fs::remove_dir_all(directory);
     }
 }

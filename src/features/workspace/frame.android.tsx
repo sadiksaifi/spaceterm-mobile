@@ -180,7 +180,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         <View style={[styles.bar, { height: bottom + BAR_HEIGHT }]}>
           <ScreenHost>
             <PillBar
-              pills={commands.grid.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
+              pills={commands.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
               selected={session.tab?.id ?? ""}
               bottom={bottom}
               side={SIDE}

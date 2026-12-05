@@ -28,7 +28,7 @@ import { Color } from "expo-router";
 import type { ComponentProps, ReactNode } from "react";
 import type { ColorValue } from "react-native";
 
-import { connectionStateText } from "@/shared/machines/text";
+import { connectionStateText, missingText } from "@/shared/machines/text";
 import { useColors } from "@/shared/theme/colors";
 import { secondary } from "@/shared/ui/ios/modifiers";
 import { useLargeText } from "@/shared/ui/large-text";
@@ -73,7 +73,11 @@ export function WorkspaceRowView({
   const machine = <Text modifiers={[detailFont, secondary, ...oneLine]}>{row.machineName}</Text>;
   const directory = (
     <Text modifiers={[detailFont, secondary, ...oneLine]}>
-      {connected ? workspace.directory : connectionStateText(connection)}
+      {!connected
+        ? connectionStateText(connection)
+        : workspace.missing !== null
+          ? missingText(workspace.missing)
+          : workspace.directory}
     </Text>
   );
 

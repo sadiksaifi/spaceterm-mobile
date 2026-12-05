@@ -22,7 +22,7 @@ import type {
 
 import { pruneCommands } from "./command-store";
 import type { ContentSlide } from "./content-slide";
-import { takeAction } from "./entry";
+import { askSwitch, takeAction } from "./entry";
 import { headerText } from "./frame-model";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
@@ -124,19 +124,27 @@ jest.mock("@/features/home/screen", () => ({
 }));
 
 function pane(id: string): Pane {
-  return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
+  return { id, name: id, source: null, side: "right", running: false };
 }
 
-function workspace(id: string, tabs: Tab[], inRepository = false): Workspace {
+function workspace(id: string, tabs: Tab[], inRepository = false, grouped = false): Workspace {
   const root = `~/${id}`;
-  const repository = inRepository ? { root, worktrees: [{ path: root, name: "main" }] } : null;
-  return { id, name: id, directory: root, terminalSessions: 1, tabs, repository };
+  const worktree = inRepository ? { root, path: root, name: "main", main: true } : null;
+  return {
+    id,
+    name: id,
+    directory: root,
+    terminalSessions: 1,
+    tabs,
+    worktree,
+    group: grouped ? { id: "g", name: "Group", namedAt: 1 } : null,
+    missing: null,
+  };
 }
 
 const tab = (id: string, ...panes: string[]): Tab => ({
   id,
   name: id,
-  worktree: null,
   panes: panes.map(pane),
 });
 
@@ -155,11 +163,12 @@ function fakeClient() {
     tabsOfA = [tab("ta", "a1", "a2")],
     listed = ["a", "b", "c"],
     inRepositories = false,
+    grouped: readonly string[] = [],
   ) => {
     const all = [
-      workspace("a", tabsOfA, inRepositories),
-      workspace("b", [tab("tb", "b1", "b2")], inRepositories),
-      workspace("c", [tab("tc", "c1", "c2")], inRepositories),
+      workspace("a", tabsOfA, inRepositories, grouped.includes("a")),
+      workspace("b", [tab("tb", "b1", "b2")], inRepositories, grouped.includes("b")),
+      workspace("c", [tab("tc", "c1", "c2")], inRepositories, grouped.includes("c")),
     ];
     const machine = {
       id,
@@ -321,7 +330,7 @@ it.each([
   expect(screen).toHavePathname(`/workspace/${id}/b`);
   expect(mounts).toEqual(["a"]);
   expect(client.newTab).toHaveBeenCalledTimes(1);
-  expect(client.newTab).toHaveBeenCalledWith(id, expect.objectContaining({ id: "b" }), null, false);
+  expect(client.newTab).toHaveBeenCalledWith(id, expect.objectContaining({ id: "b" }), false);
 
   // Back leaves for Home, not for the Workspace it took the place of.
   await act(async () => sessions.get("b")!.onBack());
@@ -719,6 +728,24 @@ describe("a switch from the Workspaces sheet", () => {
     expect(slides).toEqual(["up", "down"]);
   });
 
+  it("slides by where the Workspace sits in the list it was picked from", async () => {
+    const machine = fakeClient();
+    // The Group of `a` and `c` lists `c` above `b`.
+    machine.publish("connected", undefined, undefined, false, ["a", "c"]);
+    await open(machine.client, `/workspace/${machine.id}/b`);
+    await act(async () => sessions.get("b")!.openWorkspaces());
+    await switchTo("b", "c");
+    await act(async () => sessions.get("c")!.sheetGone());
+
+    // Search lists `b` above `c`, as the Machine does, and New Tab in `b`'s menu switches.
+    await act(async () => sessions.get("c")!.openWorkspaces());
+    await act(async () => sessions.get("c")!.listedAs(sessions.get("c")!.rows));
+    await act(async () => sessions.get("c")!.alerts.handlers.onNewTab?.(rowOf("c", "b")));
+    await nextFrame();
+
+    expect(slides).toEqual(["down", "down"]);
+  });
+
   it("takes the first Workspace picked, not a second tap as the sheet goes down", async () => {
     const machine = fakeClient();
     await openSheet(machine);
@@ -819,5 +846,31 @@ describe("switching between a Tab of one Pane and a Tab zoomed into a Pane", () 
     await select("tm");
 
     expect(slides).toEqual(["right", "left"]);
+  });
+});
+
+describe("the Workspace New Worktree opened", () => {
+  it("takes this one's place once the Machine lists it", async () => {
+    const machine = fakeClient();
+    machine.publish("connected", undefined, ["a", "b"]);
+    await open(machine.client, `/workspace/${machine.id}/a`);
+
+    await act(async () => askSwitch(`${machine.id}/a`, `${machine.id}/c`));
+    await nextFrame();
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+
+    await act(async () => machine.publish("connected"));
+    await nextFrame();
+    expect(screen).toHavePathname(`/workspace/${machine.id}/c`);
+  });
+
+  it("takes this one's place at once when the Machine listed it before it answered", async () => {
+    const machine = fakeClient();
+    await open(machine.client, `/workspace/${machine.id}/a`);
+
+    await act(async () => askSwitch(`${machine.id}/a`, `${machine.id}/c`));
+    await nextFrame();
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/c`);
   });
 });

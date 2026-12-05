@@ -29,7 +29,7 @@ import { useState } from "react";
 
 import { maxWidthFraction } from "@/modules/compose-modifiers";
 import { SwipeRow } from "@/modules/swipe-row";
-import { connectionStateText } from "@/shared/machines/text";
+import { connectionStateText, missingText } from "@/shared/machines/text";
 import { useColors } from "@/shared/theme/colors";
 import { groupedCorners } from "@/shared/ui/android/grouped";
 import { useLargeText } from "@/shared/ui/large-text";
@@ -50,11 +50,14 @@ const MENU_ELEVATION = 3;
 const UNDERWAY_ALPHA = 0.45;
 const SPINNER_SIZE = 20;
 const SPINNER_STROKE = 2;
+/** Where a Group member's text starts, set in from a row's 16. */
+const MEMBER_INSET = 32;
 
 export function WorkspaceRowView({
   row,
   first,
   last,
+  indented = false,
   commands,
   closedAlerts,
   onOpen,
@@ -62,6 +65,8 @@ export function WorkspaceRowView({
   row: WorkspaceRow;
   first: boolean;
   last: boolean;
+  /** A member of a Group, set in under it. */
+  indented?: boolean;
   commands: RowCommands;
   /** Grows each time a row alert closes, which puts a swiped row back. */
   closedAlerts: number;
@@ -109,7 +114,11 @@ export function WorkspaceRowView({
       style={{ typography: "bodyMedium" }}
       color={colors.secondaryText}
     >
-      {connected ? workspace.directory : connectionStateText(connection)}
+      {!connected
+        ? connectionStateText(connection)
+        : workspace.missing !== null
+          ? missingText(workspace.missing)
+          : workspace.directory}
     </Text>
   );
 
@@ -151,7 +160,7 @@ export function WorkspaceRowView({
       <Row
         verticalAlignment="center"
         horizontalArrangement={{ spacedBy: 12 }}
-        modifiers={[fillMaxWidth(), padding(16, 12, 16, 12)]}
+        modifiers={[fillMaxWidth(), padding(indented ? MEMBER_INSET : 16, 12, 16, 12)]}
       >
         <Column
           verticalArrangement={{ spacedBy: 2 }}

@@ -8,7 +8,7 @@ import { useRowAlerts } from "./row-alerts";
 import type ScreenContract from "./screen";
 import { text } from "./text";
 
-export default function HomeScreen({ snapshot, ...actions }: HomeScreenProps) {
+export default function HomeScreen({ snapshot, removal, ...actions }: HomeScreenProps) {
   const view = homeView(snapshot);
   const controls = homeControls(view, actions);
   const alerts = useRowAlerts(actions, snapshot);
@@ -21,9 +21,10 @@ export default function HomeScreen({ snapshot, ...actions }: HomeScreenProps) {
           actions={actions}
           newWorkspace={controls.newWorkspace}
           alerts={alerts}
+          removal={removal}
         />
       ) : (
-        <HomeContent view={view} actions={actions} alerts={alerts} />
+        <HomeContent view={view} actions={actions} alerts={alerts} removal={removal} />
       )}
 
       <Stack.Screen.Title large>{text.title}</Stack.Screen.Title>

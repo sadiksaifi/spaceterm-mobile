@@ -12,19 +12,32 @@ export type Workspace = {
   directory: string;
   /** Absent when the directory is in no repository. */
   branch?: string;
-  /** The Terminal Sessions that Kill Workspace ends, across every Worktree. */
+  /** The Terminal Sessions that Kill Workspace ends. */
   terminalSessions: number;
   /**
    * Opaque. Changes whenever what Rename or Kill acts on changes: the name, or the Panes and
    * Terminal Sessions Kill ends. Absent where the Machine client keeps none, as in the mock.
    */
   revision?: string;
-  /** Every Tab of every Worktree, in the order the Machine keeps them. */
+  /** In the order the Machine keeps them. */
   tabs: readonly Tab[];
-  /** The repository the Workspace is in, `null` outside one. */
-  repository: Repository | null;
-  /** The Machine keeps the Tabs in a fixed order, so no Tab moves. */
-  fixedTabOrder?: boolean;
+  /** The Worktree the directory is in, `null` outside a repository. */
+  worktree: Worktree | null;
+  /** The Group it sits in on Home and in the Workspaces sheet, `null` for none. */
+  group: Group | null;
+  /** What of the directory is gone, `null` while it is there. */
+  missing: "worktree" | "directory" | null;
+};
+
+/**
+ * Workspaces shown together under one name. The same Group can span Machines; where they name it
+ * differently, the newest name wins.
+ */
+export type Group = {
+  id: string;
+  name: string;
+  /** When the name was set, in milliseconds since the Unix epoch. */
+  namedAt: number;
 };
 
 /** The side of the Pane it was placed beside that a Pane takes. */
@@ -42,8 +55,6 @@ export type Pane = {
   side: PaneSide;
   /** Closing the Pane would end work the Machine sees, so it asks first. */
   running: boolean;
-  /** Another device controls the Pane, so closing it asks first. */
-  controlledElsewhere: boolean;
   /** Opaque. Changes whenever what Close Pane ends changes. Absent in the mock. */
   revision?: string;
 };
@@ -52,8 +63,6 @@ export type Tab = {
   id: string;
   /** Its first Pane's name. */
   name: string;
-  /** The path of the Worktree the Tab belongs to, `null` outside a repository. */
-  worktree: string | null;
   /** In the order the Machine keeps them. The first is the Tab's own. */
   panes: readonly Pane[];
   /** Opaque. Changes whenever what Close Tab ends changes. Absent in the mock. */
@@ -95,17 +104,14 @@ export type ScreenRun = {
 };
 
 export type Worktree = {
-  /** The Worktree's root, as the Machine's path. */
+  /** The Main Worktree of its repository, as the Machine's path. */
+  root: string;
+  /** The Worktree's own root, as the Machine's path. */
   path: string;
   /** The branch it has checked out, or the short commit of a detached `HEAD`. */
   name: string;
-};
-
-export type Repository = {
-  /** The Main Worktree, as the Machine's path. */
-  root: string;
-  /** As Git lists them, the Main Worktree first. */
-  worktrees: readonly Worktree[];
+  /** It is the Main Worktree, which Remove Worktree cannot remove. */
+  main: boolean;
 };
 
 /** What New Worktree reads from the Machine to fill its form. */
@@ -132,8 +138,8 @@ export type NewWorktreeBranch =
   | { kind: "remote"; remote: string; name: string };
 
 export type WorktreeCreation =
-  /** The Worktree exists, and `tab` is its one Tab. */
-  | { kind: "created"; tab: string }
+  /** The Worktree exists, with `workspaceId` the Workspace that opened in it. */
+  | { kind: "created"; workspaceId: string }
   | { kind: "invalid-name" }
   | { kind: "branch-exists" }
   /** The Machine cannot use the Location: it is not empty, or not a place it can create one. */
@@ -147,8 +153,8 @@ export type WorktreeRemovalReview = {
   changes: boolean;
   /** It has submodule checkouts. */
   submodules: boolean;
-  /** The Tabs it closes, in every Workspace, and the Terminal Sessions it ends. */
-  tabs: number;
+  /** The Workspaces in it, which the remove kills, and the Terminal Sessions it ends. */
+  workspaces: number;
   sessions: number;
   /** Opaque. Names the check, so the Machine refuses a remove when anything changed since. */
   confirmation: string;
@@ -158,12 +164,11 @@ export type WorktreeRemovalReview = {
 export type WorktreeRemovalFailure =
   | "main"
   | "locked"
-  | "pinned"
   /** Git no longer lists it. */
   | "missing"
-  /** It, its Tabs, or their Terminal Sessions changed after the check. Nothing was removed. */
+  /** It, its Workspaces, or their Terminal Sessions changed after the check. Nothing was removed. */
   | "changed"
-  /** It changed after its Tabs closed and their Terminal Sessions ended, so Git kept it. */
+  /** It changed after its Workspaces were killed, so Git kept it. */
   | "changed-after-closing"
   /** The Machine stopped before it confirmed the result. */
   | "interrupted"
@@ -303,16 +308,11 @@ export type MachineClient = {
   ) => Promise<CommandResult>;
   killWorkspace: (machineId: string, workspace: Workspace) => Promise<CommandResult>;
   /**
-   * Opens a Tab with a shell as the Workspace's last Tab, in `worktree` when it is given. `again`
-   * is Try Again of a New Tab that failed: the Machine may have opened that Tab with its answer
-   * lost, and then opens no second one.
+   * Opens a Tab with a shell as the Workspace's last Tab. `again` is Try Again of a New Tab that
+   * failed: the Machine may have opened that Tab with its answer lost, and then opens no second
+   * one.
    */
-  newTab: (
-    machineId: string,
-    workspace: Workspace,
-    worktree: Worktree | null,
-    again: boolean,
-  ) => Promise<NewTabResult>;
+  newTab: (machineId: string, workspace: Workspace, again: boolean) => Promise<NewTabResult>;
   /**
    * Adds a Pane with a shell to `tab`, as its last Pane, split from `source`, one of its Panes,
    * to `side` of it. `again` is as for `newTab`, with the `source` and `side` of the New Pane that
@@ -327,7 +327,7 @@ export type MachineClient = {
     again: boolean,
   ) => Promise<NewPaneResult>;
   /**
-   * Moves `tab` just before or after `beside`, another Tab of its Worktree, in the order the
+   * Moves `tab` just before or after `beside`, another Tab of its Workspace, in the order the
    * Machine keeps for every device.
    */
   moveTab: (
@@ -341,7 +341,7 @@ export type MachineClient = {
    * `tab` and `pane` are as the person saw them. The Machine refuses when what the close ends has
    * changed since, so no Terminal Session ends that the person was not shown. `asked` is whether
    * the person agreed to the close; without it, the Machine also refuses where it can tell that a
-   * command started or another device took control since.
+   * command started since.
    */
   closeTab: (
     machineId: string,
@@ -366,28 +366,23 @@ export type MachineClient = {
     panes: readonly string[],
   ) => Promise<Readonly<Record<string, PaneScreen>>>;
   /** The branches and rule New Worktree needs, or `null` when the Machine did not answer. */
-  worktreeContext: (machineId: string, repository: Repository) => Promise<WorktreeContext | null>;
+  worktreeContext: (machineId: string, worktree: Worktree) => Promise<WorktreeContext | null>;
   /** Where the Machine's rule places a Worktree for `branch`, `null` when the rule gives none. */
   worktreeLocation: (context: WorktreeContext, branch: string) => string | null;
-  /** Creates a Worktree at `location`, which can start with `~/`, and opens one Tab in it. */
+  /**
+   * Creates a Worktree at `location`, which can start with `~/`, and opens a Workspace in it, in
+   * the Group of `workspace` or else a new Group named for the repository.
+   */
   createWorktree: (
     machineId: string,
     workspace: Workspace,
     context: WorktreeContext,
     request: { branch: NewWorktreeBranch; location: string },
   ) => Promise<WorktreeCreation>;
-  /** What removing `worktree` deletes and closes, for the person to confirm. Changes nothing. */
-  checkWorktreeRemoval: (
-    machineId: string,
-    repository: Repository,
-    worktree: Worktree,
-  ) => Promise<WorktreeRemovalCheck>;
-  /** Removes the Worktree `review` names, closing its Tabs and ending their Terminal Sessions. */
-  removeWorktree: (
-    machineId: string,
-    repository: Repository,
-    review: WorktreeRemovalReview,
-  ) => Promise<WorktreeRemoval>;
+  /** What removing `worktree` deletes and kills, for the person to confirm. Changes nothing. */
+  checkWorktreeRemoval: (machineId: string, worktree: Worktree) => Promise<WorktreeRemovalCheck>;
+  /** Removes the Worktree `review` names, killing every Workspace in it. */
+  removeWorktree: (machineId: string, review: WorktreeRemovalReview) => Promise<WorktreeRemoval>;
   /** Closes this device's connection to a Machine. Nothing on the Machine changes. */
   disconnect: (machineId: string) => void;
   /**

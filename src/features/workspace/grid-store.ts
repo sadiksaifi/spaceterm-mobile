@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import type { MachinesSnapshot } from "@/shared/machines/model";
 
-import { listedState, NO_GRID_STATE, unexpired, type GridState } from "./grid";
+import { NO_GRID_STATE, unexpired, type GridState } from "./grid";
 
 /**
  * Each Workspace's grid state, by `machineId/workspaceId`, while the app runs. It outlives the
@@ -39,20 +39,17 @@ export function changeGridState(key: string, change: (state: GridState) => GridS
 
 /**
  * Lets go of what a connected Machine's list settles: the state of a Workspace it no longer
- * lists, or of an unpaired Machine, and the Tabs a listed Workspace no longer has. A Machine that
- * is not connected may list them again.
+ * lists, or of an unpaired Machine. A Machine that is not connected may list them again.
  */
 export function pruneGridStates({ starting, machines }: MachinesSnapshot) {
   if (starting) return;
   let pruned = false;
-  for (const [key, state] of states) {
+  for (const key of states.keys()) {
     const machine = machines.find((each) => key.startsWith(`${each.id}/`));
     if (machine !== undefined && machine.connection !== "connected") continue;
     const workspace = machine?.workspaces.find((each) => key === `${machine.id}/${each.id}`);
-    const next = workspace === undefined ? null : listedState(state, workspace.tabs);
-    if (next === state) continue;
-    if (next === null) states.delete(key);
-    else states.set(key, next);
+    if (workspace !== undefined) continue;
+    states.delete(key);
     pruned = true;
   }
   if (pruned) listeners.forEach((listener) => listener());

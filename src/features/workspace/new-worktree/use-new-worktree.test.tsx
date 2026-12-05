@@ -3,8 +3,6 @@ import { act, renderHook } from "@testing-library/react-native";
 
 import type { Workspace, WorktreeContext, WorktreeCreation } from "@/shared/machines/model";
 
-import { pick } from "../grid";
-import { changeGridState, useGridState } from "../grid-store";
 import { useNewWorktree, type NewWorktreeClient } from "./use-new-worktree";
 
 const CONTEXT: WorktreeContext = {
@@ -23,17 +21,15 @@ const WORKSPACE: Workspace = {
   directory: "~/srv/api",
   terminalSessions: 0,
   tabs: [],
-  repository: { root: "/srv/api", worktrees: [{ path: "/srv/api", name: "main" }] },
+  repository: { root: "/srv/api", worktree: { path: "/srv/api", name: "main" } },
+  group: null,
 };
-
-/** Each test gets its own Machine, so the grid state the app keeps does not carry over. */
-let machines = 0;
 
 async function render(
   creations: (WorktreeCreation | Promise<WorktreeCreation>)[],
   contexts: (WorktreeContext | null)[] = [CONTEXT],
 ) {
-  const machineId = `mac-${(machines += 1)}`;
+  const machineId = "mac";
   const onCreated = jest.fn();
   const sent: Parameters<NewWorktreeClient["createWorktree"]>[3][] = [];
   const client: NewWorktreeClient = {
@@ -51,64 +47,26 @@ async function render(
 }
 
 describe("useNewWorktree", () => {
-  it("opens the new Worktree's Tab once created, and closes the form", async () => {
-    const { result, machineId, onCreated } = await render([{ kind: "created", tab: "t9" }]);
+  it("hands over the Workspace the Machine opened in the new Worktree", async () => {
+    const { result, onCreated } = await render([{ kind: "created", workspace: "w9" }]);
     await act(async () => result.current.setName("topic"));
     await act(async () => result.current.create());
 
     expect(onCreated).toHaveBeenCalledTimes(1);
-    const grid = await renderHook(() => useGridState(`${machineId}/w`));
-    expect(grid.result.current[0]).toMatchObject({ picked: null, expecting: "t9", used: ["t9"] });
+    expect(onCreated).toHaveBeenCalledWith("w9");
   });
 
-  it("opens the new Worktree's Tab but leaves the screen alone when the form closed first", async () => {
+  it("leaves the screen alone when the form closed before the Worktree was created", async () => {
     let answer: (creation: WorktreeCreation) => void = () => {};
     const created = new Promise<WorktreeCreation>((resolve) => (answer = resolve));
-    const { result, machineId, onCreated, unmount } = await render([created]);
+    const { result, onCreated, unmount } = await render([created]);
     await act(async () => result.current.setName("topic"));
     await act(async () => result.current.create());
 
     await unmount();
-    await act(async () => answer({ kind: "created", tab: "t9" }));
+    await act(async () => answer({ kind: "created", workspace: "w9" }));
 
     expect(onCreated).not.toHaveBeenCalled();
-    const grid = await renderHook(() => useGridState(`${machineId}/w`));
-    expect(grid.result.current[0]).toMatchObject({ expecting: "t9", used: ["t9"] });
-  });
-
-  it("leaves the Worktree the person picked while Create was on its way", async () => {
-    let answer: (creation: WorktreeCreation) => void = () => {};
-    const created = new Promise<WorktreeCreation>((resolve) => (answer = resolve));
-    const { result, machineId, unmount } = await render([created]);
-    await act(async () => result.current.setName("topic"));
-    await act(async () => result.current.create());
-
-    await unmount();
-    const other = "/srv/api-other";
-    await act(async () => changeGridState(`${machineId}/w`, (grid) => pick(grid, other)));
-    await act(async () => answer({ kind: "created", tab: "t9" }));
-
-    const grid = await renderHook(() => useGridState(`${machineId}/w`));
-    expect(grid.result.current[0]).toMatchObject({ picked: other, expecting: null });
-  });
-
-  it("leaves the Worktree picked again while Create was on its way, as it was before", async () => {
-    let answer: (creation: WorktreeCreation) => void = () => {};
-    const created = new Promise<WorktreeCreation>((resolve) => (answer = resolve));
-    const { result, machineId, unmount } = await render([created]);
-    const key = `${machineId}/w`;
-    const [first, other] = ["/srv/api-first", "/srv/api-other"];
-    await act(async () => changeGridState(key, (grid) => pick(grid, first)));
-    await act(async () => result.current.setName("topic"));
-    await act(async () => result.current.create());
-
-    await unmount();
-    await act(async () => changeGridState(key, (grid) => pick(grid, other)));
-    await act(async () => changeGridState(key, (grid) => pick(grid, first)));
-    await act(async () => answer({ kind: "created", tab: "t9" }));
-
-    const grid = await renderHook(() => useGridState(key));
-    expect(grid.result.current[0]).toMatchObject({ picked: first, expecting: null });
   });
 
   it("says a Location is not empty until the Location changes", async () => {
@@ -137,7 +95,10 @@ describe("useNewWorktree", () => {
   });
 
   it("tries again with the Create that failed, even after the form changed", async () => {
-    const { result, sent } = await render([{ kind: "failed" }, { kind: "created", tab: "t9" }]);
+    const { result, sent } = await render([
+      { kind: "failed" },
+      { kind: "created", workspace: "w9" },
+    ]);
     await act(async () => result.current.setName("topic"));
     await act(async () => result.current.create());
     expect(result.current.failure).toBe("create");

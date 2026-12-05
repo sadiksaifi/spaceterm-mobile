@@ -160,7 +160,7 @@ jest.mock("@/modules/swipe-row", () => {
   return { SwipeRow: Object.assign(Pass, { Background: () => null, Content: Pass }) };
 });
 
-const tab = (id: string): Tab => ({ id, name: id, worktree: null, panes: [] });
+const tab = (id: string): Tab => ({ id, name: id, panes: [] });
 
 /**
  * A Machine with Workspaces `a` and `b`. Each test gets its own Machine, so the commands and grid
@@ -180,6 +180,7 @@ function fakeClient() {
       terminalSessions: 1,
       tabs: [tab(`t${each}`)],
       repository: null,
+      group: null,
     })),
   };
   const snapshot = {
@@ -268,7 +269,6 @@ describe("a switch from the Workspaces sheet", () => {
     expect(machine.client.newTab).toHaveBeenCalledWith(
       machine.id,
       expect.objectContaining({ id: "b" }),
-      null,
       false,
     );
 

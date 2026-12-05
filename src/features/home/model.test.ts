@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Machine, UnreachableState, Workspace } from "@/shared/machines/model";
 
+import type { ListItem } from "./groups";
 import { homeView, isSearchable } from "./model";
 
 const mobile: Workspace = {
@@ -12,6 +13,7 @@ const mobile: Workspace = {
   terminalSessions: 1,
   tabs: [],
   repository: null,
+  group: null,
 };
 const desktop: Workspace = {
   id: "w2",
@@ -21,6 +23,7 @@ const desktop: Workspace = {
   terminalSessions: 1,
   tabs: [],
   repository: null,
+  group: null,
 };
 const logs: Workspace = {
   id: "w3",
@@ -29,7 +32,23 @@ const logs: Workspace = {
   terminalSessions: 1,
   tabs: [],
   repository: null,
+  group: null,
 };
+
+const group = (name: string, namedAt = 0) => ({ id: "g", name, namedAt });
+
+/** Each item's Workspace name, or a Group's name with its Workspaces' names. */
+function names(items: readonly ListItem[]) {
+  return items.map((item) =>
+    item.kind === "workspace"
+      ? item.row.workspace.name
+      : [item.group.name, item.group.rows.map((row) => row.workspace.name)],
+  );
+}
+
+function ids(items: readonly ListItem[]) {
+  return items.map((item) => (item.kind === "workspace" ? item.row.workspace.id : item.group.id));
+}
 
 function connected(name: string, workspaces: readonly Workspace[]): Machine {
   return { id: name, name, connection: "connected", workspaces };
@@ -64,7 +83,12 @@ describe("homeView", () => {
     expect(view).toMatchObject({
       kind: "workspaces",
       canCreateWorkspace: false,
-      rows: [{ machineName: "MacBook Pro", connection: "reconnecting", workspace: mobile }],
+      items: [
+        {
+          kind: "workspace",
+          row: { machineName: "MacBook Pro", connection: "reconnecting", workspace: mobile },
+        },
+      ],
     });
   });
 
@@ -73,10 +97,24 @@ describe("homeView", () => {
       machines: [connected("MacBook Pro", [mobile, desktop]), connected("build-server", [logs])],
       starting: false,
     });
-    expect(view.kind === "workspaces" && view.rows.map((row) => row.workspace.name)).toEqual([
+    expect(view.kind === "workspaces" && names(view.items)).toEqual([
       "spaceterm-mobile",
       "spaceterm-desktop",
       "logs",
+    ]);
+  });
+
+  it("lists a Group where its first Workspace is, with its Workspaces under it", () => {
+    const view = homeView({
+      machines: [
+        connected("MacBook Pro", [mobile, { ...desktop, group: group("apps") }]),
+        connected("build-server", [{ ...logs, group: group("apps") }]),
+      ],
+      starting: false,
+    });
+    expect(view.kind === "workspaces" && names(view.items)).toEqual([
+      "spaceterm-mobile",
+      ["apps", ["spaceterm-desktop", "logs"]],
     ]);
   });
 
@@ -91,7 +129,7 @@ describe("homeView", () => {
     expect(view).toMatchObject({
       kind: "workspaces",
       canCreateWorkspace: true,
-      rows: [{ connection: "connected" }, { connection: "not-connected" }],
+      items: [{ row: { connection: "connected" } }, { row: { connection: "not-connected" } }],
     });
   });
 
@@ -103,7 +141,7 @@ describe("homeView", () => {
     expect(view).toMatchObject({
       kind: "workspaces",
       canCreateWorkspace: false,
-      rows: [{ connection: "still-not-connected" }],
+      items: [{ row: { connection: "still-not-connected" } }],
     });
   });
 
@@ -157,12 +195,42 @@ describe("homeView search", () => {
     starting: false,
   };
 
-  it("matches the Workspace name only, ignoring case", () => {
+  it("matches the Workspace name or its Group's name, ignoring case", () => {
     const view = homeView(snapshot, "  SpaceTerm ");
-    expect(view.kind === "workspaces" && view.rows.map((row) => row.workspace.id)).toEqual([
-      "w1",
-      "w2",
-    ]);
+    expect(view.kind === "workspaces" && ids(view.items)).toEqual(["w1", "w2"]);
+  });
+
+  it("lists a Group's Workspaces that match on their own", () => {
+    const grouped = {
+      machines: [
+        connected("MacBook Pro", [
+          { ...mobile, group: group("apps") },
+          { ...desktop, group: group("apps") },
+        ]),
+        connected("build-server", [logs]),
+      ],
+      starting: false,
+    };
+    const view = homeView(grouped, "APPS");
+    expect(view.kind === "workspaces" && ids(view.items)).toEqual(["w1", "w2"]);
+    expect(homeView(grouped, "desktop")).toMatchObject({
+      items: [{ kind: "workspace", row: { workspace: { id: "w2" } } }],
+    });
+  });
+
+  it("matches every member by the name its Group row shows, not an older one", () => {
+    const renamed = {
+      machines: [
+        connected("MacBook Pro", [
+          { ...mobile, group: group("old", 1) },
+          { ...desktop, group: group("apps", 2) },
+        ]),
+      ],
+      starting: false,
+    };
+    const view = homeView(renamed, "apps");
+    expect(view.kind === "workspaces" && ids(view.items)).toEqual(["w1", "w2"]);
+    expect(homeView(renamed, "old")).toMatchObject({ kind: "no-results" });
   });
 
   it("does not match the directory or the Machine", () => {

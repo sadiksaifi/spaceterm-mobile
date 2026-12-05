@@ -1,9 +1,12 @@
 import type { MockMachine } from "./mock";
-import type { Pane, Tab } from "./model";
+import type { Pane, Tab, WorkspaceGroup } from "./model";
 
 const MAC_HOME = "/Users/you";
 const LINUX_HOME = "/home/you";
 const MOBILE = `${MAC_HOME}/Projects/spaceterm-mobile`;
+const PAIRING = `${MOBILE}-feat-pairing`;
+/** The Group New Worktree formed for spaceterm-mobile's Worktree Workspaces. */
+const MOBILE_GROUP: WorkspaceGroup = { id: "g-mobile", name: "spaceterm-mobile", namedAt: 0 };
 
 /** A Pane as the mockups draw it: idle unless `running`. */
 function pane(id: string, name: string, place: Partial<Pane> = {}): Pane {
@@ -19,8 +22,8 @@ function pane(id: string, name: string, place: Partial<Pane> = {}): Pane {
 }
 
 /** A Tab named after its first Pane. */
-function tab(id: string, worktree: string | null, panes: Pane[]): Tab {
-  return { id, name: panes[0].name, worktree, panes };
+function tab(id: string, panes: Pane[]): Tab {
+  return { id, name: panes[0].name, panes };
 }
 
 export const macbook: MockMachine = {
@@ -72,34 +75,39 @@ export const macbook: MockMachine = {
       // SpaceTerm Desktop's split from its screenshots, wider than a phone, and a column of Panes
       // taller than one.
       tabs: [
-        tab("t-claude", MOBILE, [pane("p-claude", "Claude Code", { running: true })]),
-        tab("t-expo", MOBILE, [
+        tab("t-claude", [pane("p-claude", "Claude Code", { running: true })]),
+        tab("t-expo", [
           pane("p-expo", "expo start", { running: true }),
           pane("p-tests", "zsh", { source: "p-expo", side: "right" }),
           pane("p-log", "git log", { source: "p-tests", side: "down", running: true }),
         ]),
-        tab("t-nvim", MOBILE, [
+        tab("t-nvim", [
           pane("p-nvim-edit", "nvim", { running: true }),
           pane("p-nvim-tests", "tests", { source: "p-nvim-edit", side: "right" }),
           pane("p-nvim-zsh", "zsh", { source: "p-nvim-tests", side: "down" }),
           pane("p-nvim-log", "git log", { source: "p-nvim-tests", side: "right" }),
         ]),
-        tab("t-logs", MOBILE, [
+        tab("t-logs", [
           pane("p-logs-tail", "logs", { running: true }),
           pane("p-logs-api", "api", { source: "p-logs-tail", side: "right" }),
           pane("p-logs-worker", "worker", { source: "p-logs-api", side: "down" }),
           pane("p-logs-db", "db", { source: "p-logs-worker", side: "down" }),
           pane("p-logs-zsh", "zsh", { source: "p-logs-db", side: "down" }),
         ]),
-        tab("t-zsh", MOBILE, [pane("p-zsh", "zsh")]),
+        tab("t-zsh", [pane("p-zsh", "zsh")]),
       ],
-      repository: {
-        root: MOBILE,
-        worktrees: [
-          { path: MOBILE, name: "main" },
-          { path: `${MOBILE}-feat-pairing`, name: "feat/pairing" },
-        ],
-      },
+      repository: { root: MOBILE, worktree: { path: MOBILE, name: "main" } },
+      group: MOBILE_GROUP,
+    },
+    {
+      id: "w-mobile-pairing",
+      name: "spaceterm-mobile-feat-pairing",
+      directory: "~/Projects/spaceterm-mobile-feat-pairing",
+      branch: "feat/pairing",
+      terminalSessions: 1,
+      tabs: [tab("t-pairing", [pane("p-pairing", "zsh")])],
+      repository: { root: MOBILE, worktree: { path: PAIRING, name: "feat/pairing" } },
+      group: MOBILE_GROUP,
     },
     {
       id: "w-desktop",
@@ -108,7 +116,7 @@ export const macbook: MockMachine = {
       branch: "fix/sidebar",
       terminalSessions: 3,
       tabs: [
-        tab("t-cargo", null, [
+        tab("t-cargo", [
           pane("p-cargo", "cargo run", { running: true }),
           pane("p-desktop-zsh", "zsh", { source: "p-cargo", side: "right" }),
           pane("p-nvim", "nvim", {
@@ -119,6 +127,7 @@ export const macbook: MockMachine = {
         ]),
       ],
       repository: null,
+      group: null,
     },
   ],
 };
@@ -152,18 +161,20 @@ const buildServer: MockMachine = {
       branch: "main",
       terminalSessions: 2,
       tabs: [
-        tab("t-api", null, [pane("p-api", "go run ./cmd/api", { running: true })]),
-        tab("t-api-zsh", null, [pane("p-api-zsh", "zsh")]),
+        tab("t-api", [pane("p-api", "go run ./cmd/api", { running: true })]),
+        tab("t-api-zsh", [pane("p-api-zsh", "zsh")]),
       ],
       repository: null,
+      group: null,
     },
     {
       id: "w-logs",
       name: "logs",
       directory: "/var/log",
       terminalSessions: 1,
-      tabs: [tab("t-logs", null, [pane("p-logs", "zsh")])],
+      tabs: [tab("t-logs", [pane("p-logs", "zsh")])],
       repository: null,
+      group: null,
     },
   ],
 };
@@ -180,8 +191,9 @@ const homeServer: MockMachine = {
       name: "homelab",
       directory: "~/homelab",
       terminalSessions: 1,
-      tabs: [tab("t-homelab", null, [pane("p-homelab", "zsh")])],
+      tabs: [tab("t-homelab", [pane("p-homelab", "zsh")])],
       repository: null,
+      group: null,
     },
   ],
 };

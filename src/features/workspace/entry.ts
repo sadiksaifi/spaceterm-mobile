@@ -2,19 +2,10 @@ import type { Href } from "expo-router";
 
 import type { MachinesSnapshot } from "@/shared/machines/model";
 
-import { gridView } from "./grid";
-import { readGridState } from "./grid-store";
 import { shownView, type SavedView } from "./saved-view";
 
-/**
- * What a Workspace does once its Tabs show, as a menu elsewhere asked. `pick-worktree` picks the
- * Worktree at `path` as the Workspace's own Worktree menu does, opening a Tab in one with none.
- */
-export type WorkspaceAction =
-  | "new-tab"
-  | "new-worktree"
-  | "remove-worktree"
-  | { kind: "pick-worktree"; path: string };
+/** What a Workspace does once its Tabs show, as a menu elsewhere asked. */
+export type WorkspaceAction = "new-tab" | "new-worktree" | "remove-worktree";
 
 /**
  * The actions this app asked for and the Workspace has not run yet, by `machineId/workspaceId`.
@@ -33,6 +24,37 @@ export function takeAction(key: string): WorkspaceAction | null {
 export function askAction(key: string, action: WorkspaceAction | undefined) {
   if (action === undefined) asked.delete(key);
   else asked.set(key, action);
+}
+
+/**
+ * How long a Workspace waits for its Machine to list the Workspace it was asked to switch to. A
+ * Workspace closed there before this device saw it is never listed.
+ */
+const SWITCH_WAIT = 10_000;
+
+/** The Workspace each Workspace switches to once listed, by `machineId/workspaceId`. */
+const switches = new Map<string, { workspace: string; until: number }>();
+
+/**
+ * Asks the Workspace `key` to switch to the Workspace `workspace` of its Machine once the Machine
+ * lists it, as New Worktree does with the Workspace it opened.
+ */
+export function askSwitch(key: string, workspace: string) {
+  switches.set(key, { workspace, until: Date.now() + SWITCH_WAIT });
+}
+
+/** The Workspace `key` was asked to switch to, while it waits; `null` once its time is past. */
+export function askedSwitch(key: string): string | null {
+  const asked = switches.get(key);
+  if (asked === undefined) return null;
+  if (Date.now() < asked.until) return asked.workspace;
+  switches.delete(key);
+  return null;
+}
+
+/** The switch asked of `key` happened, or no longer can. */
+export function dropSwitch(key: string) {
+  switches.delete(key);
 }
 
 /**
@@ -56,8 +78,8 @@ export function workspaceHref(
 
 /**
  * The Pane the Workspace opens zoomed into, as the Workspace itself would show it: the saved Tab,
- * else the first, among the Tabs of its active Worktree, zoomed into its saved Pane while that Tab
- * lists it beside another. `null` opens the canvas.
+ * else the first, zoomed into its saved Pane while that Tab lists it beside another. `null` opens
+ * the canvas.
  */
 export function restoredPane(
   { machines }: MachinesSnapshot,
@@ -68,6 +90,5 @@ export function restoredPane(
   const machine = machines.find((each) => each.id === machineId);
   const workspace = machine?.workspaces?.find((each) => each.id === workspaceId);
   if (workspace === undefined) return null;
-  const { tabs } = gridView(workspace, readGridState(`${machineId}/${workspaceId}`), saved.tab);
-  return shownView(saved, tabs).pane?.id ?? null;
+  return shownView(saved, workspace.tabs).pane?.id ?? null;
 }

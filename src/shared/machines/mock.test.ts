@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import type { Workspace, WorktreeContext } from "./model";
 import { createMockClient, type MockMachine, type MockPairing } from "./mock";
 
 const mac: MockMachine = {
@@ -18,13 +19,14 @@ const mac: MockMachine = {
   workspaces: [],
 };
 
-const workspace = {
+const workspace: Workspace = {
   id: "w1",
   name: "app",
   directory: "~/Projects/app",
   terminalSessions: 1,
   tabs: [],
   repository: null,
+  group: null,
 };
 
 describe("the mock client", () => {
@@ -374,8 +376,8 @@ describe("the mock client's Tabs", () => {
     ...workspace,
     terminalSessions: 3,
     tabs: [
-      { id: "t1", name: "zsh", worktree: null, panes: [zsh("p1"), zsh("p2", "p1")] },
-      { id: "t2", name: "zsh", worktree: null, panes: [zsh("p3")] },
+      { id: "t1", name: "zsh", panes: [zsh("p1"), zsh("p2", "p1")] },
+      { id: "t2", name: "zsh", panes: [zsh("p3")] },
     ],
   };
   const listedNow = (client: ReturnType<typeof createMockClient>) =>
@@ -394,7 +396,7 @@ describe("the mock client's Tabs", () => {
   it("adds a Tab last and a Pane last, on the side of its source it was split to", async () => {
     const client = createMockClient([{ ...mac, workspaces: [split] }]);
 
-    const opened = await client.newTab("mac", split, null, false);
+    const opened = await client.newTab("mac", split, false);
     const added = await client.newPane(
       "mac",
       split,
@@ -420,5 +422,121 @@ describe("the mock client's Tabs", () => {
     expect(order()).toEqual(["t2", "t1"]);
     await client.moveTab("mac", split, first, second, "before");
     expect(order()).toEqual(["t1", "t2"]);
+  });
+});
+
+describe("the mock client's Worktrees", () => {
+  const ROOT = "/Users/you/Projects/app";
+  const FIX = "/Users/you/.worktrees/app/fix";
+  const tab = (id: string, running = false) => ({
+    id,
+    name: "zsh",
+    panes: [
+      {
+        id: `${id}-p`,
+        name: "zsh",
+        source: null,
+        side: "right" as const,
+        running,
+        controlledElsewhere: false,
+      },
+    ],
+  });
+  const main: Workspace = {
+    ...workspace,
+    repository: { root: ROOT, worktree: { path: ROOT, name: "main" } },
+  };
+  const fix: Workspace = {
+    ...workspace,
+    id: "w-fix",
+    name: "fix",
+    directory: "~/.worktrees/app/fix",
+    tabs: [tab("t1", true), tab("t2")],
+    repository: { root: ROOT, worktree: { path: FIX, name: "fix" } },
+  };
+  const fixAgain: Workspace = { ...fix, id: "w-fix-2", tabs: [tab("t3")] };
+  const repo: MockMachine = {
+    ...mac,
+    git: { [ROOT]: { local: ["main", "fix"], remote: [] } },
+    workspaces: [main, fix, fixAgain],
+  };
+  const context: WorktreeContext = {
+    root: ROOT,
+    local: ["main", "fix"],
+    remote: [],
+    checkedOut: ["main", "fix"],
+    startFrom: "main",
+    template: "~/.worktrees/{repository}/{branch}",
+    home: "/Users/you",
+  };
+  const listed = (client: ReturnType<typeof createMockClient>) =>
+    client.getSnapshot().machines[0].workspaces ?? [];
+
+  it("lists as checked out the branch of each Workspace in the repository", async () => {
+    const client = createMockClient([repo]);
+
+    expect(await client.worktreeContext("mac", main.repository!)).toMatchObject({
+      checkedOut: ["main", "fix", "fix"],
+    });
+  });
+
+  it("opens a Workspace in the new Worktree, in a Group named for the repository", async () => {
+    const client = createMockClient([repo]);
+
+    const created = await client.createWorktree("mac", main, context, {
+      branch: { kind: "new", name: "topic", base: "main", baseIsRemote: false },
+      location: "~/.worktrees/app/topic",
+    });
+
+    if (created.kind !== "created") throw new Error("not created");
+    const opened = listed(client).find((each) => each.id === created.workspace);
+    expect(opened).toMatchObject({
+      name: "topic",
+      branch: "topic",
+      repository: {
+        root: ROOT,
+        worktree: { path: "/Users/you/.worktrees/app/topic", name: "topic" },
+      },
+      group: { name: "app" },
+    });
+    expect(listed(client).find((each) => each.id === "w1")?.group).toEqual(opened?.group);
+  });
+
+  it("puts the new Workspace in its source's Group", async () => {
+    const group = { id: "g1", name: "mine", namedAt: 3 };
+    const client = createMockClient([{ ...repo, workspaces: [{ ...main, group }] }]);
+
+    const created = await client.createWorktree("mac", { ...main, group }, context, {
+      branch: { kind: "existing", name: "fix" },
+      location: "~/.worktrees/app/fix-2",
+    });
+
+    if (created.kind !== "created") throw new Error("not created");
+    expect(listed(client).find((each) => each.id === created.workspace)?.group).toEqual(group);
+  });
+
+  it("removes a Worktree with every Workspace pinned in it, after counting their Tabs", async () => {
+    const client = createMockClient([repo]);
+
+    const check = await client.checkWorktreeRemoval(
+      "mac",
+      fix.repository!,
+      fix.repository!.worktree,
+    );
+    if (check.kind !== "review") throw new Error("no review");
+    expect(check.review).toMatchObject({ changes: true, tabs: 3, sessions: 3 });
+
+    expect(await client.removeWorktree("mac", fix.repository!, check.review)).toEqual({
+      kind: "removed",
+    });
+    expect(listed(client).map((each) => each.id)).toEqual(["w1"]);
+  });
+
+  it("refuses to remove the Main Worktree", async () => {
+    const client = createMockClient([repo]);
+
+    expect(
+      await client.checkWorktreeRemoval("mac", main.repository!, main.repository!.worktree),
+    ).toEqual({ kind: "failed", failure: "main" });
   });
 });

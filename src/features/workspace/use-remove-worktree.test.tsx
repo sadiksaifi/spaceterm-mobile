@@ -13,7 +13,7 @@ import { useRemoveWorktree, type RemovalClient } from "./use-remove-worktree";
 
 const main: Worktree = { path: "/srv/api", name: "main" };
 const fix: Worktree = { path: "/srv/api-fix", name: "fix" };
-const repository: Repository = { root: main.path, worktrees: [main, fix] };
+const repository: Repository = { root: main.path, worktree: fix };
 const review: WorktreeRemovalReview = {
   worktree: fix,
   changes: true,
@@ -25,7 +25,10 @@ const review: WorktreeRemovalReview = {
 
 async function render(
   client: Partial<RemovalClient>,
-  { active = fix, connected = true }: { active?: Worktree; connected?: boolean } = {},
+  {
+    pinned = repository,
+    connected = true,
+  }: { pinned?: Repository | null; connected?: boolean } = {},
 ) {
   const full = {
     checkWorktreeRemoval: jest.fn(async (): Promise<WorktreeRemovalCheck> => ({
@@ -41,8 +44,7 @@ async function render(
         client: full,
         machineId: "m1",
         workspaceId,
-        repository,
-        active,
+        repository: pinned,
         connected,
       }),
     { initialProps: { workspaceId: "w1" } },
@@ -51,8 +53,10 @@ async function render(
 }
 
 describe("useRemoveWorktree", () => {
-  it("offers no remove for the Main Worktree or a Machine that is not connected", async () => {
-    expect((await render({}, { active: main })).result.current.start).toBeUndefined();
+  it("offers no remove for the Main Worktree, no Worktree, or a Machine that is not connected", async () => {
+    const inMain = { root: main.path, worktree: main };
+    expect((await render({}, { pinned: inMain })).result.current.start).toBeUndefined();
+    expect((await render({}, { pinned: null })).result.current.start).toBeUndefined();
     expect((await render({}, { connected: false })).result.current.start).toBeUndefined();
     expect((await render({})).result.current.start).toBeDefined();
   });

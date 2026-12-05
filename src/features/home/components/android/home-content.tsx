@@ -25,7 +25,7 @@ export function HomeContent({
   if (view.kind === "workspaces") {
     return (
       <WorkspaceList
-        rows={view.rows}
+        items={view.items}
         onOpen={actions.onOpenWorkspace}
         alerts={alerts}
         bottomPadding={bottomPadding}

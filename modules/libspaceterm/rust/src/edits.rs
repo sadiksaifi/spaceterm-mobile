@@ -364,6 +364,7 @@ mod tests {
         let new_tab = |workspace: u8| Mutation::CreateTab {
             workspace: [workspace; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = Outcome::Accepted { target: [7; 32] };
@@ -390,6 +391,7 @@ mod tests {
         let new_tab = |workspace: u8| Mutation::CreateTab {
             workspace: [workspace; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = |tab: u8| Outcome::Accepted { target: [tab; 32] };
@@ -423,6 +425,7 @@ mod tests {
         let new_tab = Mutation::CreateTab {
             workspace: [1; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = |tab: u8| Outcome::Accepted { target: [tab; 32] };

@@ -2,18 +2,17 @@ import {
   BottomSheet,
   Button,
   ContextMenu,
+  DisclosureGroup,
   Divider,
   Group,
   HStack,
   Image,
   List,
-  Menu,
   Section,
   Spacer,
   SwipeActions,
   Text,
   TextField,
-  Toggle,
   VStack,
   type TextFieldRef,
 } from "@expo/ui/swift-ui";
@@ -48,22 +47,25 @@ import { useRef, useState, type ComponentProps, type ReactNode, type RefObject }
 import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
-import type { WorkspaceRow } from "@/features/home/model";
+import { expandedGroups, useExpandedGroups } from "@/features/home/expanded-groups";
+import { grouped, type GroupRow } from "@/features/home/groups";
+import { searchRows, type WorkspaceRow } from "@/features/home/model";
 import { connectionStateText } from "@/shared/machines/text";
 import { useColors } from "@/shared/theme/colors";
 import { secondary } from "@/shared/ui/ios/modifiers";
 
 import { useWorkspace } from "../../session";
 import { text } from "../../text";
-import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
+import { rowDetail, type WorktreeActions } from "../../worktree-actions";
 
 /** The sheet's height while searching: the search field and about two Workspaces. */
 const SEARCHING: PresentationDetent = { fraction: 0.3 };
 
 /**
- * Search and New Workspace, then the Workspaces Home lists, with the one on screen checked.
- * Picking a Workspace closes the sheet on it. Touch and hold a row for its menu, with its
- * Worktrees in a submenu. `alertsView` shows Rename and Kill over the sheet while it is open.
+ * Search and New Workspace, then the Workspaces Home lists, with the one on screen checked. A
+ * Workspace Group expands and collapses as on Home. Picking a Workspace closes the sheet on it.
+ * Touch and hold a row for its menu. `alertsView` shows Rename and Kill over the sheet while it is
+ * open.
  * While Search has the keyboard, New Workspace turns into Cancel, which clears and leaves Search
  * and brings the sheet back to half height, as the system's search does.
  */
@@ -100,11 +102,9 @@ export function WorkspacesSheet({
         ? [SEARCHING]
         : ["medium", "large"];
   const field = useRef<TextFieldRef>(null);
-  const needle = query.trim().toLocaleLowerCase();
-  const shown =
-    needle === ""
-      ? rows
-      : rows.filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle));
+  const expanded = useExpandedGroups();
+  // Search lists every match on its own, out of its Group.
+  const searched = query.trim() === "" ? null : searchRows(rows, query);
   // The field keeps its own text: the sheet's content stays mounted while it is closed, so it
   // would come back with the old query over every Workspace. Clearing it clears both.
   // Cancel ends Search and leaves the sheet at the height it had before.
@@ -128,6 +128,22 @@ export function WorkspacesSheet({
     setBrowsing("medium");
     session.sheetGone();
   };
+
+  const sheetRow = (row: WorkspaceRow) => (
+    <SheetRow
+      key={row.key}
+      row={row}
+      checked={row.key === selected}
+      commands={rowCommands(row, alerts.handlers, alerts.underway.get(row.key) ?? null)}
+      detail={rowDetail(row)}
+      worktrees={session.worktreeActions(row)}
+      onMenu={close}
+      onPick={() => {
+        close();
+        session.switchTo(row);
+      }}
+    />
+  );
 
   return (
     <BottomSheet
@@ -188,25 +204,22 @@ export function WorkspacesSheet({
             </HStack>
             <List modifiers={[listStyle("plain")]}>
               <Section>
-                {shown.map((row) => (
-                  <SheetRow
-                    key={row.key}
-                    row={row}
-                    checked={row.key === selected}
-                    commands={rowCommands(
-                      row,
-                      alerts.handlers,
-                      alerts.underway.get(row.key) ?? null,
-                    )}
-                    detail={rowDetail(row, session.worktreesOf(row))}
-                    worktrees={session.worktreeMenu(row)}
-                    onMenu={close}
-                    onPick={() => {
-                      close();
-                      session.switchTo(row);
-                    }}
-                  />
-                ))}
+                {(searched === null
+                  ? grouped(rows)
+                  : searched.map((row) => ({ kind: "workspace" as const, row }))
+                ).map((item) =>
+                  item.kind === "workspace" ? (
+                    sheetRow(item.row)
+                  ) : (
+                    <SheetGroup
+                      key={item.group.key}
+                      group={item.group}
+                      expanded={expanded.has(item.group.id)}
+                    >
+                      {item.group.rows.map(sheetRow)}
+                    </SheetGroup>
+                  ),
+                )}
               </Section>
             </List>
           </VStack>,
@@ -278,9 +291,32 @@ function SearchField({
   );
 }
 
+/** A Workspace Group's name over its Workspaces, which show while it is expanded. */
+function SheetGroup({
+  group,
+  expanded,
+  children,
+}: {
+  group: GroupRow;
+  expanded: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <DisclosureGroup
+      isExpanded={expanded}
+      onIsExpandedChange={(open) => expandedGroups().set(group.id, open)}
+    >
+      <DisclosureGroup.Label>
+        <Text modifiers={[font({ textStyle: "headline" }), lineLimit(1)]}>{group.name}</Text>
+      </DisclosureGroup.Label>
+      {children}
+    </DisclosureGroup>
+  );
+}
+
 /**
- * The Workspace's name with its Machine at the end, over its active Worktree or its directory,
- * and the Machine's state while it is not connected. The one on screen is checked.
+ * The Workspace's name with its Machine at the end, over its branch or its directory, and the
+ * Machine's state while it is not connected. The one on screen is checked.
  */
 function SheetRow({
   row,
@@ -295,7 +331,7 @@ function SheetRow({
   checked: boolean;
   commands: ReturnType<typeof rowCommands>;
   detail: ReturnType<typeof rowDetail>;
-  worktrees: WorktreeMenu | null;
+  worktrees: WorktreeActions | null;
   /** A menu action that leaves the sheet, as changing Workspace does. */
   onMenu: () => void;
   onPick: () => void;
@@ -324,7 +360,7 @@ function SheetRow({
             </Text>
           </HStack>
           <HStack spacing={4}>
-            {detail.kind === "worktree" && (
+            {detail.kind === "branch" && (
               <Image
                 systemName="arrow.triangle.branch"
                 modifiers={[font({ textStyle: "caption" }), secondary, accessibilityHidden()]}
@@ -361,21 +397,11 @@ function SheetRow({
         )}
         {menuItem(text.renameWorkspace, "pencil", commands.rename)}
         {worktrees !== null && (
-          <Menu label={text.worktree} systemImage="arrow.triangle.branch">
-            {worktrees.choices.map((choice) => (
-              <Toggle
-                key={choice.worktree.path}
-                label={choice.worktree.name}
-                isOn={choice.active}
-                // A Worktree of another Workspace leaves the sheet, as the items under it do.
-                onIsOnChange={() => (checked ? choice : leaving(choice)).onPress?.()}
-                modifiers={[disabled(!choice.active && !choice.onPress)]}
-              />
-            ))}
+          <>
             <Divider />
             {menuItem(
               text.newWorktree,
-              "plus",
+              "arrow.triangle.branch",
               checked ? worktrees.newWorktree : leaving(worktrees.newWorktree),
             )}
             {menuItem(
@@ -384,7 +410,7 @@ function SheetRow({
               checked ? worktrees.removeWorktree : leaving(worktrees.removeWorktree),
               true,
             )}
-          </Menu>
+          </>
         )}
         <Divider />
         {menuItem(text.killWorkspace, "xmark", commands.kill, true)}

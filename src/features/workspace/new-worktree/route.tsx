@@ -4,12 +4,16 @@ import { useCallback, useRef } from "react";
 import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Workspace } from "@/shared/machines/model";
 
+import { askSwitch } from "../entry";
 import NewWorktreeScreen from "./screen";
 import { useNewWorktree } from "./use-new-worktree";
 
 type Params = { machineId: string; workspaceId: string };
 
-/** New Worktree for a Workspace in a repository, over its Tabs. */
+/**
+ * New Worktree for a Workspace in a repository, over its Tabs. The Workspace the Machine opens in
+ * the new Worktree takes its place.
+ */
 export default function NewWorktreeRoute() {
   const { machineId, workspaceId } = useLocalSearchParams<Params>();
   const snapshot = useMachines();
@@ -31,7 +35,10 @@ export default function NewWorktreeRoute() {
     client,
     machineId,
     workspace: workspace ?? NONE,
-    onCreated: close,
+    onCreated: (created) => {
+      askSwitch(`${machineId}/${workspaceId}`, created);
+      close();
+    },
   });
 
   // The form closes when its Workspace goes, or its Machine stops answering, or as soon as it is
@@ -64,4 +71,5 @@ const NONE: Workspace = {
   terminalSessions: 0,
   tabs: [],
   repository: null,
+  group: null,
 };

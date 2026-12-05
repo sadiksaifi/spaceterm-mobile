@@ -20,8 +20,9 @@ export type RemovalAlert =
 export type RemoveWorktree = {
   alert: RemovalAlert | null;
   /**
-   * Remove Worktree for the active Worktree. Absent for the Main Worktree, outside a repository,
-   * while the Machine is not connected, and while a removal is under way on the Machine.
+   * Remove Worktree for the Worktree the Workspace is pinned in. Absent for the Main Worktree, for
+   * a Workspace pinned in no Worktree, while the Machine is not connected, and while a removal is
+   * under way on the Machine.
    */
   start: (() => void) | undefined;
   /**
@@ -38,22 +39,21 @@ type Shown = { machine: string; alert: RemovalAlert };
 /**
  * Remove Worktree asks the Machine what removing deletes and closes, and asks the person to
  * confirm that. The remove sends the check back, so the Machine refuses when anything changed
- * since. The alert closes before the Machine answers; the Worktree list shows the answer, and a
- * refusal becomes an alert that says why.
+ * since. The alert closes before the Machine answers. A removal kills the Workspaces pinned in the
+ * Worktree, this one too, and a refusal becomes an alert that says why.
  */
 export function useRemoveWorktree({
   client,
   machineId,
   workspaceId,
   repository,
-  active,
   connected,
 }: {
   client: RemovalClient;
   machineId: string;
   workspaceId: string;
+  /** The Worktree the Workspace is pinned in. */
   repository: Repository | null;
-  active: Worktree | null;
   connected: boolean;
 }): RemoveWorktree {
   // The screen stays when it changes Workspace, so each Workspace keeps its own alert.
@@ -98,7 +98,7 @@ export function useRemoveWorktree({
     setShown((current) => new Map(current).set(key, { machine, alert: next }));
   };
 
-  /** The alert a remove's answer leaves: none when it removed the Worktree, which the list shows. */
+  /** The alert a remove's answer leaves: none when it removed the Worktree, and its Workspaces. */
   const answered = (removal: WorktreeRemoval, worktree: Worktree): RemovalAlert | null =>
     removal.kind === "removed"
       ? null
@@ -120,7 +120,7 @@ export function useRemoveWorktree({
     });
 
   const free = connected && !underway.has(machineId);
-  const removable = repository !== null && active !== null && active.path !== repository.root;
+  const removable = repository !== null && repository.worktree.path !== repository.root;
 
   const confirm = (() => {
     if (alert === null || repository === null || !free) return undefined;
@@ -139,7 +139,10 @@ export function useRemoveWorktree({
 
   return {
     alert,
-    start: removable && free && alert === null ? () => check(repository, active) : undefined,
+    start:
+      removable && free && alert === null
+        ? () => check(repository, repository.worktree)
+        : undefined,
     confirm,
     dismiss: () => keep((other) => other !== key),
   };

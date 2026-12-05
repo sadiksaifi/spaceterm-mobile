@@ -50,9 +50,12 @@ const MENU_ELEVATION = 3;
 const UNDERWAY_ALPHA = 0.45;
 const SPINNER_SIZE = 20;
 const SPINNER_STROKE = 2;
+/** Where a Workspace in a Group starts, set in from the Group's name. */
+const NESTED_START = 32;
 
 export function WorkspaceRowView({
   row,
+  nested = false,
   first,
   last,
   commands,
@@ -60,6 +63,8 @@ export function WorkspaceRowView({
   onOpen,
 }: {
   row: WorkspaceRow;
+  /** In a Workspace Group, under its row, so it is set in from the Group's name. */
+  nested?: boolean;
   first: boolean;
   last: boolean;
   commands: RowCommands;
@@ -151,7 +156,7 @@ export function WorkspaceRowView({
       <Row
         verticalAlignment="center"
         horizontalArrangement={{ spacedBy: 12 }}
-        modifiers={[fillMaxWidth(), padding(16, 12, 16, 12)]}
+        modifiers={[fillMaxWidth(), padding(nested ? NESTED_START : 16, 12, 16, 12)]}
       >
         <Column
           verticalArrangement={{ spacedBy: 2 }}

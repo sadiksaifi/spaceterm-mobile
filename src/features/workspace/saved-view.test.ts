@@ -15,7 +15,6 @@ const pane = (id: string): Pane => ({
 const tab = (id: string, ...panes: string[]): Tab => ({
   id,
   name: id,
-  worktree: null,
   panes: panes.map(pane),
 });
 
@@ -126,6 +125,7 @@ describe("stillListed", () => {
         terminalSessions: 0,
         tabs: [],
         repository: null,
+        group: null,
       })),
     }) as Machine;
 

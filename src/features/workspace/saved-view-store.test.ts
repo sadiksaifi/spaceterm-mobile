@@ -85,7 +85,6 @@ describe("createSavedViews", () => {
     const tab = (id: string, ...panes: string[]): Tab => ({
       id,
       name: id,
-      worktree: null,
       panes: panes.map(pane),
     });
     const { storage } = memory(JSON.stringify({ m: { w: { tab: "t1", zoom: { t2: "p3" } } } }));

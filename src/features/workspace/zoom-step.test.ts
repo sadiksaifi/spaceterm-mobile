@@ -16,7 +16,6 @@ const pane = (id: string): Pane => ({
 const tab = (id: string, ...panes: string[]): Tab => ({
   id,
   name: id,
-  worktree: null,
   panes: panes.map(pane),
 });
 

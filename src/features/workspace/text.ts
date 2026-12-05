@@ -7,9 +7,6 @@ import type { TabAlert, TabFailure } from "./use-tab-commands";
 export const text = {
   back: "Back",
   more: cased("More", "More options"),
-  /** What TalkBack says for the check beside the active Worktree. */
-  selected: "Selected",
-  worktree: "Worktree",
   newWorktree: "New Worktree",
   removeWorktree: "Remove Worktree",
   ok: "OK",
@@ -87,11 +84,6 @@ export function failureText(failure: TabFailure): string {
       return cased("Couldn’t Open a New Tab", "Couldn’t open a new Tab");
     case "new-pane":
       return cased("Couldn’t Open a New Pane", "Couldn’t open a new Pane");
-    case "switch":
-      return cased(
-        `Couldn’t Switch to “${failure.worktree.name}”`,
-        `Couldn’t switch to ${failure.worktree.name}`,
-      );
   }
 }
 
@@ -117,7 +109,7 @@ export function removalAlertText(
     const closed =
       tabs === 0
         ? ""
-        : ` Closes ${count(tabs, "Tab")} for every device.` +
+        : ` Kills its Workspace for every device, closing ${count(tabs, "Tab")}.` +
           (sessions === 0 ? "" : ` Ends ${count(sessions, "Terminal Session")}.`);
     return {
       title: cased(`Remove Worktree “${worktree.name}”?`, `Remove Worktree ${worktree.name}?`),
@@ -168,7 +160,6 @@ const removalFailureBody: Record<
 > = {
   main: "The Main Worktree can’t be removed.",
   locked: "Unlock the Worktree with Git before removing it.",
-  pinned: "Unpin the directory before removing it.",
   missing: "Another device or Git removed it.",
   changed:
     "Nothing was removed. Review the updated Worktree and Terminal Sessions before removing it.",

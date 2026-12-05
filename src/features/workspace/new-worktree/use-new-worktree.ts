@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from "react";
 
 import type { MachineClient, Workspace, WorktreeContext } from "@/shared/machines/model";
 
-import { expectingTab } from "../grid";
-import { changeGridState, readGridState } from "../grid-store";
 import { EMPTY_FORM, worktreeForm, type Form, type FormState, type WorktreeKind } from "./form";
 
 export type NewWorktreeClient = Pick<
@@ -33,8 +31,8 @@ export type NewWorktree = {
 };
 
 /**
- * New Worktree: the Machine's branches fill the form, and Create makes the Worktree, opens one
- * Tab in it and makes it the active Worktree. `onCreated` closes the form.
+ * New Worktree: the Machine's branches fill the form, and Create makes the Worktree, where the
+ * Machine opens a Workspace. `onCreated` gets that Workspace and closes the form.
  */
 export function useNewWorktree({
   client,
@@ -45,7 +43,7 @@ export function useNewWorktree({
   client: NewWorktreeClient;
   machineId: string;
   workspace: Workspace;
-  onCreated: () => void;
+  onCreated: (workspace: string) => void;
 }): NewWorktree {
   const [context, setContext] = useState<WorktreeContext | null>(null);
   const [state, setState] = useState<FormState>(EMPTY_FORM);
@@ -91,26 +89,12 @@ export function useNewWorktree({
     if (context === null || sending.current) return;
     sending.current = true;
     setCreating(true);
-    const key = `${machineId}/${workspace.id}`;
-    // What the grid showed when Create went, to tell whether the person chose a Worktree since.
-    const seen = readGridState(key);
     void client.createWorktree(machineId, workspace, context, request).then((result) => {
       sending.current = false;
       setCreating(false);
       switch (result.kind) {
         case "created":
-          // The new Tab is the one used last, so its Worktree is the active one once it is listed,
-          // unless the person picked a Worktree or opened a Tab while Create was on its way.
-          changeGridState(key, (grid) =>
-            grid.picks !== seen.picks || grid.used[0] !== seen.used[0]
-              ? grid
-              : {
-                  ...expectingTab(grid, result.tab, Date.now()),
-                  picked: null,
-                  used: [result.tab, ...grid.used],
-                },
-          );
-          if (open.current) onCreated();
+          if (open.current) onCreated(result.workspace);
           return;
         case "not-empty":
           return setState((current) => ({ ...current, notEmpty: request.location }));

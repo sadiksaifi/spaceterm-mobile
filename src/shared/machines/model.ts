@@ -12,19 +12,30 @@ export type Workspace = {
   directory: string;
   /** Absent when the directory is in no repository. */
   branch?: string;
-  /** The Terminal Sessions that Kill Workspace ends, across every Worktree. */
+  /** The Terminal Sessions that Kill Workspace ends. */
   terminalSessions: number;
   /**
    * Opaque. Changes whenever what Rename or Kill acts on changes: the name, or the Panes and
    * Terminal Sessions Kill ends. Absent where the Machine client keeps none, as in the mock.
    */
   revision?: string;
-  /** Every Tab of every Worktree, in the order the Machine keeps them. */
+  /** In the order the Machine keeps them. */
   tabs: readonly Tab[];
-  /** The repository the Workspace is in, `null` outside one. */
+  /** The Worktree the Workspace is pinned in, `null` for one pinned in no Worktree. */
   repository: Repository | null;
-  /** The Machine keeps the Tabs in a fixed order, so no Tab moves. */
-  fixedTabOrder?: boolean;
+  /** The Workspace Group it is in, `null` for none. */
+  group: WorkspaceGroup | null;
+};
+
+/**
+ * A Workspace Group as one Workspace carries it. Every Workspace that carries the same `id` is in
+ * the same Group, on any Machine.
+ */
+export type WorkspaceGroup = {
+  id: string;
+  name: string;
+  /** When a person set `name`, in Unix milliseconds. Members can differ; the newest is shown. */
+  namedAt: number;
 };
 
 /** The side of the Pane it was placed beside that a Pane takes. */
@@ -52,8 +63,6 @@ export type Tab = {
   id: string;
   /** Its first Pane's name. */
   name: string;
-  /** The path of the Worktree the Tab belongs to, `null` outside a repository. */
-  worktree: string | null;
   /** In the order the Machine keeps them. The first is the Tab's own. */
   panes: readonly Pane[];
   /** Opaque. Changes whenever what Close Tab ends changes. Absent in the mock. */
@@ -76,7 +85,6 @@ export type PaneScreen = {
 /**
  * A run's color: `#rrggbb`, or an index into the 256-color palette, whose first 16 entries the
  * Terminal Theme sets.
- * A Machine before work 1.7 sends only `#rrggbb`, resolved from its own palette.
  */
 export type RunColor = string | number;
 
@@ -104,8 +112,8 @@ export type Worktree = {
 export type Repository = {
   /** The Main Worktree, as the Machine's path. */
   root: string;
-  /** As Git lists them, the Main Worktree first. */
-  worktrees: readonly Worktree[];
+  /** The Worktree that holds the Workspace's Pinned Directory. */
+  worktree: Worktree;
 };
 
 /** What New Worktree reads from the Machine to fill its form. */
@@ -132,8 +140,8 @@ export type NewWorktreeBranch =
   | { kind: "remote"; remote: string; name: string };
 
 export type WorktreeCreation =
-  /** The Worktree exists, and `tab` is its one Tab. */
-  | { kind: "created"; tab: string }
+  /** The Worktree exists, and `workspace` is the Workspace the Machine opened in it. */
+  | { kind: "created"; workspace: string }
   | { kind: "invalid-name" }
   | { kind: "branch-exists" }
   /** The Machine cannot use the Location: it is not empty, or not a place it can create one. */
@@ -147,7 +155,10 @@ export type WorktreeRemovalReview = {
   changes: boolean;
   /** It has submodule checkouts. */
   submodules: boolean;
-  /** The Tabs it closes, in every Workspace, and the Terminal Sessions it ends. */
+  /**
+   * The Tabs it closes, those of every Workspace pinned in it, which it kills, and the Terminal
+   * Sessions it ends.
+   */
   tabs: number;
   sessions: number;
   /** Opaque. Names the check, so the Machine refuses a remove when anything changed since. */
@@ -158,7 +169,6 @@ export type WorktreeRemovalReview = {
 export type WorktreeRemovalFailure =
   | "main"
   | "locked"
-  | "pinned"
   /** Git no longer lists it. */
   | "missing"
   /** It, its Tabs, or their Terminal Sessions changed after the check. Nothing was removed. */
@@ -303,16 +313,11 @@ export type MachineClient = {
   ) => Promise<CommandResult>;
   killWorkspace: (machineId: string, workspace: Workspace) => Promise<CommandResult>;
   /**
-   * Opens a Tab with a shell as the Workspace's last Tab, in `worktree` when it is given. `again`
-   * is Try Again of a New Tab that failed: the Machine may have opened that Tab with its answer
-   * lost, and then opens no second one.
+   * Opens a Tab with a shell as the Workspace's last Tab. `again` is Try Again of a New Tab that
+   * failed: the Machine may have opened that Tab with its answer lost, and then opens no second
+   * one.
    */
-  newTab: (
-    machineId: string,
-    workspace: Workspace,
-    worktree: Worktree | null,
-    again: boolean,
-  ) => Promise<NewTabResult>;
+  newTab: (machineId: string, workspace: Workspace, again: boolean) => Promise<NewTabResult>;
   /**
    * Adds a Pane with a shell to `tab`, as its last Pane, split from `source`, one of its Panes,
    * to `side` of it. `again` is as for `newTab`, with the `source` and `side` of the New Pane that
@@ -327,7 +332,7 @@ export type MachineClient = {
     again: boolean,
   ) => Promise<NewPaneResult>;
   /**
-   * Moves `tab` just before or after `beside`, another Tab of its Worktree, in the order the
+   * Moves `tab` just before or after `beside`, another Tab of its Workspace, in the order the
    * Machine keeps for every device.
    */
   moveTab: (
@@ -369,7 +374,10 @@ export type MachineClient = {
   worktreeContext: (machineId: string, repository: Repository) => Promise<WorktreeContext | null>;
   /** Where the Machine's rule places a Worktree for `branch`, `null` when the rule gives none. */
   worktreeLocation: (context: WorktreeContext, branch: string) => string | null;
-  /** Creates a Worktree at `location`, which can start with `~/`, and opens one Tab in it. */
+  /**
+   * Creates a Worktree at `location`, which can start with `~/`. The Machine opens a Workspace in
+   * it, in the Group of `workspace`, which it forms if `workspace` is in none.
+   */
   createWorktree: (
     machineId: string,
     workspace: Workspace,
@@ -382,7 +390,10 @@ export type MachineClient = {
     repository: Repository,
     worktree: Worktree,
   ) => Promise<WorktreeRemovalCheck>;
-  /** Removes the Worktree `review` names, closing its Tabs and ending their Terminal Sessions. */
+  /**
+   * Removes the Worktree `review` names, killing the Workspaces pinned in it and ending their
+   * Terminal Sessions.
+   */
   removeWorktree: (
     machineId: string,
     repository: Repository,

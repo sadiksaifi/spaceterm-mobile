@@ -200,7 +200,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         <PillBar
           style={[styles.pills, { bottom: bottom + RAISE, height: BAR_HEIGHT }]}
           row={row.key}
-          pills={commands.grid.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
+          pills={session.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
           selected={session.tab?.id ?? ""}
           leading={{
             systemImage: "rectangle.stack",

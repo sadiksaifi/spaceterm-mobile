@@ -272,7 +272,7 @@ describe("the paired Machines", () => {
     seen: "api seen",
     tabs: [],
     repository: null,
-    fixedTabOrder: false,
+    group: { id: "g1", name: "apps", namedAt: 5 },
   };
   const logs: NativeWorkspace = {
     id: "w2",
@@ -283,7 +283,7 @@ describe("the paired Machines", () => {
     seen: "logs seen",
     tabs: [],
     repository: null,
-    fixedTabOrder: false,
+    group: null,
   };
 
   it("lists a connected Machine's Workspaces and others without a list", () => {
@@ -315,6 +315,7 @@ describe("the paired Machines", () => {
             revision: "api seen",
             tabs: [],
             repository: null,
+            group: { id: "g1", name: "apps", namedAt: 5 },
           },
           {
             id: "w2",
@@ -324,6 +325,7 @@ describe("the paired Machines", () => {
             revision: "logs seen",
             tabs: [],
             repository: null,
+            group: null,
           },
         ],
       },
@@ -388,6 +390,7 @@ describe("the paired Machines", () => {
             revision: "logs seen",
             tabs: [],
             repository: null,
+            group: null,
           },
         ],
       },
@@ -551,9 +554,9 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     branch: "main",
     terminalSessions: 1,
     seen: "api seen",
-    tabs: [{ id: "t1", name: "zsh", worktree: root, panes: [pane], seen: "tab seen" }],
-    repository: { root, worktrees: [{ path: `${root}-fix`, name: "fix" }] },
-    fixedTabOrder: false,
+    tabs: [{ id: "t1", name: "zsh", panes: [pane], seen: "tab seen" }],
+    repository: { root, worktree: { path: root, name: "main" } },
+    group: null,
   };
   const machine: NativePairedMachine = {
     id: "m1",
@@ -583,13 +586,13 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     expect(native.close).toHaveBeenNthCalledWith(2, "m1", "w1", "t1", "p1", "pane seen", false);
   });
 
-  it("opens a Tab in a Worktree of the Workspace's repository and answers with it", async () => {
+  it("opens a Tab in the Workspace and answers with it", async () => {
     const { native, client, shown } = listed();
 
-    const opened = await client.newTab("m1", shown, { path: `${root}-fix`, name: "fix" }, true);
+    const opened = await client.newTab("m1", shown, true);
 
     expect(opened).toEqual({ kind: "done", tab: "t-new" });
-    expect(native.newTab).toHaveBeenCalledWith("m1", "w1", root, `${root}-fix`, true);
+    expect(native.newTab).toHaveBeenCalledWith("m1", "w1", true);
   });
 
   it("adds a Pane on the side of the Pane it is given, and answers with it", async () => {
@@ -655,10 +658,34 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     );
   });
 
+  it("answers a created Worktree with the Workspace the Machine opened in it", async () => {
+    const { native, client, shown } = listed();
+    vi.mocked(native.createWorktree).mockResolvedValueOnce({
+      kind: "created",
+      workspaceId: "w9",
+    });
+    const context = {
+      root,
+      local: ["main"],
+      remote: [],
+      checkedOut: ["main"],
+      startFrom: "main",
+      template: "",
+      home: "/Users/you",
+    };
+
+    const created = await client.createWorktree("m1", shown, context, {
+      branch: { kind: "existing", name: "main" },
+      location: "~/api-main",
+    });
+
+    expect(created).toEqual({ kind: "created", workspace: "w9" });
+  });
+
   it("removes a Worktree with the check the person confirmed", async () => {
     const { native, client } = listed();
     const worktree = { path: `${root}-fix`, name: "fix" };
-    const repository = { root, worktrees: [{ path: root, name: "main" }, worktree] };
+    const repository = { root, worktree };
 
     const check = await client.checkWorktreeRemoval("m1", repository, worktree);
     if (check.kind !== "review") throw new Error("no review");

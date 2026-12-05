@@ -16,7 +16,6 @@ const pane = (id: string): Pane => ({
 const tab = (...panes: string[]): Tab => ({
   id: "t",
   name: "t",
-  worktree: null,
   panes: panes.map(pane),
 });
 
@@ -27,6 +26,7 @@ const workspace: Workspace = {
   terminalSessions: 2,
   tabs: [],
   repository: null,
+  group: null,
 };
 const machine = { id: "mac", name: "Mac" };
 const connected: WorkspaceSession["view"] = { kind: "tabs", machine, workspace };

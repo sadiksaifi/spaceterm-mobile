@@ -44,10 +44,18 @@ export type NativeWorkspace = {
   /** The Workspace as listed, which Rename and Kill send back. Opaque. */
   seen: string;
   tabs: NativeTab[];
-  /** `null` outside a repository. */
+  /** The Worktree the Workspace is pinned in, `null` for one pinned in no Worktree. */
   repository: NativeRepository | null;
-  /** The Machine keeps the Tabs in a fixed order: it is before work 1.6. */
-  fixedTabOrder: boolean;
+  /** The Workspace Group it is in, `null` for none. */
+  group: NativeGroup | null;
+};
+
+/** A Workspace Group as one Workspace carries it. The same `id` is the same Group on any Machine. */
+export type NativeGroup = {
+  id: string;
+  name: string;
+  /** When a person set `name`, in Unix milliseconds. The newest name is the one to show. */
+  namedAt: number;
 };
 
 /**
@@ -81,8 +89,6 @@ export type NativeTab = {
   id: string;
   /** Its Root Pane's name. */
   name: string;
-  /** The Worktree the Tab belongs to, as the Machine's path. `null` outside a repository. */
-  worktree: string | null;
   panes: NativePane[];
   /** What Close Tab sends back. Opaque. */
   seen: string;
@@ -101,8 +107,10 @@ export type NativePane = {
 };
 
 export type NativeRepository = {
+  /** The Main Worktree. */
   root: string;
-  worktrees: { path: string; name: string }[];
+  /** The Worktree that holds the Workspace's Pinned Directory, and its branch or short commit. */
+  worktree: { path: string; name: string };
 };
 
 export type NativeWorktreeContext = {
@@ -122,7 +130,8 @@ export type NativeWorkspaceCreation =
   | { kind: "failed" };
 
 export type NativeWorktreeCreation =
-  | { kind: "created"; tab: string }
+  /** `workspaceId` is the Workspace the Machine opened in the new Worktree. */
+  | { kind: "created"; workspaceId: string }
   | { kind: "invalid-name" }
   | { kind: "branch-exists" }
   | { kind: "not-empty" }
@@ -131,7 +140,6 @@ export type NativeWorktreeCreation =
 export type NativeWorktreeRemovalFailure =
   | "main"
   | "locked"
-  | "pinned"
   | "missing"
   | "changed"
   | "changed-after-closing"
@@ -235,17 +243,10 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
     again: boolean,
   ): Promise<NativeWorkspaceCreation>;
   /**
-   * Opens a Tab as the Workspace's last, in the Worktree at `path` of the repository whose Main
-   * Worktree is `root` when both are given. `again` is Try Again of a New Tab that failed, which
+   * Opens a Tab as the Workspace's last. `again` is Try Again of a New Tab that failed, which
    * opens no second Tab if the first opened with its answer lost. Resolves the new Tab, or `null`.
    */
-  newTab(
-    machineId: string,
-    workspaceId: string,
-    root: string | null,
-    path: string | null,
-    again: boolean,
-  ): Promise<string | null>;
+  newTab(machineId: string, workspaceId: string, again: boolean): Promise<string | null>;
   /**
    * Adds a Pane to the right of `source`, one of the Tab's Panes, or below it with `down`. `again`
    * is as for `newTab`. Resolves the new Pane, or `null`.
@@ -258,7 +259,7 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
     down: boolean,
     again: boolean,
   ): Promise<string | null>;
-  /** Moves the Tab just after `beside`, another Tab of its Worktree, or else just before it. */
+  /** Moves the Tab just after `beside`, another Tab of its Workspace, or else just before it. */
   moveTab(
     machineId: string,
     workspaceId: string,
@@ -287,7 +288,8 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
   /**
    * `kind` is `new` or `new-from-remote` with `base` the branch to start from, `existing`, or
    * `remote` with `base` the remote branch to track. `home` is the Machine's, from
-   * `worktreeContext`, which places a Location that starts with `~/`.
+   * `worktreeContext`, which places a Location that starts with `~/`. The Machine opens a
+   * Workspace in the new Worktree, in the Group of the Workspace `workspaceId`.
    */
   createWorktree(
     machineId: string,

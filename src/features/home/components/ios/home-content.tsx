@@ -25,7 +25,7 @@ export function HomeContent({
       <RowAlertsView alerts={alerts}>
         {view.kind === "workspaces" ? (
           <WorkspaceList
-            rows={view.rows}
+            items={view.items}
             onOpen={actions.onOpenWorkspace}
             handlers={alerts.handlers}
             underway={alerts.underway}

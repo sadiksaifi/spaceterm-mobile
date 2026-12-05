@@ -6,6 +6,8 @@ import type {
   Workspace,
 } from "@/shared/machines/model";
 
+import { groupNames, grouped, type ListItem } from "./groups";
+
 export type WorkspaceRow = {
   key: string;
   machineId: string;
@@ -25,7 +27,8 @@ export type HomeView =
       machine: MachineRef | null;
     }
   | { kind: "no-workspaces"; canCreateWorkspace: true }
-  | { kind: "workspaces"; rows: readonly WorkspaceRow[]; canCreateWorkspace: boolean }
+  /** Each Group's Workspaces under it, or, while searching, every match on its own. */
+  | { kind: "workspaces"; items: readonly ListItem[]; canCreateWorkspace: boolean }
   | { kind: "no-results"; query: string; canCreateWorkspace: boolean };
 
 /** The views that offer search and New Workspace. */
@@ -68,17 +71,31 @@ export function homeView(snapshot: MachinesSnapshot, query = ""): HomeView {
     return { kind: "unreachable", state, machine };
   }
 
-  const needle = query.trim().toLocaleLowerCase();
-  if (needle !== "") {
-    const matches = rows.filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle));
-    if (matches.length === 0) {
+  if (query.trim() !== "") {
+    const found = searchRows(rows, query);
+    if (found.length === 0) {
       return { kind: "no-results", query: query.trim(), canCreateWorkspace: anyConnected };
     }
-    return { kind: "workspaces", rows: matches, canCreateWorkspace: anyConnected };
+    const items = found.map((row): ListItem => ({ kind: "workspace", row }));
+    return { kind: "workspaces", items, canCreateWorkspace: anyConnected };
   }
 
   if (rows.length === 0) return { kind: "no-workspaces", canCreateWorkspace: true };
-  return { kind: "workspaces", rows, canCreateWorkspace: anyConnected };
+  return { kind: "workspaces", items: grouped(rows), canCreateWorkspace: anyConnected };
+}
+
+/**
+ * The rows Search for `query` finds, in list order: by a Workspace's name, or by the name its
+ * Group row shows.
+ */
+export function searchRows(rows: readonly WorkspaceRow[], query: string): readonly WorkspaceRow[] {
+  const needle = query.trim().toLocaleLowerCase();
+  const names = groupNames(rows);
+  return rows.filter(({ workspace: { name, group } }) =>
+    [name, group === null ? "" : (names.get(group.id) ?? "")].some((each) =>
+      each.toLocaleLowerCase().includes(needle),
+    ),
+  );
 }
 
 export function isSearchable(view: HomeView): view is SearchableHomeView {

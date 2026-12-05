@@ -22,7 +22,7 @@ import type {
 
 import { pruneCommands } from "./command-store";
 import type { ContentSlide } from "./content-slide";
-import { takeAction } from "./entry";
+import { askSwitch, dropSwitch, takeAction } from "./entry";
 import { headerText } from "./frame-model";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
@@ -129,16 +129,11 @@ function pane(id: string): Pane {
 
 function workspace(id: string, tabs: Tab[], inRepository = false): Workspace {
   const root = `~/${id}`;
-  const repository = inRepository ? { root, worktrees: [{ path: root, name: "main" }] } : null;
-  return { id, name: id, directory: root, terminalSessions: 1, tabs, repository };
+  const repository = inRepository ? { root, worktree: { path: root, name: "main" } } : null;
+  return { id, name: id, directory: root, terminalSessions: 1, tabs, repository, group: null };
 }
 
-const tab = (id: string, ...panes: string[]): Tab => ({
-  id,
-  name: id,
-  worktree: null,
-  panes: panes.map(pane),
-});
+const tab = (id: string, ...panes: string[]): Tab => ({ id, name: id, panes: panes.map(pane) });
 
 /**
  * A Machine with Workspaces `a`, `b` and `c`, each with a Tab of two Panes, of which `listed` are
@@ -321,11 +316,42 @@ it.each([
   expect(screen).toHavePathname(`/workspace/${id}/b`);
   expect(mounts).toEqual(["a"]);
   expect(client.newTab).toHaveBeenCalledTimes(1);
-  expect(client.newTab).toHaveBeenCalledWith(id, expect.objectContaining({ id: "b" }), null, false);
+  expect(client.newTab).toHaveBeenCalledWith(id, expect.objectContaining({ id: "b" }), false);
 
   // Back leaves for Home, not for the Workspace it took the place of.
   await act(async () => sessions.get("b")!.onBack());
   expect(screen).toHavePathname("/");
+});
+
+describe("the Workspace New Worktree opened", () => {
+  it("takes this Workspace's place once the Machine lists it", async () => {
+    const { id, client, publish } = fakeClient();
+    await open(client, `/workspace/${id}/a`);
+    await act(async () => publish("connected", undefined, ["a", "c"]));
+
+    askSwitch(`${id}/a`, "b");
+    await act(async () => publish("connected", undefined, ["a", "c"]));
+    expect(screen).toHavePathname(`/workspace/${id}/a`);
+
+    await act(async () => publish("connected"));
+    await nextFrame();
+    expect(screen).toHavePathname(`/workspace/${id}/b`);
+    expect(mounts).toEqual(["a"]);
+  });
+
+  it("is let go of when the Machine has not listed it in time", async () => {
+    const { id, client, publish } = fakeClient();
+    await open(client, `/workspace/${id}/a`);
+    await act(async () => publish("connected", undefined, ["a", "c"]));
+
+    askSwitch(`${id}/a`, "b");
+    await act(async () => jest.advanceTimersByTime(10_000));
+    await act(async () => publish("connected"));
+    await nextFrame();
+
+    expect(screen).toHavePathname(`/workspace/${id}/a`);
+    dropSwitch(`${id}/a`);
+  });
 });
 
 it("keeps a split under way through a switch away and back, and its refusal for Try Again", async () => {
@@ -699,7 +725,9 @@ describe("a switch from the Workspaces sheet", () => {
     await open(machine.client, `/workspace/${machine.id}/a`);
     await act(async () => machine.publish("connected", undefined, undefined, true));
     await act(async () => sessions.get("a")!.openWorkspaces());
-    await act(async () => sessions.get("a")!.worktreeMenu(rowOf("a", "b"))!.newWorktree.onPress!());
+    await act(async () =>
+      sessions.get("a")!.worktreeActions(rowOf("a", "b"))!.newWorktree.onPress!(),
+    );
     await nextFrame();
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
 

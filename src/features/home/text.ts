@@ -17,6 +17,9 @@ export const text = {
   loading: "Loading",
   /** What screen readers say for the spinner on a row whose command waits for its Machine. */
   underway: (command: RowCommand) => (command === "rename" ? "Renaming" : "Killing"),
+  /** What TalkBack says for a Workspace Group's arrow, which expands or collapses it. */
+  expandGroup: "Expand",
+  collapseGroup: "Collapse",
 
   noMachines: "No Machines",
   scanQrCode: cased("Scan QR Code", "Scan QR code"),

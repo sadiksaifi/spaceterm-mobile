@@ -22,7 +22,7 @@ const all: HomeActions = {
 
 describe("homeControls", () => {
   it("offers search and New Workspace where a connected Machine lists Workspaces", () => {
-    const view: HomeView = { kind: "workspaces", rows: [], canCreateWorkspace: true };
+    const view: HomeView = { kind: "workspaces", items: [], canCreateWorkspace: true };
     expect(homeControls(view, all)).toEqual({
       searchable: true,
       newWorkspace: { onPress: all.onNewWorkspace },
@@ -34,13 +34,13 @@ describe("homeControls", () => {
 
   it("refreshes as a pull does", () => {
     const onRefresh = vi.fn(async () => {});
-    const view: HomeView = { kind: "workspaces", rows: [], canCreateWorkspace: true };
+    const view: HomeView = { kind: "workspaces", items: [], canCreateWorkspace: true };
     homeControls(view, { ...all, onRefresh }).refresh?.onPress?.();
     expect(onRefresh).toHaveBeenCalledOnce();
   });
 
   it("shows New Workspace unavailable when only kept rows are listed", () => {
-    const view: HomeView = { kind: "workspaces", rows: [], canCreateWorkspace: false };
+    const view: HomeView = { kind: "workspaces", items: [], canCreateWorkspace: false };
     expect(homeControls(view, all)).toMatchObject({
       searchable: true,
       newWorkspace: { onPress: undefined },
@@ -117,6 +117,7 @@ describe("rowCommands", () => {
     terminalSessions: 5,
     tabs: [],
     repository: null,
+    group: null,
   };
   const row = (connection: WorkspaceRow["connection"]): WorkspaceRow => ({
     key: "m1/w1",

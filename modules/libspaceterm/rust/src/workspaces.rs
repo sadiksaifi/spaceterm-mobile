@@ -15,17 +15,29 @@ pub struct WorkspaceSummary {
     pub directory: String,
     /// `None` outside a repository and on a detached `HEAD`.
     pub branch: Option<String>,
-    /// The Terminal Sessions that Kill Workspace ends, across every Worktree.
+    /// The Terminal Sessions that Kill Workspace ends.
     pub terminal_sessions: u32,
     /// The Workspace as listed, which Rename and Kill send back, so the Machine refuses a change
     /// the person did not see. Opaque outside this crate.
     pub seen: String,
     /// In the order the Machine keeps them.
     pub tabs: Vec<TabSummary>,
-    /// `None` outside a repository.
+    /// The Worktree the Workspace is pinned in. `None` for one pinned in no Worktree.
     pub repository: Option<RepositorySummary>,
-    /// The Machine keeps the Tabs in a fixed order: it is before work 1.6.
-    pub fixed_tab_order: bool,
+    /// The Workspace Group it is in, `None` for none.
+    pub group: Option<GroupSummary>,
+}
+
+/// A Workspace Group as one Workspace carries it. Every Workspace that carries the same `id` is in
+/// the same Group, on any Machine.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GroupSummary {
+    /// The Group, as hexadecimal.
+    pub id: String,
+    pub name: String,
+    /// When a person set `name`, in Unix milliseconds. Members on different Machines can carry
+    /// different names until a client copies the newest, which is the one to show.
+    pub named_at: u64,
 }
 
 /// What a listed Workspace's `seen` holds: the name version Rename expects, and the Panes and
@@ -50,31 +62,9 @@ impl Seen {
     }
 }
 
-/// What a Machine's work protocol lets this device do, as far as the listing shows it.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Abilities {
-    /// It moves a Tab in the order it keeps for every device.
-    pub reorders_tabs: bool,
-    /// It can close only what is idle, so a close nobody was asked about cannot end work.
-    pub closes_only_idle: bool,
-}
-
-#[cfg(test)]
-impl Abilities {
-    /// A Machine whose work protocol is current, or not known to be older.
-    pub const CURRENT: Self = Self {
-        reorders_tabs: true,
-        closes_only_idle: true,
-    };
-}
-
 /// The Workspaces of `inventory`, in the order the Machine keeps them. `client` is this device's
 /// identity on the Machine.
-pub(crate) fn summaries(
-    inventory: &Inventory,
-    client: Option<Id>,
-    abilities: Abilities,
-) -> Vec<WorkspaceSummary> {
+pub(crate) fn summaries(inventory: &Inventory, client: Option<Id>) -> Vec<WorkspaceSummary> {
     let home = home(inventory);
     inventory
         .workspaces
@@ -95,9 +85,13 @@ pub(crate) fn summaries(
                 branch: directory.and_then(|path| branch(inventory, path)),
                 terminal_sessions: sessions(seen.confirmation.as_ref()),
                 seen: seen.write(),
-                tabs: tabs(inventory, workspace, client, abilities.closes_only_idle),
+                tabs: tabs(inventory, workspace, client),
                 repository: repository(inventory, workspace),
-                fixed_tab_order: !abilities.reorders_tabs,
+                group: workspace.group.as_ref().map(|group| GroupSummary {
+                    id: hex(&group.id),
+                    name: group.name.clone(),
+                    named_at: group.named_at,
+                }),
             }
         })
         .collect()
@@ -158,7 +152,7 @@ fn shown(path: &Path, home: Option<&str>) -> String {
 mod tests {
     use super::*;
     use spaceterm_client::hierarchy::{
-        CloseInventory, ConfirmedPane, Id, Pane, PaneObservers, Side, Tab, WorktreeMembership,
+        CloseInventory, ConfirmedPane, Group, Id, Pane, PaneObservers, Side, Tab,
     };
     use std::path::PathBuf;
 
@@ -191,13 +185,13 @@ mod tests {
             pinned_directory: None,
             root_tab: id(byte + 100),
             tabs: vec![Tab {
-                worktree_membership: WorktreeMembership::default(),
-                worktree: None,
-                worktree_repository: None,
                 id: id(byte + 100),
                 root_pane: panes[0].id,
                 panes,
             }],
+            group: None,
+            group_version: 0,
+            split_from: None,
         }
     }
 
@@ -228,7 +222,7 @@ mod tests {
     fn a_workspace_shows_where_its_first_shell_is_and_the_sessions_kill_would_end() {
         let api = workspace(1, "api", vec![pane(10, "/srv/api"), pane(11, "/tmp")]);
         let listed = inventory(vec![api], &[10, 11]);
-        let summaries = summaries(&listed, None, Abilities::CURRENT);
+        let summaries = summaries(&listed, None);
         assert_eq!(summaries.len(), 1);
         let WorkspaceSummary {
             id: listed_id,
@@ -255,7 +249,7 @@ mod tests {
         let mut api = workspace(1, "api", vec![pane(10, "/srv/api")]);
         api.name_version = 7;
         let listed = inventory(vec![api], &[10]);
-        let seen = Seen::read(&summaries(&listed, None, Abilities::CURRENT)[0].seen).unwrap();
+        let seen = Seen::read(&summaries(&listed, None)[0].seen).unwrap();
         assert_eq!(seen.version, 7);
         assert_eq!(
             seen.confirmation,
@@ -267,9 +261,30 @@ mod tests {
     fn a_pinned_directory_comes_before_the_first_shell() {
         let mut logs = workspace(2, "logs", vec![pane(20, "/tmp")]);
         logs.pinned_directory = Some(PathBuf::from("/var/log"));
-        let summaries = summaries(&inventory(vec![logs], &[]), None, Abilities::CURRENT);
+        let summaries = summaries(&inventory(vec![logs], &[]), None);
         assert_eq!(summaries[0].directory, "/var/log");
         assert_eq!(summaries[0].terminal_sessions, 0);
+    }
+
+    #[test]
+    fn a_workspace_carries_its_group() {
+        let mut api = workspace(1, "api", vec![pane(10, "/srv/api")]);
+        api.group = Some(Group {
+            id: id(9),
+            name: "api".to_owned(),
+            named_at: 40,
+        });
+        let scratch = workspace(2, "notes", vec![pane(20, "/tmp")]);
+        let summaries = summaries(&inventory(vec![api, scratch], &[]), None);
+        assert_eq!(
+            summaries[0].group,
+            Some(GroupSummary {
+                id: hex(&id(9)),
+                name: "api".to_owned(),
+                named_at: 40,
+            })
+        );
+        assert_eq!(summaries[1].group, None);
     }
 
     #[test]

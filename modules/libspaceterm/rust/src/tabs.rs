@@ -1,4 +1,4 @@
-//! A Workspace's Tabs, Panes and Worktrees, as its grid of Tabs shows them.
+//! A Workspace's Tabs and Panes, as its grid of Tabs shows them, and the Worktree it is pinned in.
 use crate::record_file::hex;
 use spaceterm_client::hierarchy::{
     CloseConfirmation, CloseTarget, Id, Inventory, Pane, Side, Tab, Workspace,
@@ -12,8 +12,6 @@ pub struct TabSummary {
     pub id: String,
     /// Its Root Pane's name, as SpaceTerm Desktop names the Tab.
     pub name: String,
-    /// The Worktree the Tab belongs to, as the Machine's path. `None` outside a repository.
-    pub worktree: Option<String>,
     /// In the order the Machine keeps them. The first is the Root Pane.
     pub panes: Vec<PaneSummary>,
     /// What Close Tab sends back, so the Machine ends only the Terminal Sessions the person saw.
@@ -39,9 +37,7 @@ pub struct PaneSummary {
     pub source: Option<String>,
     pub side: PaneSide,
     /// Closing it would end work, as the Machine last observed. A Machine that does not publish
-    /// what it observes leaves this to the shell's report of a running command. On a Machine
-    /// that cannot close only what is idle, a Pane this device does not control counts as
-    /// running, since nothing would stop the close from ending a command started since.
+    /// what it observes leaves this to the shell's report of a running command.
     pub running: bool,
     /// Another device controls the Pane.
     pub controlled_elsewhere: bool,
@@ -61,8 +57,8 @@ pub struct WorktreeSummary {
 pub struct RepositorySummary {
     /// The Main Worktree, as the Machine's path.
     pub root: String,
-    /// As `git worktree list` lists them, the Main Worktree first. Missing ones are left out.
-    pub worktrees: Vec<WorktreeSummary>,
+    /// The Worktree that holds the Workspace's Pinned Directory.
+    pub worktree: WorktreeSummary,
 }
 
 /// The Tabs of `workspace`, in the order the Machine keeps them. `client` is this device's
@@ -71,7 +67,6 @@ pub(crate) fn tabs(
     inventory: &Inventory,
     workspace: &Workspace,
     client: Option<Id>,
-    closes_only_idle: bool,
 ) -> Vec<TabSummary> {
     workspace
         .tabs
@@ -79,7 +74,6 @@ pub(crate) fn tabs(
         .map(|tab| TabSummary {
             id: hex(&tab.id),
             name: tab_name(tab),
-            worktree: tab.worktree.as_ref().map(|path| path.display().to_string()),
             panes: tab
                 .panes
                 .iter()
@@ -96,7 +90,7 @@ pub(crate) fn tabs(
                             pane: pane.id,
                         },
                         pane,
-                    ) || !closes_only_idle && !controlled_here(inventory, pane, client),
+                    ),
                     controlled_elsewhere: controlled_elsewhere(inventory, pane, client),
                     seen: write_close(
                         inventory,
@@ -121,36 +115,26 @@ pub(crate) fn tabs(
         .collect()
 }
 
-/// The repository `workspace` is in, with every Worktree Git lists for it, or `None` outside one.
+/// The Worktree that holds `workspace`'s Pinned Directory, as the Machine's Git placed it, with
+/// its repository's Main Worktree. `None` for a Workspace pinned in no Worktree, or not pinned.
 pub(crate) fn repository(
     inventory: &Inventory,
     workspace: &Workspace,
 ) -> Option<RepositorySummary> {
-    let root = workspace.repository()?;
-    let listed = inventory
+    let pinned = inventory
         .repositories
-        .as_ref()
-        .and_then(|repositories| repositories.repository_worktrees(root));
-    let worktrees = listed.map_or_else(Vec::new, |listed| {
-        listed
-            .worktrees
-            .iter()
-            .filter(|record| !record.missing)
-            .filter_map(|record| {
-                let name = match &record.head {
-                    WorktreeHead::Branch(name) | WorktreeHead::Detached(name) => name.clone(),
-                    WorktreeHead::Bare => return None,
-                };
-                Some(WorktreeSummary {
-                    path: record.root.display().to_string(),
-                    name,
-                })
-            })
-            .collect()
-    });
+        .as_ref()?
+        .pinned_worktree(workspace)?;
+    let name = match &pinned.worktree.head {
+        WorktreeHead::Branch(name) | WorktreeHead::Detached(name) => name.clone(),
+        WorktreeHead::Bare => return None,
+    };
     Some(RepositorySummary {
-        root: root.display().to_string(),
-        worktrees,
+        root: pinned.main_root.display().to_string(),
+        worktree: WorktreeSummary {
+            path: pinned.worktree.root.display().to_string(),
+            name,
+        },
     })
 }
 
@@ -298,15 +282,6 @@ fn running(inventory: &Inventory, target: CloseTarget, pane: &Pane) -> bool {
     })
 }
 
-fn controlled_here(inventory: &Inventory, pane: &Pane, client: Option<Id>) -> bool {
-    inventory.close.as_ref().is_some_and(|close| {
-        close
-            .controls
-            .iter()
-            .any(|control| control.pane == pane.id && Some(control.owner) == client)
-    })
-}
-
 fn controlled_elsewhere(inventory: &Inventory, pane: &Pane, client: Option<Id>) -> bool {
     inventory.close.as_ref().is_some_and(|close| {
         close
@@ -330,7 +305,6 @@ mod tests {
     use super::*;
     use spaceterm_client::hierarchy::{
         CloseInventory, ConfirmedControl, ConfirmedPane, Foreground, PaneActivity, PaneObservers,
-        WorktreeMembership,
     };
     use spaceterm_client::pane::metadata::{
         Command, DirectoryProvenance, Freshness, Progress, PromptZone, TitleGlyph,
@@ -392,14 +366,14 @@ mod tests {
             pinned_directory: None,
             root_tab: tabs[0].id,
             tabs,
+            group: None,
+            group_version: 0,
+            split_from: None,
         }
     }
 
     fn tab(byte: u8, panes: Vec<Pane>) -> Tab {
         Tab {
-            worktree_membership: WorktreeMembership::default(),
-            worktree: None,
-            worktree_repository: None,
             id: id(byte),
             root_pane: panes[0].id,
             panes,
@@ -477,7 +451,7 @@ mod tests {
         second.source = Some(id(10));
         second.side = Side::Down;
         let listed = workspace(vec![tab(100, vec![pane(10, Some(idle)), second])]);
-        let tabs = tabs(&inventory(&listed, Vec::new()), &listed, None, true);
+        let tabs = tabs(&inventory(&listed, Vec::new()), &listed, None);
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].name, "zsh");
         let panes: Vec<_> = tabs[0]
@@ -514,7 +488,7 @@ mod tests {
             epoch: 1,
         };
         let listed_inventory = inventory(&listed, vec![control(10, 7), control(11, 9)]);
-        let panes = &tabs(&listed_inventory, &listed, Some(id(9)), true)[0].panes;
+        let panes = &tabs(&listed_inventory, &listed, Some(id(9)))[0].panes;
         let elsewhere: Vec<_> = panes.iter().map(|pane| pane.controlled_elsewhere).collect();
         assert_eq!(elsewhere, [true, false, false]);
     }
@@ -523,7 +497,7 @@ mod tests {
     fn a_tab_and_each_pane_carry_what_their_close_sends_back() {
         let listed = workspace(vec![tab(100, vec![pane(10, None), pane(11, None)])]);
         let listed_inventory = inventory(&listed, Vec::new());
-        let tab = &tabs(&listed_inventory, &listed, None, true)[0];
+        let tab = &tabs(&listed_inventory, &listed, None)[0];
         assert_eq!(
             read_confirmation(&tab.seen, true),
             listed_inventory.close_confirmation(CloseTarget::Tab {
@@ -552,7 +526,7 @@ mod tests {
             epoch: 1,
         };
         let own = inventory(&listed, vec![control(10, 9), control(11, 9)]);
-        let tab = &tabs(&own, &listed, Some(id(9)), true)[0];
+        let tab = &tabs(&own, &listed, Some(id(9)))[0];
         let direct = read_confirmation(&tab.seen, false).and_then(|seen| seen.own_controls);
         assert_eq!(direct, Some(vec![control(10, 9), control(11, 9)]));
         // A close the person agreed to may end a running command, so it carries no control.
@@ -563,13 +537,8 @@ mod tests {
 
         // One Pane this device does not control: the Machine closes only if nothing runs.
         let shared = inventory(&listed, vec![control(10, 9)]);
-        let tab = &tabs(&shared, &listed, Some(id(9)), true)[0];
+        let tab = &tabs(&shared, &listed, Some(id(9)))[0];
         assert!(read_confirmation(&tab.seen, false).is_some_and(|seen| seen.is_close_if_idle()));
-
-        // A Machine that cannot close only what is idle asks first for a Pane without control.
-        let older = &tabs(&shared, &listed, Some(id(9)), false)[0];
-        let asks: Vec<bool> = older.panes.iter().map(|pane| pane.running).collect();
-        assert_eq!(asks, vec![false, true]);
     }
 
     #[test]
@@ -591,7 +560,7 @@ mod tests {
                 needs_close_review,
             });
             let listed = workspace(vec![tab(100, vec![listed_pane])]);
-            tabs(&inventory(&listed, Vec::new()), &listed, None, true)[0].panes[0].running
+            tabs(&inventory(&listed, Vec::new()), &listed, None)[0].panes[0].running
         };
         assert!(running(false, Some(true)));
         assert!(!running(true, Some(false)));
@@ -600,26 +569,24 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_outside_a_repository_has_no_worktrees() {
+    fn a_workspace_pinned_in_no_worktree_has_none() {
         let listed = workspace(vec![tab(100, vec![pane(10, None)])]);
         assert_eq!(repository(&inventory(&listed, Vec::new()), &listed), None);
     }
 
     #[test]
-    fn a_workspace_in_a_repository_lists_every_worktree_git_lists_except_missing_ones() {
+    fn a_workspace_pinned_in_a_worktree_names_it_and_its_main_worktree() {
         use spaceterm_protocol::repository::{
-            DirectoryFacts, GitToolStatus, PinCheckState, Snapshot as Repositories,
-            WorktreeInventory, WorktreeRecord,
+            DirectoryFacts, GitToolStatus, Snapshot as Repositories, WorktreeInventory,
+            WorktreeRecord,
         };
-        let mut placed = tab(100, vec![pane(10, None)]);
-        placed.worktree = Some(PathBuf::from("/srv/api"));
-        placed.worktree_repository = Some(PathBuf::from("/srv/api"));
-        let listed = workspace(vec![placed]);
-        let record = |root: &str, head: WorktreeHead, missing: bool| WorktreeRecord {
+        let mut listed = workspace(vec![tab(100, vec![pane(10, None)])]);
+        listed.pinned_directory = Some(PathBuf::from("/srv/api-pairing"));
+        let record = |root: &str, head: WorktreeHead| WorktreeRecord {
             root: PathBuf::from(root),
             head,
             locked: false,
-            missing,
+            missing: false,
         };
         let mut listed_inventory = inventory(&listed, Vec::new());
         listed_inventory.repositories = Some(Repositories {
@@ -627,46 +594,31 @@ mod tests {
             revision: 1,
             git: GitToolStatus::Unknown,
             directories: vec![DirectoryFacts {
-                directory: PathBuf::from("/srv/api"),
+                directory: PathBuf::from("/srv/api-pairing"),
                 repository: None,
                 worktrees: Some(WorktreeInventory {
                     main_root: PathBuf::from("/srv/api"),
-                    current: Some(0),
+                    current: Some(1),
                     worktrees: vec![
-                        record("/srv/api", WorktreeHead::Branch("main".to_owned()), false),
+                        record("/srv/api", WorktreeHead::Branch("main".to_owned())),
                         record(
                             "/srv/api-pairing",
                             WorktreeHead::Branch("feat/pairing".to_owned()),
-                            false,
-                        ),
-                        record("/srv/api-old", WorktreeHead::Branch("old".to_owned()), true),
-                        record(
-                            "/srv/api-bisect",
-                            WorktreeHead::Detached("eac6ef1".to_owned()),
-                            false,
                         ),
                     ],
                 }),
                 failure: None,
-                inside_git_directory: false,
             }],
-            pinned_worktrees: Vec::new(),
-            pin_check: PinCheckState::Ready,
         });
-        let summary = repository(&listed_inventory, &listed).unwrap();
-        assert_eq!(summary.root, "/srv/api");
-        let names: Vec<_> = summary
-            .worktrees
-            .iter()
-            .map(|worktree| (worktree.path.as_str(), worktree.name.as_str()))
-            .collect();
         assert_eq!(
-            names,
-            [
-                ("/srv/api", "main"),
-                ("/srv/api-pairing", "feat/pairing"),
-                ("/srv/api-bisect", "eac6ef1")
-            ]
+            repository(&listed_inventory, &listed),
+            Some(RepositorySummary {
+                root: "/srv/api".to_owned(),
+                worktree: WorktreeSummary {
+                    path: "/srv/api-pairing".to_owned(),
+                    name: "feat/pairing".to_owned(),
+                },
+            })
         );
     }
 }

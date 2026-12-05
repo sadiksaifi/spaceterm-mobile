@@ -2,11 +2,11 @@ import { useCallback, useSyncExternalStore } from "react";
 
 import type { MachinesSnapshot } from "@/shared/machines/model";
 
-import { listedState, NO_GRID_STATE, unexpired, type GridState } from "./grid";
+import { NO_GRID_STATE, unexpired, type GridState } from "./grid";
 
 /**
  * Each Workspace's grid state, by `machineId/workspaceId`, while the app runs. It outlives the
- * screen, so a Workspace shows the same Worktree when the person comes back to it.
+ * screen, so a Tab opened while the person was elsewhere shows when they come back.
  */
 const states = new Map<string, GridState>();
 const listeners = new Set<() => void>();
@@ -27,7 +27,7 @@ export function readGridState(key: string): GridState {
   return now;
 }
 
-/** Changes `key`'s grid state from outside its screen, as New Worktree does once it opens a Tab. */
+/** Changes `key`'s grid state, and tells every screen that shows it. */
 export function changeGridState(key: string, change: (state: GridState) => GridState) {
   // Against what is stored: a Tab let go of here, past its time, is a change to tell of too.
   const before = states.get(key) ?? NO_GRID_STATE;
@@ -39,20 +39,16 @@ export function changeGridState(key: string, change: (state: GridState) => GridS
 
 /**
  * Lets go of what a connected Machine's list settles: the state of a Workspace it no longer
- * lists, or of an unpaired Machine, and the Tabs a listed Workspace no longer has. A Machine that
- * is not connected may list them again.
+ * lists, or of an unpaired Machine. A Machine that is not connected may list them again.
  */
 export function pruneGridStates({ starting, machines }: MachinesSnapshot) {
   if (starting) return;
   let pruned = false;
-  for (const [key, state] of states) {
+  for (const key of states.keys()) {
     const machine = machines.find((each) => key.startsWith(`${each.id}/`));
     if (machine !== undefined && machine.connection !== "connected") continue;
-    const workspace = machine?.workspaces.find((each) => key === `${machine.id}/${each.id}`);
-    const next = workspace === undefined ? null : listedState(state, workspace.tabs);
-    if (next === state) continue;
-    if (next === null) states.delete(key);
-    else states.set(key, next);
+    if (machine?.workspaces.some((each) => key === `${machine.id}/${each.id}`)) continue;
+    states.delete(key);
     pruned = true;
   }
   if (pruned) listeners.forEach((listener) => listener());

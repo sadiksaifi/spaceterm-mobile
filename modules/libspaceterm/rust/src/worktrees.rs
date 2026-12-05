@@ -43,9 +43,9 @@ pub enum NewWorktreeBranch {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum WorktreeCreation {
-    /// The Worktree exists and its one Tab is `tab`.
+    /// The Worktree exists, and `workspace_id` is the Workspace the Machine opened in it.
     Created {
-        tab: String,
+        workspace_id: String,
     },
     /// Git does not allow the branch name.
     InvalidName,
@@ -70,7 +70,8 @@ pub struct WorktreeRemovalReview {
     pub changes: bool,
     /// It has submodule checkouts, which the remove deletes.
     pub submodules: bool,
-    /// The Tabs the remove closes, in every Workspace, and the Terminal Sessions it ends.
+    /// The Tabs the remove closes, those of every Workspace pinned in the Worktree, which it
+    /// kills, and the Terminal Sessions it ends.
     pub tabs: u32,
     pub sessions: u32,
 }
@@ -82,8 +83,6 @@ pub enum WorktreeRemovalFailure {
     Main,
     /// Git has the Worktree locked.
     Locked,
-    /// The Machine has the directory pinned.
-    Pinned,
     /// Git no longer lists the Worktree.
     Missing,
     /// The Worktree, its Tabs, or their Terminal Sessions changed after the check.
@@ -163,7 +162,6 @@ pub(crate) fn removal_failure(error: Error) -> WorktreeRemovalFailure {
     match error {
         Error::Main => WorktreeRemovalFailure::Main,
         Error::Locked => WorktreeRemovalFailure::Locked,
-        Error::Pinned => WorktreeRemovalFailure::Pinned,
         Error::Missing => WorktreeRemovalFailure::Missing,
         Error::Changed => WorktreeRemovalFailure::Changed,
         Error::ChangedAfterClosing => WorktreeRemovalFailure::ChangedAfterClosing,
@@ -259,7 +257,7 @@ pub(crate) fn branch(branch: NewWorktreeBranch) -> Branch {
 pub(crate) fn creation(outcome: Option<Outcome>) -> WorktreeCreation {
     match outcome {
         Some(Outcome::Accepted { target }) => WorktreeCreation::Created {
-            tab: crate::record_file::hex(&target),
+            workspace_id: crate::record_file::hex(&target),
         },
         Some(Outcome::WorktreeFailed(error)) => failure(error),
         _ => WorktreeCreation::Failed,
@@ -410,7 +408,7 @@ mod tests {
         assert_eq!(
             creation(Some(Outcome::Accepted { target })),
             WorktreeCreation::Created {
-                tab: crate::record_file::hex(&target)
+                workspace_id: crate::record_file::hex(&target)
             }
         );
         assert_eq!(

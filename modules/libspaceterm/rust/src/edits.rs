@@ -222,12 +222,18 @@ impl Edits {
     }
 
     /// Writes the work protocol 1 journal at `path` as `route`'s journal, unless it has one
-    /// already. Returns whether the old one can go: kept, or one this build cannot read, which
-    /// was never going to be sent again.
+    /// already. Returns whether the old one can go: kept on disk, or one this build cannot read,
+    /// which was never going to be sent again.
     fn upgrade(&self, path: &std::path::Path, route: &DirectRouteId) -> bool {
         let name = journal_name(route);
-        if self.directory.join(&name).exists() {
-            return true;
+        let kept = self.directory.join(&name);
+        // One published before whose sync failed may not survive a power loss yet.
+        if kept.exists() {
+            return File::open(&kept)
+                .and_then(|file| file.sync_all())
+                .and_then(|()| File::open(&self.directory))
+                .and_then(|directory| directory.sync_all())
+                .is_ok();
         }
         let Ok(bytes) = read_private(path) else {
             return false;

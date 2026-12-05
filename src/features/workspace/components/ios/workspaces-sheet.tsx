@@ -118,11 +118,14 @@ export function WorkspacesSheet({
           .map((row) => ({ kind: "workspace" as const, row }));
   useEffect(() => session.listedAs(listedRows(entries)));
   const { collapsed, setCollapsed } = useCollapsedGroups();
-  // The Groups opened or closed in this sheet. Until then the one on screen's Group is open.
+  // The Groups opened or closed in this sheet. Until then the Group of the Workspace on screen as
+  // it came up is open, and stays open as the sheet slides down for a switch.
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
   const currentGroup = session.row.workspace.group?.id;
+  const [up, setUp] = useState({ open, group: currentGroup });
+  if (up.open !== open) setUp({ open, group: open ? currentGroup : up.group });
   const expanded = (group: string) =>
-    toggled.get(group) ?? (group === currentGroup || !collapsed.has(group));
+    toggled.get(group) ?? (group === up.group || !collapsed.has(group));
   const toggle = (group: string, open: boolean) => {
     setToggled((current) => new Map(current).set(group, open));
     setCollapsed(group, !open);

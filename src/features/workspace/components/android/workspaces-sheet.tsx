@@ -237,13 +237,19 @@ function SheetContent({
   // The full-screen search's results are all a row can be picked from while it is open.
   useEffect(() => session.listedAs(listedRows(searching ? shown : listEntries(rows))));
   const { collapsed, setCollapsed } = useCollapsedGroups();
-  // The Groups opened or closed while the sheet is up. The content outlives a quick close, so a
-  // sheet opened again starts over from the one on screen's Group open.
-  const [toggled, setToggled] = useState({ opened, groups: new Map<string, boolean>() });
-  const groups = toggled.opened === opened ? toggled.groups : null;
+  // The Groups opened or closed while the sheet is up, over the Group of the Workspace on screen
+  // as it came up, which stays open as the sheet slides down for a switch. The content outlives a
+  // quick close, so a sheet opened again starts over.
   const currentGroup = session.row.workspace.group?.id;
+  const [toggled, setToggled] = useState({
+    opened,
+    current: currentGroup,
+    groups: new Map<string, boolean>(),
+  });
+  if (toggled.opened !== opened) setToggled({ opened, current: currentGroup, groups: new Map() });
+  const { groups } = toggled;
   const expanded = (group: string) =>
-    groups?.get(group) ?? (group === currentGroup || !collapsed.has(group));
+    groups.get(group) ?? (group === toggled.current || !collapsed.has(group));
   const sheetRow = (row: WorkspaceRow, rest: ColorValue, indented = false) => (
     <SheetRow
       key={row.key}
@@ -282,7 +288,7 @@ function SheetContent({
             expanded={open}
             rest={rest}
             onToggle={() => {
-              setToggled({ opened, groups: new Map(groups).set(entry.id, !open) });
+              setToggled({ ...toggled, groups: new Map(groups).set(entry.id, !open) });
               setCollapsed(entry.id, open);
             }}
           />,

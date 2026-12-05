@@ -25,27 +25,20 @@ const machine = (id: string, extra: Partial<Machine>): Machine =>
 
 const snapshot = (...machines: Machine[]): MachinesSnapshot => ({ machines, starting: false });
 
-/** A Workspace of its own for each test, with the Tabs `used`. */
+/** A Workspace of its own for each test, expecting a Tab New Tab opened. */
 let keys = 0;
-function remembered(machineId: string, ...used: string[]) {
+const EXPECTING = { ...NO_GRID_STATE, expecting: "new" };
+function remembered(machineId: string) {
   const id = `w${(keys += 1)}`;
   const key = `${machineId}/${id}`;
-  changeGridState(key, () => ({ ...NO_GRID_STATE, used }));
+  changeGridState(key, () => EXPECTING);
   return { id, key };
 }
 
 describe("what the grid store lets go of", () => {
-  it("forgets the Tabs a connected Machine no longer lists", () => {
-    const { id, key } = remembered("mac", "t2", "t1");
-
-    pruneGridStates(snapshot(machine("mac", { workspaces: [workspace(id, "t1")] })));
-
-    expect(readGridState(key).used).toEqual(["t1"]);
-  });
-
   it("forgets a Workspace a connected Machine no longer lists, and an unpaired Machine's", () => {
-    const killed = remembered("mac", "t1");
-    const unpaired = remembered("gone", "t1");
+    const killed = remembered("mac");
+    const unpaired = remembered("gone");
 
     pruneGridStates(snapshot(machine("mac", { workspaces: [] })));
 
@@ -54,22 +47,22 @@ describe("what the grid store lets go of", () => {
   });
 
   it("keeps everything of a Machine that is not connected, and while Machines load", () => {
-    const { id, key } = remembered("mac", "t2", "t1");
+    const { id, key } = remembered("mac");
     const dropped = machine("mac", { connection: "reconnecting", workspaces: [workspace(id)] });
 
     pruneGridStates(snapshot(dropped));
     pruneGridStates({ machines: [], starting: true });
 
-    expect(readGridState(key).used).toEqual(["t2", "t1"]);
+    expect(readGridState(key)).toEqual(EXPECTING);
   });
 
   it("matches a Machine by its whole id", () => {
-    const { id, key } = remembered("mac-2", "t1");
+    const { id, key } = remembered("mac-2");
     const other = machine("mac", { workspaces: [] });
 
     pruneGridStates(snapshot(other, machine("mac-2", { workspaces: [workspace(id, "t1")] })));
 
-    expect(readGridState(key).used).toEqual(["t1"]);
+    expect(readGridState(key)).toEqual(EXPECTING);
   });
 });
 
@@ -79,13 +72,13 @@ describe("a Tab expected past its time", () => {
   // The Workspace was left before the wait ran out: no screen was there to end it.
   it("is let go of as the state is read, with no Workspace on screen meanwhile", () => {
     vi.useFakeTimers();
-    const { key } = remembered("mac", "t1");
+    const { key } = remembered("mac");
     changeGridState(key, (grid) => expectingTab(grid, "new", Date.now()));
 
     vi.advanceTimersByTime(UNLISTED_TAB_FOR - 1);
     expect(readGridState(key).expecting).toBe("new");
 
     vi.advanceTimersByTime(60_000);
-    expect(readGridState(key)).toMatchObject({ expecting: null, until: null, used: ["t1"] });
+    expect(readGridState(key)).toEqual(NO_GRID_STATE);
   });
 });

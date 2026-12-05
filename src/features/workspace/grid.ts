@@ -14,11 +14,9 @@ export type GridState = {
    * the Workspace shows meanwhile or not.
    */
   until: number | null;
-  /** Tab ids, the one used last first. */
-  used: readonly string[];
 };
 
-export const NO_GRID_STATE: GridState = { expecting: null, until: null, used: [] };
+export const NO_GRID_STATE: GridState = { expecting: null, until: null };
 
 /**
  * How long after the Machine's answer a new Tab may go unlisted and still be expected. A Tab closed
@@ -41,22 +39,6 @@ export function expectingNone(state: GridState): GridState {
 /** `state` at `now`: itself, or without the Tab it expected once that Tab's time is past. */
 export function unexpired(state: GridState, now: number): GridState {
   return state.until !== null && now >= state.until ? expectingNone(state) : state;
-}
-
-/**
- * `state` without the Tabs `tabs` no longer lists, or itself when it names none. The Tab New Tab
- * opened stays while the Machine has yet to list it.
- */
-export function listedState(state: GridState, tabs: readonly Tab[]): GridState {
-  const used = state.used.filter(
-    (id) => id === state.expecting || tabs.some((tab) => tab.id === id),
-  );
-  return used.length === state.used.length ? state : { ...state, used };
-}
-
-/** `state` after the person used `tab`. */
-export function used(state: GridState, tab: Tab): GridState {
-  return { ...state, used: [tab.id, ...state.used.filter((id) => id !== tab.id)] };
 }
 
 /**

@@ -601,7 +601,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (adopted.current === id) return;
     adopted.current = id;
     views.select(machineId, workspaceId, owner.id);
-    commands.select(owner);
   };
   const follow = useEffectEvent(() => {
     if (showing === undefined || !connected || !navigation.isFocused()) return;
@@ -633,7 +632,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     commands.leaveView();
     setLeaving(null);
     views.select(machineId, workspaceId, next.id);
-    commands.select(next);
   };
   const switchTab = (id: string) => {
     const next = commands.tabs.find((each) => each.id === id);

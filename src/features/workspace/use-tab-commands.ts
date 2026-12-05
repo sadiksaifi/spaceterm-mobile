@@ -12,14 +12,7 @@ import type {
 } from "@/shared/machines/model";
 
 import { answerCommand, expired, readCommands, toggled, useCommands } from "./command-store";
-import {
-  closePaneStep,
-  closeTabStep,
-  expectingNone,
-  expectingTab,
-  unexpired,
-  type GridState,
-} from "./grid";
+import { closePaneStep, closeTabStep, expectingNone, expectingTab, unexpired } from "./grid";
 import { useGridState } from "./grid-store";
 
 export type TabClient = Pick<MachineClient, "newTab" | "newPane" | "closeTab" | "closePane">;
@@ -61,8 +54,6 @@ export type TabCommands = {
    * last Tab.
    */
   asks: (tab: Tab, pane?: Pane) => boolean;
-  /** Remembers `tab` as the Tab used last. */
-  select: (tab: Tab) => void;
   newTab: () => void;
   /**
    * Splits `source` to its `side`. A split from a Pane screen of `tab`, or from `tab` while it has
@@ -323,9 +314,7 @@ export function useTabCommands({
 
   const opened = (result: NewTabResult) =>
     updateGrid((grid) =>
-      result.kind === "done"
-        ? expectingTab(remember(grid, result.tab), result.tab, Date.now())
-        : expectingNone(grid),
+      result.kind === "done" ? expectingTab(grid, result.tab, Date.now()) : expectingNone(grid),
     );
 
   const sendCloseTab = (tab: Tab, asked: boolean) => {
@@ -423,8 +412,6 @@ export function useTabCommands({
     asks: (tab, pane) =>
       (pane === undefined ? closeTabStep(workspace, tab) : closePaneStep(workspace, tab, pane)) !==
       "close",
-    select: (tab) =>
-      updateGrid((grid) => (grid.used[0] === tab.id ? grid : remember(grid, tab.id))),
     newTab: () => newTab(false),
     newPane: (tab, source, side) => newPane(tab, source, side),
     closeTab,
@@ -491,11 +478,6 @@ export function useTabCommands({
 function listedPane(workspace: Workspace, tab: string, pane: string): Pane | null {
   const listed = workspace.tabs.find((each) => each.id === tab);
   return listed?.panes.find((each) => each.id === pane) ?? null;
-}
-
-/** `state` with `tab` as the Tab used last. */
-function remember(state: GridState, tab: string): GridState {
-  return { ...state, used: [tab, ...state.used.filter((id) => id !== tab)] };
 }
 
 /**

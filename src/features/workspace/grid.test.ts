@@ -7,12 +7,9 @@ import {
   closeTabStep,
   expectingNone,
   expectingTab,
-  listedState,
   NO_GRID_STATE,
   unexpired,
   UNLISTED_TAB_FOR,
-  used,
-  type GridState,
 } from "./grid";
 
 function pane(id: string, extra: Partial<Pane> = {}): Pane {
@@ -36,15 +33,6 @@ function workspace(tabs: Tab[]): Workspace {
   };
 }
 
-const state = (extra: Partial<GridState>): GridState => ({ ...NO_GRID_STATE, ...extra });
-
-describe("the Tab used last", () => {
-  it("is remembered first", () => {
-    const [a, b] = [tab("a"), tab("b")];
-    expect(used(used(used(NO_GRID_STATE, a), b), a).used).toEqual(["a", "b"]);
-  });
-});
-
 describe("closing", () => {
   const idle = tab("idle");
   const busy = tab("busy", [pane("x"), pane("y", { running: true })]);
@@ -63,26 +51,6 @@ describe("closing", () => {
     expect(closePaneStep(listed, busy, busy.panes[0])).toBe("close");
     expect(closePaneStep(listed, busy, busy.panes[1])).toBe("ask");
     expect(closePaneStep(workspace([idle]), idle, idle.panes[0])).toBe("kill");
-  });
-});
-
-describe("the Tabs a grid state remembers", () => {
-  it("forgets the Tabs the Machine no longer lists", () => {
-    const before = state({ used: ["t3", "t1", "t2"] });
-
-    expect(listedState(before, [tab("t1"), tab("t2")]).used).toEqual(["t1", "t2"]);
-  });
-
-  it("keeps the Tab New Tab opened until the Machine lists it", () => {
-    const before = state({ used: ["new", "t1"], expecting: "new" });
-
-    expect(listedState(before, [tab("t1")])).toBe(before);
-  });
-
-  it("is the same state when every Tab is still listed", () => {
-    const before = state({ used: ["t1"] });
-
-    expect(listedState(before, [tab("t1"), tab("t2")])).toBe(before);
   });
 });
 

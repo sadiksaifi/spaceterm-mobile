@@ -41,11 +41,11 @@ jest.mock("@expo/ui/jetpack-compose", () => {
     jest.requireActual<typeof import("react-native")>("react-native");
   const Pass = ({ children }: MockProps) => <View>{children}</View>;
   const Trigger = ({ children }: MockProps) => <View>{children}</View>;
-  // A row's tap and its touch and hold.
+  // A row's tap and its touch and hold, or a Group row's tap.
   const clickable = (modifiers: unknown[] = []) =>
-    modifiers.find((each) => (each as { name?: string }).name === "combinedClickable") as
-      | { onClick: () => void; onLongClick: () => void }
-      | undefined;
+    modifiers.find((each) =>
+      ["combinedClickable", "clickable"].includes((each as { name?: string }).name ?? ""),
+    ) as { onClick: () => void; onLongClick?: () => void } | undefined;
   const Item = ({
     onClick,
     enabled = true,
@@ -108,7 +108,8 @@ jest.mock("@expo/ui/jetpack-compose", () => {
   };
 });
 jest.mock("@expo/ui/jetpack-compose/modifiers", () => {
-  const modifier = (name: string) => (options?: object) => ({ name, ...options });
+  const modifier = (name: string) => (options?: object) =>
+    typeof options === "function" ? { name, onClick: options } : { name, ...options };
   return new Proxy(
     { Shapes: { RoundedCorner: () => ({}) } },
     { get: (target, name: string) => (target as Record<string, unknown>)[name] ?? modifier(name) },
@@ -163,11 +164,11 @@ jest.mock("@/modules/swipe-row", () => {
 const tab = (id: string): Tab => ({ id, name: id, panes: [] });
 
 /**
- * A Machine with Workspaces `a` and `b`. Each test gets its own Machine, so the commands and grid
- * state the app keeps do not carry over.
+ * A Machine with Workspaces `a` and `b`, in one Group when `grouped`. Each test gets its own
+ * Machine, so the commands and grid state the app keeps do not carry over.
  */
 let machines = 0;
-function fakeClient() {
+function fakeClient({ grouped = false } = {}) {
   const id = `mac-${(machines += 1)}`;
   const machine = {
     id,
@@ -180,7 +181,7 @@ function fakeClient() {
       terminalSessions: 1,
       tabs: [tab(`t${each}`)],
       worktree: null,
-      group: null,
+      group: grouped ? { id: "g", name: "Group", namedAt: 1 } : null,
       missing: null,
     })),
   };
@@ -390,5 +391,24 @@ describe("a sheet asked for again before it has left", () => {
     expect(mockNative).toEqual(["up", "up", "down"]);
     await act(async () => mockSlid());
     expect(sessions.get("a")!.sheet).toBe(false);
+  });
+});
+
+describe("a Group in the sheet", () => {
+  it("opens again with the one on screen's Group open, however soon the sheet comes back", async () => {
+    jest.useFakeTimers();
+    const machine = fakeClient({ grouped: true });
+    await openSheet(machine);
+    expect(screen.getByText("b")).toBeTruthy();
+
+    await fireEvent.press(screen.getByText("Group"));
+    expect(screen.queryByText("b")).toBeNull();
+
+    await act(async () => sessions.get("a")!.closeWorkspaces());
+    await act(async () => mockSlid());
+    // Before the sheet put away starts over.
+    await act(async () => jest.advanceTimersByTime(100));
+    await act(async () => sessions.get("a")!.openWorkspaces());
+    expect(screen.getByText("b")).toBeTruthy();
   });
 });

@@ -193,6 +193,7 @@ export function WorkspacesSheet({
     >
       <SheetContent
         key={fresh}
+        opened={told.asked}
         search={search}
         searching={searching}
         onSearching={setSearching}
@@ -204,12 +205,15 @@ export function WorkspacesSheet({
 }
 
 function SheetContent({
+  opened,
   search,
   searching,
   onSearching,
   onClose,
   snackbar,
 }: {
+  /** Counts the times the sheet was told to come up or go down. */
+  opened: number;
   search: RefObject<SearchBarRef | null>;
   searching: boolean;
   onSearching: (searching: boolean) => void;
@@ -228,12 +232,13 @@ function SheetContent({
     .filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle))
     .map((row) => ({ kind: "workspace", row }));
   const { collapsed, setCollapsed } = useCollapsedGroups();
-  // The Groups opened or closed in this sheet, which mounts fresh each time it opens. Until then
-  // the one on screen's Group is open.
-  const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // The Groups opened or closed while the sheet is up. The content outlives a quick close, so a
+  // sheet opened again starts over from the one on screen's Group open.
+  const [toggled, setToggled] = useState({ opened, groups: new Map<string, boolean>() });
+  const groups = toggled.opened === opened ? toggled.groups : null;
   const currentGroup = session.row.workspace.group?.id;
   const expanded = (group: string) =>
-    toggled.get(group) ?? (group === currentGroup || !collapsed.has(group));
+    groups?.get(group) ?? (group === currentGroup || !collapsed.has(group));
   const sheetRow = (row: WorkspaceRow, rest: ColorValue, indented = false) => (
     <SheetRow
       key={row.key}
@@ -272,7 +277,7 @@ function SheetContent({
             expanded={open}
             rest={rest}
             onToggle={() => {
-              setToggled((current) => new Map(current).set(entry.id, !open));
+              setToggled({ opened, groups: new Map(groups).set(entry.id, !open) });
               setCollapsed(entry.id, open);
             }}
           />,

@@ -130,7 +130,10 @@ export function useRemoveWorktree({
       if (next.kind === "failed") leaveRemoval(next);
       return;
     }
-    setShown((current) => new Map(current).set(key, { machine, workspace, alert: next }));
+    const entry = { machine, workspace, alert: next };
+    // Kept at once too: a screen that closes before this state renders still hands it to Home.
+    kept.current = new Map(kept.current).set(key, entry);
+    setShown((current) => new Map(current).set(key, entry));
   };
 
   /** The alert a remove's answer leaves: none when it removed the Worktree, which the list shows. */

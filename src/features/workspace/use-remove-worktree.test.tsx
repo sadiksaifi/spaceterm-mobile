@@ -315,6 +315,24 @@ describe("useRemoveWorktree", () => {
       expect(await home()).toBeNull();
     });
 
+    it("goes to Home when its answer and the screen closing come together", async () => {
+      let answer: (removal: WorktreeRemoval) => void = () => {};
+      const { result, unmount } = await render({
+        removeWorktree: () => new Promise((resolve) => (answer = resolve)),
+      });
+      await act(async () => result.current.start?.());
+      await act(async () => result.current.confirm?.());
+
+      await act(async () => {
+        answer({ kind: "failed", failure: "changed-after-closing" });
+        // The answer is read before the screen closes, in the same batch.
+        for (let i = 0; i < 5; i += 1) await Promise.resolve();
+        void unmount();
+      });
+
+      expect(await home()).toEqual(afterClosing);
+    });
+
     it("comes to Home one at a time, each counted apart from the one before", async () => {
       const interrupted = { ...afterClosing, failure: "interrupted" as const };
       leaveRemoval(afterClosing);

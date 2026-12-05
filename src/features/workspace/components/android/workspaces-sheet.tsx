@@ -101,11 +101,14 @@ export function WorkspacesSheet({
 
   const search = useRef<SearchBarRef>(null);
   const [searching, setSearching] = useState(false);
-  // Where the native sheet is told to be, and the count of the times it was told. Two of them can
-  // reach the sheet as one: the count tells it of each, and names the close it answers.
-  const [told, setTold] = useState({ up: open, asked: 0 });
+  // Where the native sheet is told to be, the count of the times it was told, and of the times it
+  // was told to come up. Two of them can reach the sheet as one: the count tells it of each, and
+  // names the close it answers.
+  const [told, setTold] = useState({ up: open, asked: 0, opened: 0 });
   const tell = (up: boolean) =>
-    setTold((was) => (was.up === up ? was : { up, asked: was.asked + 1 }));
+    setTold((was) =>
+      was.up === up ? was : { up, asked: was.asked + 1, opened: up ? was.opened + 1 : was.opened },
+    );
   if (open && !told.up) tell(true);
 
   const gone = useEffectEvent(() => session.sheetGone());
@@ -193,7 +196,7 @@ export function WorkspacesSheet({
     >
       <SheetContent
         key={fresh}
-        opened={told.asked}
+        opened={told.opened}
         search={search}
         searching={searching}
         onSearching={setSearching}
@@ -212,7 +215,7 @@ function SheetContent({
   onClose,
   snackbar,
 }: {
-  /** Counts the times the sheet was told to come up or go down. */
+  /** Counts the times the sheet was told to come up. */
   opened: number;
   search: RefObject<SearchBarRef | null>;
   searching: boolean;

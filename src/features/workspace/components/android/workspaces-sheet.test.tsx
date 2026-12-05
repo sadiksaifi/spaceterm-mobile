@@ -405,6 +405,8 @@ describe("a Group in the sheet", () => {
     expect(screen.queryByText("b")).toBeNull();
 
     await act(async () => sessions.get("a")!.closeWorkspaces());
+    // It slides down as it was.
+    expect(screen.queryByText("b")).toBeNull();
     await act(async () => mockSlid());
     // Before the sheet put away starts over.
     await act(async () => jest.advanceTimersByTime(100));

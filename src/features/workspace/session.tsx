@@ -28,7 +28,7 @@ import { newWorkspaceHref } from "@/features/new-workspace/entry";
 import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
-import { askAction, takeAction, takeSwitch, type WorkspaceAction } from "./entry";
+import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceAction } from "./entry";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
@@ -693,7 +693,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const next = rows.find((each) => each.key === to);
     if (next !== undefined) switchTo(next);
   });
-  useEffect(() => switchAsked(), [snapshot, focused, key]);
+  const switchesAsked = useSwitchesAsked();
+  useEffect(() => switchAsked(), [snapshot, focused, key, switchesAsked]);
 
   // The app going to the background leaves the view, for a split answered meanwhile.
   const toBackground = useEffectEvent(() => commands.leaveView());

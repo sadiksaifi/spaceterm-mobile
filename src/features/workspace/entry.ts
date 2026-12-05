@@ -1,4 +1,5 @@
 import type { Href } from "expo-router";
+import { useSyncExternalStore } from "react";
 
 import type { MachinesSnapshot } from "@/shared/machines/model";
 
@@ -67,6 +68,9 @@ const SWITCH_WAIT = 10_000;
 
 /** The Workspace each Workspace switches to once that one is listed, by `machineId/workspaceId`. */
 const switches = new Map<string, { to: string; until: number }>();
+/** Counts the switches asked, which the Workspaces on screen watch for their own. */
+let switchesAsked = 0;
+const switchListeners = new Set<() => void>();
 
 /**
  * Asks the Workspace `from` to switch to `to`, as New Worktree does for the Workspace it opened,
@@ -74,6 +78,22 @@ const switches = new Map<string, { to: string; until: number }>();
  */
 export function askSwitch(from: string, to: string, now = Date.now()) {
   switches.set(from, { to, until: now + SWITCH_WAIT });
+  switchesAsked += 1;
+  switchListeners.forEach((listener) => listener());
+}
+
+/**
+ * Changes as a switch is asked, so a Workspace already on top with `to` already listed takes it
+ * without waiting for the next change to either.
+ */
+export function useSwitchesAsked(): number {
+  return useSyncExternalStore(
+    (listener) => {
+      switchListeners.add(listener);
+      return () => switchListeners.delete(listener);
+    },
+    () => switchesAsked,
+  );
 }
 
 /**

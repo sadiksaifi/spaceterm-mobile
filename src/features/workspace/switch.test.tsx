@@ -22,7 +22,7 @@ import type {
 
 import { pruneCommands } from "./command-store";
 import type { ContentSlide } from "./content-slide";
-import { takeAction } from "./entry";
+import { askSwitch, takeAction } from "./entry";
 import { headerText } from "./frame-model";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
@@ -846,5 +846,31 @@ describe("switching between a Tab of one Pane and a Tab zoomed into a Pane", () 
     await select("tm");
 
     expect(slides).toEqual(["right", "left"]);
+  });
+});
+
+describe("the Workspace New Worktree opened", () => {
+  it("takes this one's place once the Machine lists it", async () => {
+    const machine = fakeClient();
+    machine.publish("connected", undefined, ["a", "b"]);
+    await open(machine.client, `/workspace/${machine.id}/a`);
+
+    await act(async () => askSwitch(`${machine.id}/a`, `${machine.id}/c`));
+    await nextFrame();
+    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+
+    await act(async () => machine.publish("connected"));
+    await nextFrame();
+    expect(screen).toHavePathname(`/workspace/${machine.id}/c`);
+  });
+
+  it("takes this one's place at once when the Machine listed it before it answered", async () => {
+    const machine = fakeClient();
+    await open(machine.client, `/workspace/${machine.id}/a`);
+
+    await act(async () => askSwitch(`${machine.id}/a`, `${machine.id}/c`));
+    await nextFrame();
+
+    expect(screen).toHavePathname(`/workspace/${machine.id}/c`);
   });
 });

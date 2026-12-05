@@ -147,11 +147,11 @@ jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
 jest.mock("./screen", () => ({ __esModule: true, default: () => null }));
 
 function pane(id: string): Pane {
-  return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
+  return { id, name: id, source: null, side: "right", running: false };
 }
 
 function tab(id: string, ...panes: string[]): Tab {
-  return { id, name: id, worktree: null, panes: panes.map(pane) };
+  return { id, name: id, panes: panes.map(pane) };
 }
 
 function workspace(tabs: Tab[]): Workspace {
@@ -161,7 +161,9 @@ function workspace(tabs: Tab[]): Workspace {
     directory: "~/api",
     terminalSessions: tabs.length,
     tabs,
-    repository: null,
+    worktree: null,
+    group: null,
+    missing: null,
   };
 }
 
@@ -693,7 +695,7 @@ describe("a pending split", () => {
   it("ends when another Tab is selected", async () => {
     await open(tabs, view);
     await act(async () => session.pickSplit("right"));
-    await act(async () => session.switchTab(session.commands.grid.tabs[1].id));
+    await act(async () => session.switchTab(session.commands.tabs[1].id));
 
     expect(session.picking).toBeNull();
   });
@@ -718,7 +720,7 @@ describe("reconnecting under another screen", () => {
     const machine = await open(tabs, { tab: "t1", zoom: { t1: "a1", t2: "b1" } });
 
     await act(async () => machine.publish(tabs, "not-connected"));
-    await act(async () => session.switchTab(session.commands.grid.tabs[1].id));
+    await act(async () => session.switchTab(session.commands.tabs[1].id));
     // Machine Settings opens from the Machine's state, over the Workspace.
     await act(async () => session.onMachineSettings());
     mockNavigation.focused = false;
@@ -1312,27 +1314,6 @@ describe("a link that opens the app on a Pane", () => {
     expect(session.zoomed?.id).toBe("b2");
   });
 
-  it("shows the Pane's own Worktree over the one its saved Tab is in", async () => {
-    const main = { path: "~/api", name: "main" };
-    const fix = { path: "~/api-fix", name: "fix" };
-    const listed = [
-      { ...tab("t1", "a1", "a2"), worktree: main.path },
-      { ...tab("t2", "b1", "b2"), worktree: fix.path },
-    ];
-    const machine = await open(listed, { tab: "t1", zoom: {} }, "b1", true);
-    await act(async () =>
-      machine.list("connected", [
-        { ...workspace(listed), repository: { root: main.path, worktrees: [main, fix] } },
-      ]),
-    );
-    await settle();
-
-    expect(pops()).toHaveLength(0);
-    expect(session.commands.grid.active).toEqual(fix);
-    expect(session.tab?.id).toBe("t2");
-    expect(session.zoomed?.id).toBe("b1");
-  });
-
   it("goes to the canvas when the Machine's first list has no such Pane", async () => {
     const machine = await open(tabs, { tab: "t1", zoom: {} }, "gone", true);
     await act(async () => machine.publish(tabs));
@@ -1356,16 +1337,12 @@ describe("a link that opens the app on a Pane", () => {
 });
 
 describe("New Worktree from the Workspace's own row", () => {
-  const main = { path: "~/api", name: "main" };
-  const tabs = [{ ...tab("t1", "a1", "a2"), worktree: main.path }];
+  const main = { root: "~/api", path: "~/api", name: "main", main: true };
+  const tabs = [{ ...tab("t1", "a1", "a2") }];
   const toForm = expect.objectContaining({ pathname: "/new-worktree/[machineId]/[workspaceId]" });
   const openInRepository = async () => {
     const machine = await open(tabs, { tab: "t1", zoom: {} });
-    await act(async () =>
-      machine.list("connected", [
-        { ...workspace(tabs), repository: { root: main.path, worktrees: [main] } },
-      ]),
-    );
+    await act(async () => machine.list("connected", [{ ...workspace(tabs), worktree: main }]));
   };
 
   it("closes the Workspaces sheet, and opens the form once the sheet has gone", async () => {

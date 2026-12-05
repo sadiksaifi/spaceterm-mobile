@@ -2,7 +2,6 @@ import { useLayoutEffect, useRef, useState } from "react";
 
 import type {
   MachineClient,
-  Repository,
   Worktree,
   WorktreeRemoval,
   WorktreeRemovalFailure,
@@ -20,8 +19,8 @@ export type RemovalAlert =
 export type RemoveWorktree = {
   alert: RemovalAlert | null;
   /**
-   * Remove Worktree for the active Worktree. Absent for the Main Worktree, outside a repository,
-   * while the Machine is not connected, and while a removal is under way on the Machine.
+   * Remove Worktree for the Workspace's Worktree. Absent for the Main Worktree, outside a
+   * repository, while the Machine is not connected, and while a removal is under way on it.
    */
   start: (() => void) | undefined;
   /**
@@ -36,24 +35,23 @@ export type RemoveWorktree = {
 type Shown = { machine: string; alert: RemovalAlert };
 
 /**
- * Remove Worktree asks the Machine what removing deletes and closes, and asks the person to
- * confirm that. The remove sends the check back, so the Machine refuses when anything changed
- * since. The alert closes before the Machine answers; the Worktree list shows the answer, and a
- * refusal becomes an alert that says why.
+ * Remove Worktree asks the Machine what removing deletes and kills, and asks the person to confirm
+ * that. The remove sends the check back, so the Machine refuses when anything changed since. The
+ * alert closes before the Machine answers; the Workspace list shows the answer, and a refusal
+ * becomes an alert that says why.
  */
 export function useRemoveWorktree({
   client,
   machineId,
   workspaceId,
-  repository,
-  active,
+  worktree,
   connected,
 }: {
   client: RemovalClient;
   machineId: string;
   workspaceId: string;
-  repository: Repository | null;
-  active: Worktree | null;
+  /** The Workspace's Worktree, `null` outside a repository. */
+  worktree: Worktree | null;
   connected: boolean;
 }): RemoveWorktree {
   // The screen stays when it changes Workspace, so each Workspace keeps its own alert.
@@ -99,12 +97,12 @@ export function useRemoveWorktree({
   };
 
   /** The alert a remove's answer leaves: none when it removed the Worktree, which the list shows. */
-  const answered = (removal: WorktreeRemoval, worktree: Worktree): RemovalAlert | null =>
+  const answered = (removal: WorktreeRemoval, removed: Worktree): RemovalAlert | null =>
     removal.kind === "removed"
       ? null
-      : { kind: "failed", worktree, failure: removal.failure, checking: false };
+      : { kind: "failed", worktree: removed, failure: removal.failure, checking: false };
 
-  const check = (root: Repository, worktree: Worktree) =>
+  const check = (checked: Worktree) =>
     void run(async () => {
       // This check undoes the Machine's earlier ones, so the questions they asked go, and so does
       // this Workspace's alert, which a retry answers.
@@ -112,34 +110,35 @@ export function useRemoveWorktree({
         (other, each) =>
           other !== key && (each.machine !== machineId || each.alert.kind !== "confirm"),
       );
-      const check = await client.checkWorktreeRemoval(machineId, root, worktree);
-      if (check.kind === "resumed") return answered(check.removal, worktree);
+      const check = await client.checkWorktreeRemoval(machineId, checked);
+      if (check.kind === "resumed") return answered(check.removal, checked);
       return check.kind === "review"
         ? { kind: "confirm", review: check.review }
-        : { kind: "failed", worktree, failure: check.failure, checking: true };
+        : { kind: "failed", worktree: checked, failure: check.failure, checking: true };
     });
 
   const free = connected && !underway.has(machineId);
-  const removable = repository !== null && active !== null && active.path !== repository.root;
-
   const confirm = (() => {
-    if (alert === null || repository === null || !free) return undefined;
+    if (alert === null || !free) return undefined;
     // The check sends a lost remove again first, which finds out what became of it.
     if (alert.kind === "failed") {
-      return alert.failure === "unanswered" ? () => check(repository, alert.worktree) : undefined;
+      return alert.failure === "unanswered" ? () => check(alert.worktree) : undefined;
     }
     const { review } = alert;
     return () =>
       void run(async () => {
         keep((other) => other !== key);
-        const removal = await client.removeWorktree(machineId, repository, review);
+        const removal = await client.removeWorktree(machineId, review);
         return answered(removal, review.worktree);
       });
   })();
 
   return {
     alert,
-    start: removable && free && alert === null ? () => check(repository, active) : undefined,
+    start:
+      worktree !== null && !worktree.main && free && alert === null
+        ? () => check(worktree)
+        : undefined,
     confirm,
     dismiss: () => keep((other) => other !== key),
   };

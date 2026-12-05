@@ -26,7 +26,7 @@ export default function NewWorktreeRoute() {
   };
   const machine = snapshot.machines.find((each) => each.id === machineId);
   const workspace = machine?.workspaces?.find((each) => each.id === workspaceId);
-  const usable = machine?.connection === "connected" && workspace?.repository != null;
+  const usable = machine?.connection === "connected" && workspace?.worktree != null;
   const worktree = useNewWorktree({
     client,
     machineId,
@@ -63,5 +63,7 @@ const NONE: Workspace = {
   directory: "",
   terminalSessions: 0,
   tabs: [],
-  repository: null,
+  worktree: null,
+  group: null,
+  missing: null,
 };

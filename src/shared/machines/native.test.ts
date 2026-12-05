@@ -63,7 +63,7 @@ function fakeNative() {
       confirmation: "c0",
       changes: true,
       submodules: false,
-      tabs: 2,
+      workspaces: 2,
       sessions: 3,
     })),
     removeWorktree: vi.fn(async () => ({ kind: "removed" as const })),
@@ -271,8 +271,9 @@ describe("the paired Machines", () => {
     terminalSessions: 2,
     seen: "api seen",
     tabs: [],
-    repository: null,
-    fixedTabOrder: false,
+    worktree: null,
+    group: null,
+    missing: null,
   };
   const logs: NativeWorkspace = {
     id: "w2",
@@ -282,8 +283,9 @@ describe("the paired Machines", () => {
     terminalSessions: 1,
     seen: "logs seen",
     tabs: [],
-    repository: null,
-    fixedTabOrder: false,
+    worktree: null,
+    group: null,
+    missing: null,
   };
 
   it("lists a connected Machine's Workspaces and others without a list", () => {
@@ -314,7 +316,9 @@ describe("the paired Machines", () => {
             terminalSessions: 2,
             revision: "api seen",
             tabs: [],
-            repository: null,
+            worktree: null,
+            group: null,
+            missing: null,
           },
           {
             id: "w2",
@@ -323,7 +327,9 @@ describe("the paired Machines", () => {
             terminalSessions: 1,
             revision: "logs seen",
             tabs: [],
-            repository: null,
+            worktree: null,
+            group: null,
+            missing: null,
           },
         ],
       },
@@ -387,7 +393,9 @@ describe("the paired Machines", () => {
             terminalSessions: 1,
             revision: "logs seen",
             tabs: [],
-            repository: null,
+            worktree: null,
+            group: null,
+            missing: null,
           },
         ],
       },
@@ -412,7 +420,9 @@ describe("the paired Machines", () => {
               terminalSessions: 3,
               seen: "api with a third session",
               tabs: [],
-              repository: null,
+              worktree: null,
+              group: null,
+              missing: null,
             },
           ],
         },
@@ -541,7 +551,6 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     source: null,
     side: "right" as const,
     running: false,
-    controlledElsewhere: false,
     seen: "pane seen",
   };
   const workspace: NativeWorkspace = {
@@ -551,9 +560,10 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     branch: "main",
     terminalSessions: 1,
     seen: "api seen",
-    tabs: [{ id: "t1", name: "zsh", worktree: root, panes: [pane], seen: "tab seen" }],
-    repository: { root, worktrees: [{ path: `${root}-fix`, name: "fix" }] },
-    fixedTabOrder: false,
+    tabs: [{ id: "t1", name: "zsh", panes: [pane], seen: "tab seen" }],
+    worktree: { root, path: `${root}-fix`, name: "fix", main: false },
+    group: { id: "g1", name: "api", namedAt: 7 },
+    missing: null,
   };
   const machine: NativePairedMachine = {
     id: "m1",
@@ -583,13 +593,13 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     expect(native.close).toHaveBeenNthCalledWith(2, "m1", "w1", "t1", "p1", "pane seen", false);
   });
 
-  it("opens a Tab in a Worktree of the Workspace's repository and answers with it", async () => {
+  it("opens a Tab and answers with it", async () => {
     const { native, client, shown } = listed();
 
-    const opened = await client.newTab("m1", shown, { path: `${root}-fix`, name: "fix" }, true);
+    const opened = await client.newTab("m1", shown, true);
 
     expect(opened).toEqual({ kind: "done", tab: "t-new" });
-    expect(native.newTab).toHaveBeenCalledWith("m1", "w1", root, `${root}-fix`, true);
+    expect(native.newTab).toHaveBeenCalledWith("m1", "w1", true);
   });
 
   it("adds a Pane on the side of the Pane it is given, and answers with it", async () => {
@@ -656,15 +666,14 @@ describe("a Workspace's Tabs through libspaceterm", () => {
   });
 
   it("removes a Worktree with the check the person confirmed", async () => {
-    const { native, client } = listed();
-    const worktree = { path: `${root}-fix`, name: "fix" };
-    const repository = { root, worktrees: [{ path: root, name: "main" }, worktree] };
+    const { native, client, shown } = listed();
+    const worktree = shown.worktree!;
 
-    const check = await client.checkWorktreeRemoval("m1", repository, worktree);
+    const check = await client.checkWorktreeRemoval("m1", worktree);
     if (check.kind !== "review") throw new Error("no review");
-    const removal = await client.removeWorktree("m1", repository, check.review);
+    const removal = await client.removeWorktree("m1", check.review);
 
-    expect(check.review).toMatchObject({ worktree, changes: true, tabs: 2, sessions: 3 });
+    expect(check.review).toMatchObject({ worktree, changes: true, workspaces: 2, sessions: 3 });
     expect(native.checkWorktreeRemoval).toHaveBeenCalledWith("m1", root, `${root}-fix`);
     expect(native.removeWorktree).toHaveBeenCalledWith("m1", root, `${root}-fix`, "b0", "c0");
     expect(removal).toEqual({ kind: "removed" });

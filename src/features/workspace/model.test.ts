@@ -5,7 +5,16 @@ import type { Machine, MachinesSnapshot, Workspace } from "@/shared/machines/mod
 import { workspaceView } from "./model";
 
 function workspace(id: string): Workspace {
-  return { id, name: id, directory: `~/${id}`, terminalSessions: 1, tabs: [], repository: null };
+  return {
+    id,
+    name: id,
+    directory: `~/${id}`,
+    terminalSessions: 1,
+    tabs: [],
+    worktree: null,
+    group: null,
+    missing: null,
+  };
 }
 
 function snapshot(...machines: Machine[]): MachinesSnapshot {

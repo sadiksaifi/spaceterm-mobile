@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { MachineClient, Workspace, WorktreeContext } from "@/shared/machines/model";
 
-import { expectingTab } from "../grid";
-import { changeGridState, readGridState } from "../grid-store";
+import { askSwitch } from "../entry";
 import { EMPTY_FORM, worktreeForm, type Form, type FormState, type WorktreeKind } from "./form";
 
 export type NewWorktreeClient = Pick<
@@ -33,8 +32,9 @@ export type NewWorktree = {
 };
 
 /**
- * New Worktree: the Machine's branches fill the form, and Create makes the Worktree, opens one
- * Tab in it and makes it the active Worktree. `onCreated` closes the form.
+ * New Worktree: the Machine's branches fill the form, and Create makes the Worktree with a
+ * Workspace in it, which the Workspace under the form switches to once it is listed. `onCreated`
+ * closes the form.
  */
 export function useNewWorktree({
   client,
@@ -61,12 +61,12 @@ export function useNewWorktree({
       open.current = false;
     };
   }, []);
-  const { repository } = workspace;
+  const { worktree } = workspace;
 
   useEffect(() => {
-    if (repository === null) return;
+    if (worktree === null) return;
     let current = true;
-    void client.worktreeContext(machineId, repository).then((loaded) => {
+    void client.worktreeContext(machineId, worktree).then((loaded) => {
       if (!current) return;
       if (loaded === null) setFailure("branches");
       else setContext(loaded);
@@ -76,7 +76,7 @@ export function useNewWorktree({
     };
     // The lists load once per attempt; a new snapshot of the Workspace does not reload them.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attempt, machineId, repository?.root]);
+  }, [attempt, machineId, worktree?.root]);
 
   const formOf = (of: FormState) =>
     context === null
@@ -91,25 +91,12 @@ export function useNewWorktree({
     if (context === null || sending.current) return;
     sending.current = true;
     setCreating(true);
-    const key = `${machineId}/${workspace.id}`;
-    // What the grid showed when Create went, to tell whether the person chose a Worktree since.
-    const seen = readGridState(key);
     void client.createWorktree(machineId, workspace, context, request).then((result) => {
       sending.current = false;
       setCreating(false);
       switch (result.kind) {
         case "created":
-          // The new Tab is the one used last, so its Worktree is the active one once it is listed,
-          // unless the person picked a Worktree or opened a Tab while Create was on its way.
-          changeGridState(key, (grid) =>
-            grid.picks !== seen.picks || grid.used[0] !== seen.used[0]
-              ? grid
-              : {
-                  ...expectingTab(grid, result.tab, Date.now()),
-                  picked: null,
-                  used: [result.tab, ...grid.used],
-                },
-          );
+          askSwitch(`${machineId}/${workspace.id}`, `${machineId}/${result.workspaceId}`);
           if (open.current) onCreated();
           return;
         case "not-empty":

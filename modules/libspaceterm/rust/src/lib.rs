@@ -22,7 +22,6 @@ use spaceterm_client::hierarchy::{
 };
 use spaceterm_client::pane::control::ClientName;
 use spaceterm_client::pane::directories;
-use spaceterm_client::protocol::capability::{Capability, Unavailable};
 use spaceterm_client::protocol::preview;
 use spaceterm_client::protocol::{InventoryRevision, Operation, ReplyBody};
 use spaceterm_client::records::PrivateRecords;
@@ -35,7 +34,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tabs::read_confirmation;
-use workspaces::{Abilities, Seen, WorkspaceSummary, summaries};
+use workspaces::{Seen, WorkspaceSummary, summaries};
 use worktrees::{
     NewWorktreeBranch, WorktreeContext, WorktreeCreation, WorktreeRemoval, WorktreeRemovalCheck,
     WorktreeRemovalFailure,
@@ -151,14 +150,6 @@ pub enum MachinesError {
     UnknownMachine,
     #[error("Pairing could not start.")]
     Unavailable,
-}
-
-/// A Worktree of a repository: `root` is its Main Worktree and `path` the Worktree, as the
-/// Machine's paths.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct WorktreeTarget {
-    pub root: String,
-    pub path: String,
 }
 
 /// The Machines this device has paired, and pairing with new ones.
@@ -369,19 +360,8 @@ impl Machines {
                 let connection = connection_of(status);
                 let workspaces = match connection {
                     Connection::Connected => self.inventory(id).map(|revision| {
-                        let core = self.connections.core(id);
-                        let client = core.as_ref().map(|core| core.paired().client);
-                        let too_old = |capability| {
-                            core.as_ref().is_some_and(|core| {
-                                core.work().capabilities().check(capability)
-                                    == Err(Unavailable::CoreTooOld)
-                            })
-                        };
-                        let abilities = Abilities {
-                            reorders_tabs: !too_old(Capability::ReorderTab),
-                            closes_only_idle: !too_old(Capability::CloseIfIdle),
-                        };
-                        summaries(&revision.inventory, client, abilities)
+                        let client = self.connections.core(id).map(|core| core.paired().client);
+                        summaries(&revision.inventory, client)
                     }),
                     _ => None,
                 };
@@ -527,6 +507,8 @@ impl Machines {
         let mutation = Mutation::CreateWorkspace {
             name,
             directory: Some(directory),
+            // New Workspace never places a Workspace in a Group.
+            group: None,
             // No device controls the new shell, so whichever opens it first takes it.
             control: CreateControl::Unclaimed,
         };
@@ -538,35 +520,16 @@ impl Machines {
         }
     }
 
-    /// Opens a Tab with a shell as the Workspace's last Tab, in `worktree` when it is given: the
-    /// path of one of the Worktrees of the repository whose Main Worktree is `root`. `again` is
-    /// Try Again of a New Tab that failed, which opens no second Tab if the first one opened with
-    /// its answer lost. Returns the new Tab, or `None` when the Machine did not open it.
-    pub fn new_tab(
-        &self,
-        machine_id: String,
-        workspace_id: String,
-        worktree: Option<WorktreeTarget>,
-        again: bool,
-    ) -> Option<String> {
-        let workspace = decode(&workspace_id)?;
-        // No device controls the new shell, so whichever opens it first takes it.
-        let control = CreateControl::Unclaimed;
-        let mutation = match worktree {
-            None => Mutation::CreateTab {
-                workspace,
-                source: None,
-                control,
-            },
-            Some(WorktreeTarget { root, path }) => {
-                Mutation::Worktree(worktree::Operation::OpenTab {
-                    workspace,
-                    source: None,
-                    root: PathBuf::from(root),
-                    path: PathBuf::from(path),
-                    control,
-                })
-            }
+    /// Opens a Tab with a shell as the Workspace's last Tab. `again` is Try Again of a New Tab that
+    /// failed, which opens no second Tab if the first one opened with its answer lost. Returns the
+    /// new Tab, or `None` when the Machine did not open it.
+    pub fn new_tab(&self, machine_id: String, workspace_id: String, again: bool) -> Option<String> {
+        let mutation = Mutation::CreateTab {
+            workspace: decode(&workspace_id)?,
+            source: None,
+            position: None,
+            // No device controls the new shell, so whichever opens it first takes it.
+            control: CreateControl::Unclaimed,
         };
         match self.outcome(&machine_id, mutation, repeat(again))? {
             Outcome::Accepted { target } => Some(hex(&target)),
@@ -605,7 +568,7 @@ impl Machines {
         }
     }
 
-    /// Moves a Tab beside `beside`, another Tab of its Worktree, in the order the Machine keeps
+    /// Moves a Tab beside `beside`, another Tab of its Workspace, in the order the Machine keeps
     /// for every device: after it when `after`, else before it. Returns whether the Machine
     /// moved it.
     pub fn move_tab(
@@ -656,11 +619,6 @@ impl Machines {
         ) else {
             return false;
         };
-        // A Machine before work 1.5 cannot close only what is idle, and would take the close as
-        // consent. Its listing asks first, so this close is refused until the person agrees.
-        if confirmation.is_close_if_idle() && self.too_old(&machine_id, Capability::CloseIfIdle) {
-            return false;
-        }
         let target = match pane_id {
             None => CloseTarget::Tab { workspace, tab },
             Some(pane) => {
@@ -684,8 +642,8 @@ impl Machines {
     }
 
     /// The last screens of `panes` on a connected Machine, for their cards. A Pane that has not
-    /// started or whose screen did not arrive in time has none, as has every Pane of a Machine
-    /// before work 1.6. A Machine on work 1.7 leaves palette colors to the device's Terminal Theme.
+    /// started or whose screen did not arrive in time has none. Palette colors are left to the
+    /// device's Terminal Theme.
     pub fn pane_previews(&self, machine_id: String, panes: Vec<String>) -> Vec<PaneScreen> {
         let Some(link) = self
             .known(&machine_id)
@@ -723,28 +681,15 @@ impl Machines {
     /// `None` when the Machine did not answer.
     pub fn worktree_context(&self, machine_id: String, root: String) -> Option<WorktreeContext> {
         let root = PathBuf::from(root);
-        let (settings, home, branches, default_branch) =
-            if self.supports(&machine_id, Capability::WorktreeDefaultBranch) {
-                let read = Read::ContextWithDefault { root: root.clone() };
-                match self.read_worktree(&machine_id, read)? {
-                    Ok(ReadReply::ContextWithDefault {
-                        settings,
-                        home,
-                        branches,
-                        default_branch,
-                    }) => (settings, home, branches, default_branch),
-                    _ => return None,
-                }
-            } else {
-                match self.read_worktree(&machine_id, Read::Context { root: root.clone() })? {
-                    Ok(ReadReply::Context {
-                        settings,
-                        home,
-                        branches,
-                    }) => (settings, home, branches, None),
-                    _ => return None,
-                }
-            };
+        let Ok(ReadReply::Context {
+            settings,
+            home,
+            branches,
+            default_branch,
+        }) = self.read_worktree(&machine_id, Read::Context { root: root.clone() })?
+        else {
+            return None;
+        };
         let inventory = self
             .known(&machine_id)
             .ok()
@@ -772,7 +717,8 @@ impl Machines {
     }
 
     /// Creates a Worktree of the repository whose Main Worktree is `root` at `location`, which can
-    /// start with `~/` for the Machine's `home`, and opens one Tab in it.
+    /// start with `~/` for the Machine's `home`. The Machine makes a Workspace pinned there, in the
+    /// Group of `workspace_id` or in a new Group named after the repository.
     pub fn create_worktree(
         &self,
         machine_id: String,
@@ -842,8 +788,8 @@ impl Machines {
         let (root, path) = (PathBuf::from(root), PathBuf::from(path));
         // A remove of this Worktree whose answer was lost may have removed it. It goes again
         // first, as it would before any other edit: the same remove changes nothing more, so its
-        // answer is the lost one. The Machine closes the Tabs and ends their Terminal Sessions
-        // before Git removes the Worktree, so that answer is the person's to see. Only a refusal
+        // answer is the lost one. The Machine kills the Workspaces pinned in it before Git removes
+        // the Worktree, so that answer is the person's to see. Only a refusal
         // that comes before anything closes leaves the Worktree to check again.
         let resumed = self.resume(&machine_id, |pending| {
             matches!(pending, Mutation::Worktree(worktree::Operation::Remove {
@@ -858,7 +804,6 @@ impl Machines {
                 failure:
                     WorktreeRemovalFailure::Main
                     | WorktreeRemovalFailure::Locked
-                    | WorktreeRemovalFailure::Pinned
                     | WorktreeRemovalFailure::Changed,
             }) => {}
             Some(removal) => return WorktreeRemovalCheck::Resumed { removal },
@@ -878,8 +823,8 @@ impl Machines {
     }
 
     /// Removes the Worktree at `path` of the repository whose Main Worktree is `root`, as the
-    /// check with `boot` and `confirmation` found it, closing its Tabs and ending their Terminal
-    /// Sessions. The Machine refuses when any of that changed since the check.
+    /// check with `boot` and `confirmation` found it, killing the Workspaces pinned in it. The
+    /// Machine refuses when any of that changed since the check.
     pub fn remove_worktree(
         &self,
         machine_id: String,
@@ -993,24 +938,6 @@ impl Machines {
         let route = self.known(machine_id).ok()?;
         let machine = self.connections.core(&route)?;
         self.edits.resume(route, &machine, matches)
-    }
-
-    /// The Machine's work protocol, as last admitted, is known to predate `capability`.
-    fn too_old(&self, machine_id: &str, capability: Capability) -> bool {
-        self.known(machine_id)
-            .ok()
-            .and_then(|route| self.connections.core(&route))
-            .is_some_and(|machine| {
-                machine.work().capabilities().check(capability) == Err(Unavailable::CoreTooOld)
-            })
-    }
-
-    /// The connected Machine's work protocol has `capability`.
-    fn supports(&self, machine_id: &str, capability: Capability) -> bool {
-        self.known(machine_id)
-            .ok()
-            .and_then(|route| self.connections.core(&route))
-            .is_some_and(|machine| machine.work().capabilities().check(capability).is_ok())
     }
 
     /// Asks a connected Machine about its directories and waits for the answer, `None` without one.

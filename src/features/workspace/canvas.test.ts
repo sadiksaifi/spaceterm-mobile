@@ -11,7 +11,6 @@ const pane = (id: string, source: string | null = null, side: PaneSide = "right"
   source,
   side,
   running: false,
-  controlledElsewhere: false,
 });
 
 /** A phone's canvas: 375 points wide less its sides, and the height between the bars. */

@@ -146,15 +146,8 @@ export function createNativeClient(
     unlisted.delete(id);
   }
 
-  function toWorkspace({
-    branch,
-    seen,
-    tabs,
-    fixedTabOrder,
-    ...listed
-  }: NativeWorkspace): Workspace {
+  function toWorkspace({ branch, seen, tabs, ...listed }: NativeWorkspace): Workspace {
     const workspace: Workspace = { ...listed, revision: seen, tabs: tabs.map(toTab) };
-    if (fixedTabOrder) workspace.fixedTabOrder = true;
     return branch === null ? workspace : { ...workspace, branch };
   }
 
@@ -183,13 +176,6 @@ export function createNativeClient(
     changeWatchers.add(watcher);
     watcher();
     return () => changeWatchers.delete(watcher);
-  }
-
-  /** The Main Worktree of a listed Workspace's repository, `null` outside one. */
-  function rootOf(machineId: string, workspaceId: string): string | null {
-    const machine = native.paired().find(({ id }) => id === machineId);
-    const workspace = machine?.workspaces?.find(({ id }) => id === workspaceId);
-    return workspace?.repository?.root ?? null;
   }
 
   function nameOf(machineId: string): string | undefined {
@@ -255,10 +241,8 @@ export function createNativeClient(
       if (revision === undefined) return { kind: "failed" };
       return done(await native.killWorkspace(machineId, id, revision));
     },
-    newTab: async (machineId, { id }, worktree, again) => {
-      const root = worktree === null ? null : rootOf(machineId, id);
-      if (worktree !== null && root === null) return { kind: "failed" };
-      const tab = await native.newTab(machineId, id, root, worktree?.path ?? null, again);
+    newTab: async (machineId, { id }, again) => {
+      const tab = await native.newTab(machineId, id, again);
       return tab === null ? { kind: "failed" } : { kind: "done", tab };
     },
     newPane: async (machineId, { id }, tab, source, side, again) => {
@@ -281,7 +265,7 @@ export function createNativeClient(
         screens.map(({ pane, session, rows }) => [pane, { session, rows }]),
       );
     },
-    worktreeContext: (machineId, repository) => native.worktreeContext(machineId, repository.root),
+    worktreeContext: (machineId, { root }) => native.worktreeContext(machineId, root),
     worktreeLocation: ({ template, home, root }, branch) =>
       native.worktreeLocation(template, home, root, branch),
     createWorktree: (machineId, { id }, { root, home }, { branch, location }) => {
@@ -293,25 +277,25 @@ export function createNativeClient(
             : (["remote", branch.name, branch.remote] as const);
       return native.createWorktree(machineId, id, root, home, location, kind, name, base);
     },
-    checkWorktreeRemoval: async (machineId, { root }, worktree) => {
-      const check = await native.checkWorktreeRemoval(machineId, root, worktree.path);
+    checkWorktreeRemoval: async (machineId, worktree) => {
+      const check = await native.checkWorktreeRemoval(machineId, worktree.root, worktree.path);
       if (check.kind !== "review") return check;
-      const { boot, confirmation, changes, submodules, tabs, sessions } = check;
+      const { boot, confirmation, changes, submodules, workspaces, sessions } = check;
       return {
         kind: "review",
         review: {
           worktree,
           changes,
           submodules,
-          tabs,
+          workspaces,
           sessions,
           confirmation: `${boot}/${confirmation}`,
         },
       };
     },
-    removeWorktree: (machineId, { root }, { worktree, confirmation }) => {
+    removeWorktree: (machineId, { worktree, confirmation }) => {
       const [boot = "", check = ""] = confirmation.split("/");
-      return native.removeWorktree(machineId, root, worktree.path, boot, check);
+      return native.removeWorktree(machineId, worktree.root, worktree.path, boot, check);
     },
     restartCore: async () => ({ kind: "failed" }),
     disconnect: (machineId) => {

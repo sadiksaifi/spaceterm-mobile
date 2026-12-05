@@ -1,5 +1,5 @@
 import type { MockMachine } from "./mock";
-import type { Pane, Tab } from "./model";
+import type { Group, Pane, Tab, Worktree } from "./model";
 
 const MAC_HOME = "/Users/you";
 const LINUX_HOME = "/home/you";
@@ -13,15 +13,22 @@ function pane(id: string, name: string, place: Partial<Pane> = {}): Pane {
     source: null,
     side: "right",
     running: false,
-    controlledElsewhere: false,
     ...place,
   };
 }
 
 /** A Tab named after its first Pane. */
-function tab(id: string, worktree: string | null, panes: Pane[]): Tab {
-  return { id, name: panes[0].name, worktree, panes };
+function tab(id: string, panes: Pane[]): Tab {
+  return { id, name: panes[0].name, panes };
 }
+
+/** A Worktree of the repository whose Main Worktree is `root`. */
+function worktree(root: string, path: string, name: string): Worktree {
+  return { root, path, name, main: path === root };
+}
+
+/** As SpaceTerm Core names the Group it opens for a repository's Worktrees. */
+const MOBILE_GROUP: Group = { id: "g-mobile", name: "spaceterm-mobile", namedAt: 1 };
 
 export const macbook: MockMachine = {
   id: "macbook-pro",
@@ -72,34 +79,53 @@ export const macbook: MockMachine = {
       // SpaceTerm Desktop's split from its screenshots, wider than a phone, and a column of Panes
       // taller than one.
       tabs: [
-        tab("t-claude", MOBILE, [pane("p-claude", "Claude Code", { running: true })]),
-        tab("t-expo", MOBILE, [
+        tab("t-claude", [pane("p-claude", "Claude Code", { running: true })]),
+        tab("t-expo", [
           pane("p-expo", "expo start", { running: true }),
           pane("p-tests", "zsh", { source: "p-expo", side: "right" }),
           pane("p-log", "git log", { source: "p-tests", side: "down", running: true }),
         ]),
-        tab("t-nvim", MOBILE, [
+        tab("t-nvim", [
           pane("p-nvim-edit", "nvim", { running: true }),
           pane("p-nvim-tests", "tests", { source: "p-nvim-edit", side: "right" }),
           pane("p-nvim-zsh", "zsh", { source: "p-nvim-tests", side: "down" }),
           pane("p-nvim-log", "git log", { source: "p-nvim-tests", side: "right" }),
         ]),
-        tab("t-logs", MOBILE, [
+        tab("t-logs", [
           pane("p-logs-tail", "logs", { running: true }),
           pane("p-logs-api", "api", { source: "p-logs-tail", side: "right" }),
           pane("p-logs-worker", "worker", { source: "p-logs-api", side: "down" }),
           pane("p-logs-db", "db", { source: "p-logs-worker", side: "down" }),
           pane("p-logs-zsh", "zsh", { source: "p-logs-db", side: "down" }),
         ]),
-        tab("t-zsh", MOBILE, [pane("p-zsh", "zsh")]),
+        tab("t-zsh", [pane("p-zsh", "zsh")]),
       ],
-      repository: {
-        root: MOBILE,
-        worktrees: [
-          { path: MOBILE, name: "main" },
-          { path: `${MOBILE}-feat-pairing`, name: "feat/pairing" },
-        ],
-      },
+      worktree: worktree(MOBILE, MOBILE, "main"),
+      group: MOBILE_GROUP,
+      missing: null,
+    },
+    {
+      id: "w-mobile-pairing",
+      name: "spaceterm-mobile",
+      directory: "~/Projects/spaceterm-mobile-feat-pairing",
+      branch: "feat/pairing",
+      terminalSessions: 1,
+      tabs: [tab("t-pairing", [pane("p-pairing", "zsh")])],
+      worktree: worktree(MOBILE, `${MOBILE}-feat-pairing`, "feat/pairing"),
+      group: MOBILE_GROUP,
+      missing: null,
+    },
+    {
+      id: "w-mobile-scroll",
+      name: "spaceterm-mobile",
+      directory: "~/Projects/spaceterm-mobile-fix-scroll",
+      branch: "fix/scroll",
+      terminalSessions: 1,
+      tabs: [tab("t-scroll", [pane("p-scroll", "zsh")])],
+      // Removed with Git outside SpaceTerm, so the Machine lists it as missing.
+      worktree: worktree(MOBILE, `${MOBILE}-fix-scroll`, "fix/scroll"),
+      group: MOBILE_GROUP,
+      missing: "worktree",
     },
     {
       id: "w-desktop",
@@ -108,17 +134,19 @@ export const macbook: MockMachine = {
       branch: "fix/sidebar",
       terminalSessions: 3,
       tabs: [
-        tab("t-cargo", null, [
+        tab("t-cargo", [
           pane("p-cargo", "cargo run", { running: true }),
           pane("p-desktop-zsh", "zsh", { source: "p-cargo", side: "right" }),
-          pane("p-nvim", "nvim", {
-            source: "p-desktop-zsh",
-            side: "down",
-            controlledElsewhere: true,
-          }),
+          pane("p-nvim", "nvim", { source: "p-desktop-zsh", side: "down" }),
         ]),
       ],
-      repository: null,
+      worktree: worktree(
+        `${MAC_HOME}/Projects/spaceterm-desktop`,
+        `${MAC_HOME}/Projects/spaceterm-desktop`,
+        "fix/sidebar",
+      ),
+      group: null,
+      missing: null,
     },
   ],
 };
@@ -152,18 +180,22 @@ const buildServer: MockMachine = {
       branch: "main",
       terminalSessions: 2,
       tabs: [
-        tab("t-api", null, [pane("p-api", "go run ./cmd/api", { running: true })]),
-        tab("t-api-zsh", null, [pane("p-api-zsh", "zsh")]),
+        tab("t-api", [pane("p-api", "go run ./cmd/api", { running: true })]),
+        tab("t-api-zsh", [pane("p-api-zsh", "zsh")]),
       ],
-      repository: null,
+      worktree: worktree(`${LINUX_HOME}/srv/api`, `${LINUX_HOME}/srv/api`, "main"),
+      group: null,
+      missing: null,
     },
     {
       id: "w-logs",
       name: "logs",
       directory: "/var/log",
       terminalSessions: 1,
-      tabs: [tab("t-logs", null, [pane("p-logs", "zsh")])],
-      repository: null,
+      tabs: [tab("t-logs", [pane("p-logs", "zsh")])],
+      worktree: null,
+      group: null,
+      missing: null,
     },
   ],
 };
@@ -180,8 +212,10 @@ const homeServer: MockMachine = {
       name: "homelab",
       directory: "~/homelab",
       terminalSessions: 1,
-      tabs: [tab("t-homelab", null, [pane("p-homelab", "zsh")])],
-      repository: null,
+      tabs: [tab("t-homelab", [pane("p-homelab", "zsh")])],
+      worktree: null,
+      group: null,
+      missing: null,
     },
   ],
 };

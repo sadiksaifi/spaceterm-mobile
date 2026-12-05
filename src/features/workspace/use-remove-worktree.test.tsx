@@ -2,7 +2,6 @@ import { describe, expect, it, jest } from "@jest/globals";
 import { act, renderHook } from "@testing-library/react-native";
 
 import type {
-  Repository,
   Worktree,
   WorktreeRemoval,
   WorktreeRemovalCheck,
@@ -11,21 +10,20 @@ import type {
 
 import { useRemoveWorktree, type RemovalClient } from "./use-remove-worktree";
 
-const main: Worktree = { path: "/srv/api", name: "main" };
-const fix: Worktree = { path: "/srv/api-fix", name: "fix" };
-const repository: Repository = { root: main.path, worktrees: [main, fix] };
+const main: Worktree = { root: "/srv/api", path: "/srv/api", name: "main", main: true };
+const fix: Worktree = { root: "/srv/api", path: "/srv/api-fix", name: "fix", main: false };
 const review: WorktreeRemovalReview = {
   worktree: fix,
   changes: true,
   submodules: false,
-  tabs: 1,
+  workspaces: 1,
   sessions: 2,
   confirmation: "c1",
 };
 
 async function render(
   client: Partial<RemovalClient>,
-  { active = fix, connected = true }: { active?: Worktree; connected?: boolean } = {},
+  { worktree = fix, connected = true }: { worktree?: Worktree; connected?: boolean } = {},
 ) {
   const full = {
     checkWorktreeRemoval: jest.fn(async (): Promise<WorktreeRemovalCheck> => ({
@@ -41,8 +39,7 @@ async function render(
         client: full,
         machineId: "m1",
         workspaceId,
-        repository,
-        active,
+        worktree,
         connected,
       }),
     { initialProps: { workspaceId: "w1" } },
@@ -52,7 +49,7 @@ async function render(
 
 describe("useRemoveWorktree", () => {
   it("offers no remove for the Main Worktree or a Machine that is not connected", async () => {
-    expect((await render({}, { active: main })).result.current.start).toBeUndefined();
+    expect((await render({}, { worktree: main })).result.current.start).toBeUndefined();
     expect((await render({}, { connected: false })).result.current.start).toBeUndefined();
     expect((await render({})).result.current.start).toBeDefined();
   });
@@ -64,7 +61,7 @@ describe("useRemoveWorktree", () => {
     expect(result.current.alert).toEqual({ kind: "confirm", review });
 
     await act(async () => result.current.confirm?.());
-    expect(client.removeWorktree).toHaveBeenCalledWith("m1", repository, review);
+    expect(client.removeWorktree).toHaveBeenCalledWith("m1", review);
     expect(result.current.alert).toBeNull();
   });
 
@@ -204,7 +201,7 @@ describe("useRemoveWorktree", () => {
     expect(result.current.alert).toMatchObject({ kind: "failed", failure: "unanswered" });
 
     await act(async () => result.current.confirm?.());
-    expect(client.checkWorktreeRemoval).toHaveBeenLastCalledWith("m1", repository, fix);
+    expect(client.checkWorktreeRemoval).toHaveBeenLastCalledWith("m1", fix);
     expect(result.current.alert).toBeNull();
   });
 

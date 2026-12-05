@@ -175,12 +175,11 @@ export function createMockClient(
       source,
       side,
       running: false,
-      controlledElsewhere: false,
     };
   }
 
-  function shellTab(worktree: string | null): Tab {
-    return { id: `t-new-${nextId++}`, name: "zsh", worktree, panes: [shellPane(null)] };
+  function shellTab(): Tab {
+    return { id: `t-new-${nextId++}`, name: "zsh", panes: [shellPane(null)] };
   }
   const failed = () => answer<CommandResult>({ kind: "failed" });
 
@@ -239,8 +238,10 @@ export function createMockClient(
         ...(branch === undefined ? {} : { branch }),
         // A new Workspace has one Tab, with a shell in its directory.
         terminalSessions: 1,
-        tabs: [shellTab(null)],
-        repository: null,
+        tabs: [shellTab()],
+        worktree: null,
+        group: null,
+        missing: null,
       };
       return answer<CreateWorkspaceResult>({ kind: "created", workspaceId: workspace.id }, () => {
         if (children === undefined) makeDirectories(target, absolute);
@@ -279,12 +280,12 @@ export function createMockClient(
       });
     },
 
-    newTab: (machineId, { id: workspaceId }, worktree) => {
+    newTab: (machineId, { id: workspaceId }) => {
       const listed = workspaceOf(machineId, workspaceId);
       if (listed === undefined || refuses("newTab")) {
         return answer<NewTabResult>({ kind: "failed" });
       }
-      const opened = shellTab(worktree?.path ?? listed.workspace.repository?.root ?? null);
+      const opened = shellTab();
       return answer<NewTabResult>({ kind: "done", tab: opened.id }, () =>
         update(listed, (workspace) => ({ ...workspace, tabs: [...workspace.tabs, opened] })),
       );
@@ -312,14 +313,7 @@ export function createMockClient(
       const tabs = listed?.workspace.tabs ?? [];
       const moving = tabs.find((each) => each.id === tabId);
       const beside = tabs.find((each) => each.id === besideId);
-      if (
-        !listed ||
-        !moving ||
-        !beside ||
-        moving === beside ||
-        moving.worktree !== beside.worktree ||
-        refuses("moveTab")
-      ) {
+      if (!listed || !moving || !beside || moving === beside || refuses("moveTab")) {
         return failed();
       }
       return done(() =>
@@ -378,18 +372,24 @@ export function createMockClient(
       return answer(screens);
     },
 
-    worktreeContext: (machineId, repository) => {
+    worktreeContext: (machineId, { root }) => {
       const target = machine(machineId);
-      const branches = target?.git[repository.root];
+      const branches = target?.git[root];
       if (target === undefined || branches === undefined || refuses("branches")) {
         return answer<WorktreeContext | null>(null);
       }
       const local = [...branches.local];
       return answer<WorktreeContext | null>({
-        root: repository.root,
+        root,
         local,
         remote: [...branches.remote],
-        checkedOut: repository.worktrees.map((worktree) => worktree.name),
+        checkedOut: [
+          ...new Set(
+            (target.workspaces ?? []).flatMap(({ worktree }) =>
+              worktree?.root === root ? [worktree.name] : [],
+            ),
+          ),
+        ],
         startFrom: local.includes("main") ? "main" : (local[0] ?? null),
         template: target.worktreeTemplate ?? "~/.worktrees/{repository}/{branch}",
         home: target.home,
@@ -421,40 +421,51 @@ export function createMockClient(
         return answer<WorktreeCreation>({ kind: "not-empty" });
       }
       if (refuses("worktree")) return answer<WorktreeCreation>({ kind: "failed" });
-      const opened = shellTab(path);
-      return answer<WorktreeCreation>({ kind: "created", tab: opened.id }, () => {
+      const source = listed.workspace;
+      // The new Workspace joins the source's Group, or both open a Group named for the repository.
+      const group = source.group ?? {
+        id: `g-new-${nextId++}`,
+        name: basename(context.root),
+        namedAt: Date.now(),
+      };
+      const created: Workspace = {
+        id: `created-${nextId++}`,
+        name: source.name,
+        directory: display(target.home, path, false),
+        branch: name,
+        terminalSessions: 1,
+        tabs: [shellTab()],
+        worktree: { root: context.root, path, name, main: false },
+        group,
+        missing: null,
+      };
+      return answer<WorktreeCreation>({ kind: "created", workspaceId: created.id }, () => {
         target.git[context.root] = {
           ...branches,
           local: branches.local.includes(name) ? branches.local : [name, ...branches.local],
         };
         makeDirectories(target, path);
-        update(listed, (workspace) => ({
-          ...workspace,
-          tabs: [...workspace.tabs, opened],
-          repository: workspace.repository && {
-            ...workspace.repository,
-            worktrees: [...workspace.repository.worktrees, { path, name }],
-          },
-        }));
+        target.workspaces = [
+          ...(target.workspaces ?? []).map((each) =>
+            each.id === source.id ? { ...each, group } : each,
+          ),
+          created,
+        ];
+        changed();
       });
     },
 
-    checkWorktreeRemoval: (machineId, { root }, worktree) => {
+    checkWorktreeRemoval: (machineId, worktree) => {
       const target = machine(machineId);
-      const listing = (target?.workspaces ?? []).filter(
-        (workspace) =>
-          workspace.repository?.root === root &&
-          workspace.repository.worktrees.some((each) => each.path === worktree.path),
+      const killed = (target?.workspaces ?? []).filter(
+        (workspace) => workspace.worktree?.path === worktree.path,
       );
       const failed = (failure: "main" | "missing" | "failed") =>
         answer<WorktreeRemovalCheck>({ kind: "failed", failure });
       if (target === undefined || target.connection !== "connected") return failed("failed");
-      if (worktree.path === root) return failed("main");
-      if (listing.length === 0) return failed("missing");
-      const tabs = listing.flatMap((workspace) =>
-        workspace.tabs.filter((tab) => tab.worktree === worktree.path),
-      );
-      const panes = tabs.flatMap((tab) => tab.panes);
+      if (worktree.main) return failed("main");
+      if (killed.length === 0) return failed("missing");
+      const panes = killed.flatMap((workspace) => workspace.tabs.flatMap((tab) => tab.panes));
       return answer<WorktreeRemovalCheck>({
         kind: "review",
         review: {
@@ -462,30 +473,23 @@ export function createMockClient(
           // A Pane running a command stands in for work Git would lose.
           changes: panes.some((pane) => pane.running),
           submodules: false,
-          tabs: tabs.length,
+          workspaces: killed.length,
           sessions: panes.length,
           confirmation: `${nextId++}`,
         },
       });
     },
 
-    removeWorktree: (machineId, { root }, { worktree }) => {
+    removeWorktree: (machineId, { worktree }) => {
       const target = machine(machineId);
       if (target === undefined || target.connection !== "connected" || refuses("worktree")) {
         return answer<WorktreeRemoval>({ kind: "failed", failure: "failed" });
       }
       return answer<WorktreeRemoval>({ kind: "removed" }, () => {
-        for (const workspace of target.workspaces ?? []) {
-          if (workspace.repository?.root !== root) continue;
-          update({ machine: target, workspace }, (current) => ({
-            ...current,
-            tabs: current.tabs.filter((tab) => tab.worktree !== worktree.path),
-            repository: current.repository && {
-              ...current.repository,
-              worktrees: current.repository.worktrees.filter((each) => each.path !== worktree.path),
-            },
-          }));
-        }
+        target.workspaces = (target.workspaces ?? []).filter(
+          (workspace) => workspace.worktree?.path !== worktree.path,
+        );
+        changed();
       });
     },
 

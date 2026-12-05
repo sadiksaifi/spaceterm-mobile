@@ -32,6 +32,12 @@ export const text = {
   noResultsTitle: (query: string) => cased(`No Results for “${query}”`, `No results for ${query}`),
   noResultsBody: "Check the spelling or try a new search.",
 
+  /** A Group's second line. */
+  members: (count: number) => (count === 1 ? "1 Workspace" : `${count} Workspaces`),
+  /** What screen readers say a Group's row does. */
+  expand: "Expand",
+  collapse: "Collapse",
+
   newTab: "New Tab",
   renameWorkspace: "Rename Workspace",
   killWorkspace: "Kill Workspace",

@@ -4,6 +4,7 @@ import { openBrowserAsync } from "expo-web-browser";
 import { linkStepHref, pastedInvitationLink } from "@/features/add-machine/flow";
 import { newWorkspaceHref } from "@/features/new-workspace/entry";
 import { restoredPane, workspaceHref } from "@/features/workspace/entry";
+import { useLeftRemoval } from "@/features/workspace/left-removals";
 import { useSavedViews } from "@/features/workspace/saved-views";
 import { useMachineClient, useMachines } from "@/shared/machines/client";
 import { reachUnconnected } from "@/shared/machines/reach";
@@ -18,10 +19,12 @@ export default function HomeRoute() {
   const client = useMachineClient();
   const router = useRouter();
   const views = useSavedViews();
+  const removal = useLeftRemoval();
 
   return (
     <HomeScreen
       snapshot={snapshot}
+      removal={removal}
       // Navigate, not push: a second tap before the flow shows must not open it twice.
       onNewWorkspace={() => {
         const href = newWorkspaceHref(snapshot);

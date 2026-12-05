@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type {
   MachineClient,
@@ -7,6 +7,8 @@ import type {
   WorktreeRemovalFailure,
   WorktreeRemovalReview,
 } from "@/shared/machines/model";
+
+import { leaveRemoval } from "./left-removals";
 
 export type RemovalClient = Pick<MachineClient, "checkWorktreeRemoval" | "removeWorktree">;
 
@@ -32,13 +34,14 @@ export type RemoveWorktree = {
   dismiss: () => void;
 };
 
-type Shown = { machine: string; alert: RemovalAlert };
+type Shown = { machine: string; workspace: string; alert: RemovalAlert };
 
 /**
  * Remove Worktree asks the Machine what removing deletes and kills, and asks the person to confirm
  * that. The remove sends the check back, so the Machine refuses when anything changed since. The
  * alert closes before the Machine answers; the Workspace list shows the answer, and a refusal
- * becomes an alert that says why.
+ * becomes an alert that says why. The Machine kills the Workspace before Git removes the Worktree,
+ * so a refusal for a Workspace that is gone goes to Home, where its screen went.
  */
 export function useRemoveWorktree({
   client,
@@ -46,6 +49,7 @@ export function useRemoveWorktree({
   workspaceId,
   worktree,
   connected,
+  gone,
 }: {
   client: RemovalClient;
   machineId: string;
@@ -53,6 +57,8 @@ export function useRemoveWorktree({
   /** The Workspace's Worktree, `null` outside a repository. */
   worktree: Worktree | null;
   connected: boolean;
+  /** Whether the Machine says Workspace `workspace` is gone, as of now. */
+  gone: (machine: string, workspace: string) => boolean;
 }): RemoveWorktree {
   // The screen stays when it changes Workspace, so each Workspace keeps its own alert.
   const key = `${machineId}/${workspaceId}`;
@@ -68,7 +74,25 @@ export function useRemoveWorktree({
   useLayoutEffect(() => {
     visit.current += 1;
   }, [key]);
-  const alert = shown.get(key)?.alert ?? null;
+  // A refusal for a Workspace that went is Home's to show, as is one answered once this is gone.
+  const left = (each: Shown) => each.alert.kind === "failed" && gone(each.machine, each.workspace);
+  const here = shown.get(key);
+  const alert = here === undefined || left(here) ? null : here.alert;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const handed = useRef(new WeakSet<RemovalAlert>());
+  useEffect(() => {
+    for (const each of shown.values()) {
+      if (each.alert.kind !== "failed" || handed.current.has(each.alert) || !left(each)) continue;
+      handed.current.add(each.alert);
+      leaveRemoval(each.alert);
+    }
+  });
 
   const keep = (test: (key: string, each: Shown) => boolean) =>
     setShown((current) => new Map([...current].filter(([other, each]) => test(other, each))));
@@ -83,6 +107,7 @@ export function useRemoveWorktree({
 
   const run = async (work: () => Promise<RemovalAlert | null>) => {
     const machine = machineId;
+    const workspace = workspaceId;
     if (busy.current.has(machine)) return;
     busy.current.add(machine);
     mark(machine, true);
@@ -93,7 +118,11 @@ export function useRemoveWorktree({
     // A refusal still says why when the person comes back. A question for a visit that ended
     // would ask about what they may no longer be looking at.
     if (next === null || (next.kind === "confirm" && visit.current !== started)) return;
-    setShown((current) => new Map(current).set(key, { machine, alert: next }));
+    if (!mounted.current) {
+      if (next.kind === "failed") leaveRemoval(next);
+      return;
+    }
+    setShown((current) => new Map(current).set(key, { machine, workspace, alert: next }));
   };
 
   /** The alert a remove's answer leaves: none when it removed the Worktree, which the list shows. */

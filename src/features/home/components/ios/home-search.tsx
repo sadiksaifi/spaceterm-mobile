@@ -1,6 +1,7 @@
 import { Stack } from "expo-router";
 import { useState } from "react";
 
+import type { RemoveWorktree } from "@/features/workspace/use-remove-worktree";
 import type { MachinesSnapshot } from "@/shared/machines/model";
 
 import type { Control, HomeActions } from "../../actions";
@@ -18,11 +19,13 @@ export function HomeSearch({
   actions,
   newWorkspace,
   alerts,
+  removal,
 }: {
   snapshot: MachinesSnapshot;
   actions: HomeActions;
   newWorkspace: Control | null;
   alerts: RowAlerts;
+  removal: RemoveWorktree;
 }) {
   const [query, setQuery] = useState("");
   // Search hides the navigation bar. When it comes back, a long SwiftUI List keeps the offset it
@@ -37,6 +40,7 @@ export function HomeSearch({
         view={homeView(snapshot, query)}
         actions={actions}
         alerts={alerts}
+        removal={removal}
       />
       <Stack.SearchBar
         placeholder={text.searchWorkspaces}

@@ -8,6 +8,7 @@ import type {
   WorktreeRemovalReview,
 } from "@/shared/machines/model";
 
+import { useLeftRemoval } from "./left-removals";
 import { useRemoveWorktree, type RemovalClient } from "./use-remove-worktree";
 
 const main: Worktree = { root: "/srv/api", path: "/srv/api", name: "main", main: true };
@@ -21,10 +22,14 @@ const review: WorktreeRemovalReview = {
   confirmation: "c1",
 };
 
+/** The Workspaces the Machine says are gone. */
+const gone = new Set<string>();
+
 async function render(
   client: Partial<RemovalClient>,
   { worktree = fix, connected = true }: { worktree?: Worktree; connected?: boolean } = {},
 ) {
+  gone.clear();
   const full = {
     checkWorktreeRemoval: jest.fn(async (): Promise<WorktreeRemovalCheck> => ({
       kind: "review",
@@ -41,6 +46,7 @@ async function render(
         workspaceId,
         worktree,
         connected,
+        gone: (_machine, workspace) => gone.has(workspace),
       }),
     { initialProps: { workspaceId: "w1" } },
   );
@@ -227,5 +233,67 @@ describe("useRemoveWorktree", () => {
 
     await act(async () => answer({ kind: "review", review }));
     expect(result.current.confirm).toBeDefined();
+  });
+
+  describe("a refusal for a Workspace that is gone", () => {
+    /** Home's alert, which takes it away once read. */
+    async function home() {
+      const { result } = await renderHook(() => useLeftRemoval());
+      const { alert } = result.current;
+      await act(async () => result.current.dismiss());
+      return alert;
+    }
+    const afterClosing = {
+      kind: "failed",
+      worktree: fix,
+      failure: "changed-after-closing",
+      checking: false,
+    };
+
+    it("goes to Home, as the Machine killed the Workspace before Git refused", async () => {
+      let answer: (removal: WorktreeRemoval) => void = () => {};
+      const { result, rerender } = await render({
+        removeWorktree: () => new Promise((resolve) => (answer = resolve)),
+      });
+      await act(async () => result.current.start?.());
+      await act(async () => result.current.confirm?.());
+
+      gone.add("w1");
+      await rerender({ workspaceId: "w1" });
+      await act(async () => answer({ kind: "failed", failure: "changed-after-closing" }));
+
+      expect(result.current.alert).toBeNull();
+      expect(await home()).toEqual(afterClosing);
+      expect(await home()).toBeNull();
+    });
+
+    it("goes to Home when the Workspace goes after the refusal shows", async () => {
+      const { result, rerender } = await render({
+        removeWorktree: async () => ({ kind: "failed", failure: "changed-after-closing" }),
+      });
+      await act(async () => result.current.start?.());
+      await act(async () => result.current.confirm?.());
+      expect(result.current.alert).toEqual(afterClosing);
+
+      gone.add("w1");
+      await rerender({ workspaceId: "w1" });
+
+      expect(result.current.alert).toBeNull();
+      expect(await home()).toEqual(afterClosing);
+    });
+
+    it("goes to Home once its screen has closed, and says to check rather than try again", async () => {
+      let answer: (removal: WorktreeRemoval) => void = () => {};
+      const { result, unmount } = await render({
+        removeWorktree: () => new Promise((resolve) => (answer = resolve)),
+      });
+      await act(async () => result.current.start?.());
+      await act(async () => result.current.confirm?.());
+
+      await unmount();
+      await act(async () => answer({ kind: "failed", failure: "unanswered" }));
+
+      expect(await home()).toEqual({ ...afterClosing, failure: "failed" });
+    });
   });
 });

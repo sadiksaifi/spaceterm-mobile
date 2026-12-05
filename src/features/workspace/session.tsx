@@ -673,6 +673,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     workspaceId,
     worktree: shownWorkspace?.worktree ?? null,
     connected,
+    gone: (machine, other) =>
+      workspaceView(client.getSnapshot(), machine, other, null).kind === "gone",
   });
   const runAction = useEffectEvent(() => {
     const action = takeAction(key);

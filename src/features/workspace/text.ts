@@ -123,10 +123,12 @@ export function removalAlertText(
     };
   }
   const { worktree, failure, checking } = alert;
+  // Named, as Home can show two of these in a row for different Worktrees.
+  const check = cased(`Check Worktree “${worktree.name}”`, `Check Worktree ${worktree.name}`);
 
   if (failure === "interrupted") {
     return {
-      title: "Check the Worktree",
+      title: check,
       body: "SpaceTerm Core stopped before it confirmed the result. Check the Worktrees before trying again.",
     };
   }
@@ -138,19 +140,19 @@ export function removalAlertText(
         }
       : {
           // Git deletes the checkout before its own records, so a failure may leave part of it.
-          title: "Check the Worktree",
+          title: check,
           body: "The Machine didn’t finish removing it. Its Workspaces may have been killed, and Git may have deleted part of it. Check the Worktrees before trying again.",
         };
   }
   if (failure === "unanswered") {
     return retry
       ? {
-          title: "Check the Worktree",
+          title: check,
           body: "The Machine didn’t answer, so it may have removed the Worktree. Try again to find out.",
           action: text.tryAgain,
         }
       : {
-          title: "Check the Worktree",
+          title: check,
           body: "The Machine didn’t answer, so it may have removed the Worktree. Check the Worktrees before trying again.",
         };
   }

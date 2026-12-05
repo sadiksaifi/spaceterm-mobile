@@ -21,6 +21,7 @@ import {
 } from "react";
 import { AppState, BackHandler } from "react-native";
 
+import { listedRows, listEntries } from "@/features/home/groups";
 import { workspaceRows, type WorkspaceRow } from "@/features/home/model";
 import { useRowAlerts, type RowAlerts } from "@/features/home/row-alerts";
 import { newWorkspaceHref } from "@/features/new-workspace/entry";
@@ -180,7 +181,12 @@ export type WorkspaceSession = {
    * Back shows meanwhile, and nothing else changes.
    */
   swipe: (phase: "moving" | "back" | "gone") => void;
-  switchTo: (row: WorkspaceRow) => void;
+  /**
+   * Shows `row`'s Workspace in place of this one. It slides in from where it sits in `listed`, the
+   * Workspaces as the list it was picked from shows them; as the Workspaces sheet lists them by
+   * default.
+   */
+  switchTo: (row: WorkspaceRow, listed?: readonly WorkspaceRow[]) => void;
   /** The Worktree items of a Workspaces sheet row's menu. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
   /** Absent while no connected Machine can take a new Workspace. */
@@ -350,13 +356,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     return true;
   };
-  const switchTo = (next: WorkspaceRow, action?: WorkspaceAction) => {
+  const switchTo = (
+    next: WorkspaceRow,
+    action?: WorkspaceAction,
+    listed: readonly WorkspaceRow[] = listedRows(listEntries(rows)),
+  ) => {
     if (sheetUp.current) {
       if (switched.current) return;
       switched.current = true;
       showSheet(false);
     }
-    const order = rows.map((each) => each.key);
+    const order = listed.map((each) => each.key);
     slide.move(
       workspaceSlide(order, key, next.key),
       () => {
@@ -922,8 +932,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         swipedOut.current = { machineId, workspaceId, tab: tab.id, pane };
       }
     },
-    switchTo: (next) => {
-      if (next.key !== key) switchTo(next);
+    switchTo: (next, listed) => {
+      if (next.key !== key) switchTo(next, undefined, listed);
     },
     worktreeMenu: (other) =>
       worktreeMenu(other, {

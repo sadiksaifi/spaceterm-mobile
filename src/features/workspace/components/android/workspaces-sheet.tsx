@@ -40,7 +40,7 @@ import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
 import { useCollapsedGroups } from "@/features/home/collapsed-groups";
-import { listEntries, type ListEntry } from "@/features/home/groups";
+import { listedRows, listEntries, type ListEntry } from "@/features/home/groups";
 import type { WorkspaceRow } from "@/features/home/model";
 import { text as homeText } from "@/features/home/text";
 import { SearchBar, type SearchBarRef } from "@/modules/search-bar";
@@ -253,7 +253,8 @@ function SheetContent({
       onMenu={onClose}
       onPick={() => {
         onClose();
-        session.switchTo(row);
+        // The full-screen search's results are all a row can be picked from while it is open.
+        session.switchTo(row, listedRows(searching ? shown : listEntries(rows)));
       }}
     />
   );

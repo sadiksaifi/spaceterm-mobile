@@ -45,3 +45,8 @@ export function listEntries(rows: readonly WorkspaceRow[]): readonly ListEntry[]
   }
   return entries;
 }
+
+/** The Workspaces of `entries` in the order they are listed, each Group's members in its place. */
+export function listedRows(entries: readonly ListEntry[]): readonly WorkspaceRow[] {
+  return entries.flatMap((entry) => (entry.kind === "group" ? entry.rows : [entry.row]));
+}

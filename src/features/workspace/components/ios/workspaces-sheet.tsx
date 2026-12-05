@@ -48,7 +48,7 @@ import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
 import { useCollapsedGroups } from "@/features/home/collapsed-groups";
-import { listEntries } from "@/features/home/groups";
+import { listedRows, listEntries } from "@/features/home/groups";
 import { GroupLabel } from "@/features/home/components/ios/workspace-list";
 import type { WorkspaceRow } from "@/features/home/model";
 import { connectionStateText } from "@/shared/machines/text";
@@ -155,7 +155,7 @@ export function WorkspacesSheet({
       onMenu={close}
       onPick={() => {
         close();
-        session.switchTo(row);
+        session.switchTo(row, listedRows(entries));
       }}
     />
   );

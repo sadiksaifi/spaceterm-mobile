@@ -127,7 +127,7 @@ function pane(id: string): Pane {
   return { id, name: id, source: null, side: "right", running: false };
 }
 
-function workspace(id: string, tabs: Tab[], inRepository = false): Workspace {
+function workspace(id: string, tabs: Tab[], inRepository = false, grouped = false): Workspace {
   const root = `~/${id}`;
   const worktree = inRepository ? { root, path: root, name: "main", main: true } : null;
   return {
@@ -137,7 +137,7 @@ function workspace(id: string, tabs: Tab[], inRepository = false): Workspace {
     terminalSessions: 1,
     tabs,
     worktree,
-    group: null,
+    group: grouped ? { id: "g", name: "Group", namedAt: 1 } : null,
     missing: null,
   };
 }
@@ -163,11 +163,12 @@ function fakeClient() {
     tabsOfA = [tab("ta", "a1", "a2")],
     listed = ["a", "b", "c"],
     inRepositories = false,
+    grouped: readonly string[] = [],
   ) => {
     const all = [
-      workspace("a", tabsOfA, inRepositories),
-      workspace("b", [tab("tb", "b1", "b2")], inRepositories),
-      workspace("c", [tab("tc", "c1", "c2")], inRepositories),
+      workspace("a", tabsOfA, inRepositories, grouped.includes("a")),
+      workspace("b", [tab("tb", "b1", "b2")], inRepositories, grouped.includes("b")),
+      workspace("c", [tab("tc", "c1", "c2")], inRepositories, grouped.includes("c")),
     ];
     const machine = {
       id,
@@ -725,6 +726,24 @@ describe("a switch from the Workspaces sheet", () => {
 
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
     expect(slides).toEqual(["up", "down"]);
+  });
+
+  it("slides by where the Workspace sits in the list it was picked from", async () => {
+    const machine = fakeClient();
+    // The Group of `a` and `c` lists `c` above `b`.
+    machine.publish("connected", undefined, undefined, false, ["a", "c"]);
+    await open(machine.client, `/workspace/${machine.id}/b`);
+    await act(async () => sessions.get("b")!.openWorkspaces());
+    await switchTo("b", "c");
+    await act(async () => sessions.get("c")!.sheetGone());
+
+    // Search lists `b` above `c`, as the Machine does.
+    await act(async () => sessions.get("c")!.openWorkspaces());
+    const flat = sessions.get("c")!.rows;
+    await act(async () => sessions.get("c")!.switchTo(rowOf("c", "b"), flat));
+    await nextFrame();
+
+    expect(slides).toEqual(["down", "down"]);
   });
 
   it("takes the first Workspace picked, not a second tap as the sheet goes down", async () => {

@@ -234,6 +234,8 @@ function SheetContent({
   const shown: readonly ListEntry[] = rows
     .filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle))
     .map((row) => ({ kind: "workspace", row }));
+  // The full-screen search's results are all a row can be picked from while it is open.
+  useEffect(() => session.listedAs(listedRows(searching ? shown : listEntries(rows))));
   const { collapsed, setCollapsed } = useCollapsedGroups();
   // The Groups opened or closed while the sheet is up. The content outlives a quick close, so a
   // sheet opened again starts over from the one on screen's Group open.
@@ -256,8 +258,7 @@ function SheetContent({
       onMenu={onClose}
       onPick={() => {
         onClose();
-        // The full-screen search's results are all a row can be picked from while it is open.
-        session.switchTo(row, listedRows(searching ? shown : listEntries(rows)));
+        session.switchTo(row);
       }}
     />
   );

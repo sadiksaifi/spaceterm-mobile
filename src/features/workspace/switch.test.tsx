@@ -737,10 +737,10 @@ describe("a switch from the Workspaces sheet", () => {
     await switchTo("b", "c");
     await act(async () => sessions.get("c")!.sheetGone());
 
-    // Search lists `b` above `c`, as the Machine does.
+    // Search lists `b` above `c`, as the Machine does, and New Tab in `b`'s menu switches.
     await act(async () => sessions.get("c")!.openWorkspaces());
-    const flat = sessions.get("c")!.rows;
-    await act(async () => sessions.get("c")!.switchTo(rowOf("c", "b"), flat));
+    await act(async () => sessions.get("c")!.listedAs(sessions.get("c")!.rows));
+    await act(async () => sessions.get("c")!.alerts.handlers.onNewTab?.(rowOf("c", "b")));
     await nextFrame();
 
     expect(slides).toEqual(["down", "down"]);

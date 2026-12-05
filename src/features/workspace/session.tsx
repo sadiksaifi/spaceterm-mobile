@@ -181,12 +181,12 @@ export type WorkspaceSession = {
    * Back shows meanwhile, and nothing else changes.
    */
   swipe: (phase: "moving" | "back" | "gone") => void;
+  switchTo: (row: WorkspaceRow) => void;
   /**
-   * Shows `row`'s Workspace in place of this one. It slides in from where it sits in `listed`, the
-   * Workspaces as the list it was picked from shows them; as the Workspaces sheet lists them by
-   * default.
+   * The Workspaces as the Workspaces sheet lists them now, Grouped or as search results. A
+   * Workspace picked from it, or from a row's menu in it, slides in from where it sits there.
    */
-  switchTo: (row: WorkspaceRow, listed?: readonly WorkspaceRow[]) => void;
+  listedAs: (rows: readonly WorkspaceRow[]) => void;
   /** The Worktree items of a Workspaces sheet row's menu. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
   /** Absent while no connected Machine can take a new Workspace. */
@@ -356,10 +356,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     return true;
   };
+  // As the Workspaces sheet listed them last: the list every switch but New Worktree's comes from.
+  const sheetListed = useRef<readonly WorkspaceRow[] | null>(null);
   const switchTo = (
     next: WorkspaceRow,
     action?: WorkspaceAction,
-    listed: readonly WorkspaceRow[] = listedRows(listEntries(rows)),
+    listed: readonly WorkspaceRow[] = sheetListed.current ?? listedRows(listEntries(rows)),
   ) => {
     if (sheetUp.current) {
       if (switched.current) return;
@@ -693,7 +695,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (!navigation.isFocused()) return;
     const to = takeSwitch(key, (other) => rows.some((each) => each.key === other));
     const next = rows.find((each) => each.key === to);
-    if (next !== undefined) switchTo(next);
+    if (next !== undefined) switchTo(next, undefined, listedRows(listEntries(rows)));
   });
   const switchesAsked = useSwitchesAsked();
   useEffect(() => switchAsked(), [snapshot, focused, key, switchesAsked]);
@@ -935,8 +937,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         swipedOut.current = { machineId, workspaceId, tab: tab.id, pane };
       }
     },
-    switchTo: (next, listed) => {
-      if (next.key !== key) switchTo(next, undefined, listed);
+    switchTo: (next) => {
+      if (next.key !== key) switchTo(next);
+    },
+    listedAs: (listed) => {
+      sheetListed.current = listed;
     },
     worktreeMenu: (other) =>
       worktreeMenu(other, {

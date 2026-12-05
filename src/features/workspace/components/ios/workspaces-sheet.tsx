@@ -43,7 +43,14 @@ import {
   tint,
 } from "@expo/ui/swift-ui/modifiers";
 import { Color } from "expo-router";
-import { useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
@@ -109,6 +116,7 @@ export function WorkspacesSheet({
       : rows
           .filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle))
           .map((row) => ({ kind: "workspace" as const, row }));
+  useEffect(() => session.listedAs(listedRows(entries)));
   const { collapsed, setCollapsed } = useCollapsedGroups();
   // The Groups opened or closed in this sheet. Until then the one on screen's Group is open.
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -155,7 +163,7 @@ export function WorkspacesSheet({
       onMenu={close}
       onPick={() => {
         close();
-        session.switchTo(row, listedRows(entries));
+        session.switchTo(row);
       }}
     />
   );

@@ -11,7 +11,7 @@ The direction behind every screen. What a screen shows and how it behaves lives 
 - **Frequent first.** What a person does most takes the fewest taps and sits under the thumb. Tabs are used more than Panes. Adding a Machine is rare.
 - **Real data only.** A screen shows what the Machine or another real source reports. It has no status or count that a source does not supply.
 - **Ask before a loss.** An action that ends a running command or a Terminal Session asks first. Closing an idle Tab or Pane does not ask.
-- **Every gesture has a visible twin.** Each command on a swipe or a touch and hold is also on a visible control. Two exceptions: reordering, where the drag is its control, and the Workspaces sheet row, whose touch and hold menu (New Tab, Rename, Worktree, Kill) has no button on the row, so the sheet stays a plain list. A row swipes from its trailing side only.
+- **Every gesture has a visible twin.** Each command on a swipe or a touch and hold is also on a visible control. Two exceptions: reordering, where the drag is its control, and the Workspaces sheet row, whose touch and hold menu (New Tab, Rename, New Worktree, Remove Worktree, Kill) has no button on the row, so the sheet stays a plain list. A row swipes from its trailing side only.
 
 ## Colors and icons
 
@@ -29,4 +29,4 @@ The direction behind every screen. What a screen shows and how it behaves lives 
 - **A lit modifier takes a quiet tint of its symbol's color,** stronger than a pressed key's, so it reads as on without drawing the eye from the terminal.
 - **New Tab is the plus at the right end of the pill bar,** under the thumb, as the command a Workspace takes most. Workspaces, which holds New Workspace, sits at the other end, so the two plus commands never sit together. A drag of the held highlight to the right end of the row reaches New Tab too: while the highlight is held, a plus lies there as a pill, and letting go on it makes a Tab, which takes the plus's place. Split Right and Split Down are in the header's More menu and on a tile's touch and hold.
 - **A Tab of several Panes is a canvas,** laid out as SpaceTerm Desktop splits it, so a person finds a Pane where they left it at the desk. A tile never shrinks below what keeps its snapshot readable; the canvas scrolls instead. It runs under the right edge, so a cut tile says there is more.
-- **The Worktree is picked in the Workspaces sheet,** in a row's touch and hold menu, beside the row's other actions. The header names what is on screen and holds no control of its own.
+- **The Workspace list stays flat.** Most people have no Groups, and Home and the Workspaces sheet look the same for them as without the feature. A Group is one more row in the same list, at its first member's place: the system's disclosure row on iOS, a segment with an expand icon on Android, with its members set in under it. Collapsing one is remembered on this device. Search lists the matches on their own.

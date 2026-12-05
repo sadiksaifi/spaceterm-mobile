@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from "@jest/globals";
+import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { act, renderHook } from "@testing-library/react-native";
 
 import type {
@@ -8,8 +8,8 @@ import type {
   WorktreeRemovalReview,
 } from "@/shared/machines/model";
 
-import { useLeftRemoval } from "./left-removals";
-import { useRemoveWorktree, type RemovalClient } from "./use-remove-worktree";
+import { leaveRemoval, useLeftRemoval } from "./left-removals";
+import { useRemoveWorktree, type RemovalAlert, type RemovalClient } from "./use-remove-worktree";
 
 const main: Worktree = { root: "/srv/api", path: "/srv/api", name: "main", main: true };
 const fix: Worktree = { root: "/srv/api", path: "/srv/api-fix", name: "fix", main: false };
@@ -243,7 +243,11 @@ describe("useRemoveWorktree", () => {
       await act(async () => result.current.dismiss());
       return alert;
     }
-    const afterClosing = {
+    // The screens of earlier tests closed with their refusals, which went to Home.
+    beforeEach(async () => {
+      while ((await home()) !== null);
+    });
+    const afterClosing: Extract<RemovalAlert, { kind: "failed" }> = {
       kind: "failed",
       worktree: fix,
       failure: "changed-after-closing",
@@ -282,7 +286,7 @@ describe("useRemoveWorktree", () => {
       expect(await home()).toEqual(afterClosing);
     });
 
-    it("goes to Home once its screen has closed, and says to check rather than try again", async () => {
+    it("goes to Home once its screen has closed, as the Machine left it", async () => {
       let answer: (removal: WorktreeRemoval) => void = () => {};
       const { result, unmount } = await render({
         removeWorktree: () => new Promise((resolve) => (answer = resolve)),
@@ -293,7 +297,37 @@ describe("useRemoveWorktree", () => {
       await unmount();
       await act(async () => answer({ kind: "failed", failure: "unanswered" }));
 
-      expect(await home()).toEqual({ ...afterClosing, failure: "failed" });
+      expect(await home()).toEqual({ ...afterClosing, failure: "unanswered" });
+    });
+
+    it("goes to Home with the screen, kept for a Workspace the person had left", async () => {
+      const { result, rerender, unmount } = await render({
+        removeWorktree: async () => ({ kind: "failed", failure: "changed-after-closing" }),
+      });
+      await act(async () => result.current.start?.());
+      await act(async () => result.current.confirm?.());
+
+      await rerender({ workspaceId: "w2" });
+      expect(result.current.alert).toBeNull();
+      await unmount();
+
+      expect(await home()).toEqual(afterClosing);
+      expect(await home()).toBeNull();
+    });
+
+    it("comes to Home one at a time, each counted apart from the one before", async () => {
+      const interrupted = { ...afterClosing, failure: "interrupted" as const };
+      leaveRemoval(afterClosing);
+      leaveRemoval(interrupted);
+      const { result } = await renderHook(() => useLeftRemoval());
+      const first = result.current;
+      await act(async () => first.dismiss());
+      const second = result.current;
+      await act(async () => second.dismiss());
+
+      expect([first.alert, second.alert]).toEqual([afterClosing, interrupted]);
+      expect(second.order).toBe(first.order + 1);
+      expect(result.current.alert).toBeNull();
     });
   });
 });

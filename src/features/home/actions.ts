@@ -1,4 +1,4 @@
-import type { RemoveWorktree } from "@/features/workspace/use-remove-worktree";
+import type { LeftRemoval } from "@/features/workspace/left-removals";
 import type { CommandResult, MachinesSnapshot, Workspace } from "@/shared/machines/model";
 
 import { isSearchable, type HomeView, type WorkspaceRow } from "./model";
@@ -30,8 +30,8 @@ export type HomeActions = {
 
 export type HomeScreenProps = HomeActions & {
   snapshot: MachinesSnapshot;
-  /** Remove Worktree's refusal for a Workspace that went before it came, with only OK. */
-  removal: RemoveWorktree;
+  /** Remove Worktree's refusal for a Workspace whose screen went before it came, with only OK. */
+  removal: LeftRemoval;
 };
 
 /** A control that shows, with its handler, `undefined` while it is unavailable. */

@@ -95,6 +95,8 @@ export function failureText(failure: TabFailure): string {
 export function removalAlertText(
   alert: RemovalAlert,
   machine: string,
+  /** Whether the alert can try again: not on Home, once the Workspace that asked is gone. */
+  retry = true,
 ): { title: string; body: string; action?: string; destructive?: boolean } {
   if (alert.kind === "confirm") {
     const { worktree, changes, submodules, workspaces, sessions } = alert.review;
@@ -141,11 +143,16 @@ export function removalAlertText(
         };
   }
   if (failure === "unanswered") {
-    return {
-      title: "Check the Worktree",
-      body: "The Machine didn’t answer, so it may have removed the Worktree. Try again to find out.",
-      action: text.tryAgain,
-    };
+    return retry
+      ? {
+          title: "Check the Worktree",
+          body: "The Machine didn’t answer, so it may have removed the Worktree. Try again to find out.",
+          action: text.tryAgain,
+        }
+      : {
+          title: "Check the Worktree",
+          body: "The Machine didn’t answer, so it may have removed the Worktree. Check the Worktrees before trying again.",
+        };
   }
   return {
     title: cased(`Couldn’t Remove “${worktree.name}”`, `Couldn’t remove ${worktree.name}`),

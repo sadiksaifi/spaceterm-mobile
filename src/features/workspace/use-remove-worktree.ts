@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import type {
   MachineClient,
@@ -78,21 +78,29 @@ export function useRemoveWorktree({
   const left = (each: Shown) => each.alert.kind === "failed" && gone(each.machine, each.workspace);
   const here = shown.get(key);
   const alert = here === undefined || left(here) ? null : here.alert;
+  const handed = useRef(new WeakSet<RemovalAlert>());
+  const hand = (each: Shown) => {
+    if (each.alert.kind !== "failed" || handed.current.has(each.alert)) return;
+    handed.current.add(each.alert);
+    leaveRemoval(each.alert);
+  };
+  useEffect(() => {
+    for (const each of shown.values()) if (left(each)) hand(each);
+  });
+  // A screen that closes hands Home the refusals it kept for its Workspaces, shown or not.
   const mounted = useRef(true);
+  const kept = useRef(shown);
+  useEffect(() => {
+    kept.current = shown;
+  });
+  const handAll = useEffectEvent(() => kept.current.forEach(hand));
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      handAll();
     };
   }, []);
-  const handed = useRef(new WeakSet<RemovalAlert>());
-  useEffect(() => {
-    for (const each of shown.values()) {
-      if (each.alert.kind !== "failed" || handed.current.has(each.alert) || !left(each)) continue;
-      handed.current.add(each.alert);
-      leaveRemoval(each.alert);
-    }
-  });
 
   const keep = (test: (key: string, each: Shown) => boolean) =>
     setShown((current) => new Map([...current].filter(([other, each]) => test(other, each))));

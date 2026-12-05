@@ -14,15 +14,18 @@ export function RemovalAlertsView({
   removal,
   machine,
   active = true,
+  retry = true,
   children,
 }: {
   removal: RemoveWorktree;
   machine: string;
   active?: boolean;
+  /** Whether a refusal the Machine didn't answer offers Try Again. */
+  retry?: boolean;
   children: ReactNode;
 }) {
   const alert = active ? removal.alert : null;
-  const shown = alert && removalAlertText(alert, machine);
+  const shown = alert && removalAlertText(alert, machine, retry);
 
   return (
     <Alert

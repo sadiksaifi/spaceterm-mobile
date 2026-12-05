@@ -85,7 +85,7 @@ export default function HomeScreen({ snapshot, removal, ...actions }: HomeScreen
           {/* These come and go, so they follow the snackbar; it sits clear of the button. */}
           {controls.newWorkspace && <NewWorkspaceButton control={controls.newWorkspace} />}
           <RowAlertsView alerts={alerts} />
-          {alerts.alert === null && <RemovalDialogs removal={removal} machine="" />}
+          {alerts.alert === null && <RemovalDialogs removal={removal} machine="" retry={false} />}
         </Box>
       </ScreenHost>
     </>

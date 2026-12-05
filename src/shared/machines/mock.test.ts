@@ -24,7 +24,9 @@ const workspace = {
   directory: "~/Projects/app",
   terminalSessions: 1,
   tabs: [],
-  repository: null,
+  worktree: null,
+  group: null,
+  missing: null,
 };
 
 describe("the mock client", () => {
@@ -223,14 +225,26 @@ describe("the mock client", () => {
 
   it("restarts SpaceTerm Core on a connected Machine, which ends its Terminal Sessions", async () => {
     const client = createMockClient([
-      { ...mac, workspaces: [{ ...workspace, terminalSessions: 3, tabs: [], repository: null }] },
+      {
+        ...mac,
+        workspaces: [
+          {
+            ...workspace,
+            terminalSessions: 3,
+            tabs: [],
+            worktree: null,
+            group: null,
+            missing: null,
+          },
+        ],
+      },
       { ...mac, id: "away", connection: "not-connected", workspaces: [workspace] },
     ]);
 
     expect(await client.restartCore("away")).toEqual({ kind: "failed" });
     expect(await client.restartCore("mac")).toEqual({ kind: "done" });
     expect(client.getSnapshot().machines[0]?.workspaces).toEqual([
-      { ...workspace, terminalSessions: 0, tabs: [], repository: null },
+      { ...workspace, terminalSessions: 0, tabs: [], worktree: null, group: null, missing: null },
     ]);
   });
 
@@ -368,14 +382,13 @@ describe("the mock client's Tabs", () => {
     source,
     side: "right" as const,
     running: false,
-    controlledElsewhere: false,
   });
   const split = {
     ...workspace,
     terminalSessions: 3,
     tabs: [
-      { id: "t1", name: "zsh", worktree: null, panes: [zsh("p1"), zsh("p2", "p1")] },
-      { id: "t2", name: "zsh", worktree: null, panes: [zsh("p3")] },
+      { id: "t1", name: "zsh", panes: [zsh("p1"), zsh("p2", "p1")] },
+      { id: "t2", name: "zsh", panes: [zsh("p3")] },
     ],
   };
   const listedNow = (client: ReturnType<typeof createMockClient>) =>
@@ -394,7 +407,7 @@ describe("the mock client's Tabs", () => {
   it("adds a Tab last and a Pane last, on the side of its source it was split to", async () => {
     const client = createMockClient([{ ...mac, workspaces: [split] }]);
 
-    const opened = await client.newTab("mac", split, null, false);
+    const opened = await client.newTab("mac", split, false);
     const added = await client.newPane(
       "mac",
       split,

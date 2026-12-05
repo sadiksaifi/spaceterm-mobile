@@ -1,5 +1,5 @@
 import { cased } from "../text";
-import type { UnreachableState } from "./model";
+import type { UnreachableState, Workspace } from "./model";
 
 /** What a dimmed row says about a Machine that is not connected. */
 export function connectionStateText(state: UnreachableState): string {
@@ -11,6 +11,13 @@ export function connectionStateText(state: UnreachableState): string {
     case "not-connected":
       return cased("Not Connected", "Not connected");
   }
+}
+
+/** What a row says in place of a Workspace's directory once it is gone. */
+export function missingText(missing: NonNullable<Workspace["missing"]>): string {
+  return missing === "worktree"
+    ? cased("Worktree Missing", "Worktree missing")
+    : cased("Directory Missing", "Directory missing");
 }
 
 /**

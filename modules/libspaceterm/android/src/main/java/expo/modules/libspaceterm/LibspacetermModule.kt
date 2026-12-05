@@ -30,7 +30,8 @@ import uniffi.spaceterm_mobile.PaneScreen
 import uniffi.spaceterm_mobile.PaneSession
 import uniffi.spaceterm_mobile.PaneSide
 import uniffi.spaceterm_mobile.PaneSummary
-import uniffi.spaceterm_mobile.RepositorySummary
+import uniffi.spaceterm_mobile.GroupSummary
+import uniffi.spaceterm_mobile.MissingDirectory
 import uniffi.spaceterm_mobile.RunColor
 import uniffi.spaceterm_mobile.ScreenRun
 import uniffi.spaceterm_mobile.TabSummary
@@ -39,7 +40,7 @@ import uniffi.spaceterm_mobile.WorktreeCreation
 import uniffi.spaceterm_mobile.WorktreeRemoval
 import uniffi.spaceterm_mobile.WorktreeRemovalCheck
 import uniffi.spaceterm_mobile.WorktreeRemovalFailure
-import uniffi.spaceterm_mobile.WorktreeTarget
+import uniffi.spaceterm_mobile.WorktreeSummary
 
 class LibspacetermModule : Module() {
   private val changesLock = Any()
@@ -156,9 +157,8 @@ class LibspacetermModule : Module() {
       }
     }
 
-    AsyncFunction("newTab") Coroutine { machineId: String, workspaceId: String, root: String?, path: String?, again: Boolean ->
-      val worktree = if (root != null && path != null) WorktreeTarget(root, path) else null
-      withContext(Dispatchers.IO) { machines().newTab(machineId, workspaceId, worktree, again) }
+    AsyncFunction("newTab") Coroutine { machineId: String, workspaceId: String, again: Boolean ->
+      withContext(Dispatchers.IO) { machines().newTab(machineId, workspaceId, again) }
     }
 
     AsyncFunction("newPane") Coroutine { machineId: String, workspaceId: String, tabId: String, source: String, down: Boolean, again: Boolean ->
@@ -206,7 +206,7 @@ class LibspacetermModule : Module() {
       }
       withContext(Dispatchers.IO) {
         when (val creation = machines().createWorktree(machineId, workspaceId, root, home, location, branch)) {
-          is WorktreeCreation.Created -> mapOf("kind" to "created", "tab" to creation.tab)
+          is WorktreeCreation.Created -> mapOf("kind" to "created", "workspaceId" to creation.workspace)
           WorktreeCreation.InvalidName -> mapOf("kind" to "invalid-name")
           WorktreeCreation.BranchExists -> mapOf("kind" to "branch-exists")
           WorktreeCreation.NotEmpty -> mapOf("kind" to "not-empty")
@@ -224,7 +224,7 @@ class LibspacetermModule : Module() {
             "confirmation" to check.review.confirmation,
             "changes" to check.review.changes,
             "submodules" to check.review.submodules,
-            "tabs" to check.review.tabs.toInt(),
+            "workspaces" to check.review.workspaces.toInt(),
             "sessions" to check.review.sessions.toInt(),
           )
           is WorktreeRemovalCheck.Resumed -> mapOf("kind" to "resumed", "removal" to removalAnswer(check.removal))
@@ -372,14 +372,18 @@ private fun WorkspaceSummary.toMap() = mapOf(
   "terminalSessions" to terminalSessions.toInt(),
   "seen" to seen,
   "tabs" to tabs.map { it.toMap() },
-  "repository" to repository?.toMap(),
-  "fixedTabOrder" to fixedTabOrder
+  "worktree" to worktree?.toMap(),
+  "group" to group?.toMap(),
+  "missing" to when (missing) {
+    MissingDirectory.WORKTREE -> "worktree"
+    MissingDirectory.DIRECTORY -> "directory"
+    null -> null
+  }
 )
 
 private fun TabSummary.toMap() = mapOf(
   "id" to id,
   "name" to name,
-  "worktree" to worktree,
   "panes" to panes.map { it.toMap() },
   "seen" to seen
 )
@@ -423,13 +427,20 @@ private fun PaneSummary.toMap() = mapOf(
     PaneSide.UP -> "up"
   },
   "running" to running,
-  "controlledElsewhere" to controlledElsewhere,
   "seen" to seen
 )
 
-private fun RepositorySummary.toMap() = mapOf(
+private fun WorktreeSummary.toMap() = mapOf(
   "root" to root,
-  "worktrees" to worktrees.map { mapOf("path" to it.path, "name" to it.name) }
+  "path" to path,
+  "name" to name,
+  "main" to main
+)
+
+private fun GroupSummary.toMap() = mapOf(
+  "id" to id,
+  "name" to name,
+  "namedAt" to namedAt.toDouble()
 )
 
 private fun removalAnswer(removal: WorktreeRemoval): Map<String, Any> = when (removal) {
@@ -440,7 +451,6 @@ private fun removalAnswer(removal: WorktreeRemoval): Map<String, Any> = when (re
 private fun WorktreeRemovalFailure.toValue() = when (this) {
   WorktreeRemovalFailure.MAIN -> "main"
   WorktreeRemovalFailure.LOCKED -> "locked"
-  WorktreeRemovalFailure.PINNED -> "pinned"
   WorktreeRemovalFailure.MISSING -> "missing"
   WorktreeRemovalFailure.CHANGED -> "changed"
   WorktreeRemovalFailure.CHANGED_AFTER_CLOSING -> "changed-after-closing"

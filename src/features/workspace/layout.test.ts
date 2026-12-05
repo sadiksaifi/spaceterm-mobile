@@ -5,7 +5,7 @@ import type { Pane } from "@/shared/machines/model";
 import { splitOf, type Split } from "./layout";
 
 function pane(id: string, source: string | null = null, side: Pane["side"] = "right"): Pane {
-  return { id, name: id, source, side, running: false, controlledElsewhere: false };
+  return { id, name: id, source, side, running: false };
 }
 
 /** The split as nested arrays of Pane ids, for reading. */

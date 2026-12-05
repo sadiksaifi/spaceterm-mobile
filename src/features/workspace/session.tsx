@@ -25,13 +25,11 @@ import { workspaceRows, type WorkspaceRow } from "@/features/home/model";
 import { useRowAlerts, type RowAlerts } from "@/features/home/row-alerts";
 import { newWorkspaceHref } from "@/features/new-workspace/entry";
 import { useMachineClient, useMachines } from "@/shared/machines/client";
-import type { Pane, SplitSide, Tab, Workspace, Worktree } from "@/shared/machines/model";
+import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
-import { askAction, takeAction, type WorkspaceAction } from "./entry";
+import { askAction, takeAction, takeSwitch, type WorkspaceAction } from "./entry";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
-import { gridView, type WorktreeChoice } from "./grid";
-import { readGridState, useGridState } from "./grid-store";
 import { killState, staleKill } from "./kill-state";
 import { workspaceView, type WorkspaceView } from "./model";
 import { settledView, shownView } from "./saved-view";
@@ -77,7 +75,7 @@ export type WorkspaceSession = {
   removal: RemoveWorktree;
   /** The last screens of the Workspace's Panes, by Pane. */
   screens: Screens;
-  /** The Tab the bar has selected, `null` while the active Worktree has none. */
+  /** The Tab the bar has selected, `null` while the Workspace has none. */
   tab: Tab | null;
   /**
    * The Pane the canvas shows on the whole page: a Tab's only Pane, or the Pane a split of that Tab
@@ -183,10 +181,8 @@ export type WorkspaceSession = {
    */
   swipe: (phase: "moving" | "back" | "gone") => void;
   switchTo: (row: WorkspaceRow) => void;
-  /** The Worktree submenu of a Workspaces sheet row. */
+  /** The Worktree items of a Workspaces sheet row's menu. */
   worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
-  /** The Worktrees of a row, the active one checked. */
-  worktreesOf: (row: WorkspaceRow) => readonly WorktreeChoice[];
   /** Absent while no connected Machine can take a new Workspace. */
   onNewWorkspace: (() => void) | undefined;
   onBack: () => void;
@@ -405,7 +401,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (stale) closeStaleKill();
   }, [stale]);
 
-  const [state] = useGridState(key);
   const [zoomed, setZoomed] = useState<ShownPane | null | undefined>(undefined);
   // Split Right or Split Down waiting for a Pane, on the canvas of the Tab it started on.
   const [picking, setPicking] = useState<{ tab: string; side: SplitSide } | null>(null);
@@ -482,7 +477,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // Whether the Workspace route is on top: not under Settings, a New Worktree, or another screen.
   const focused = useIsFocused();
   // What the Workspace shows. The commands below read the same view of the Tabs.
-  const shown = shownView(saved, gridView(workspace, state, saved.tab).tabs);
+  const shown = shownView(saved, workspace.tabs);
   const tab = shown.tab;
   // A pending split ends once its canvas is gone: its Tab closed, was left, or has one Pane, or the
   // Machine is no longer connected.
@@ -495,7 +490,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // this render may have changed.
   const shownNow = () => {
     const saved = views.get(machineId, workspaceId);
-    return shownView(saved, gridView(workspace, readGridState(key), saved.tab).tabs);
+    return shownView(saved, workspace.tabs);
   };
   // What the Workspace shows at this moment: the Tab saved as selected now, and the Pane screen
   // on top now. `null` under a sheet, until it has gone all the way down, or a screen, or the
@@ -528,7 +523,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     client,
     machineId,
     workspace,
-    saved: saved.tab,
     onKill: () => row && alerts.handlers.onKillWorkspace?.(row),
     kill: killState(alerts, row, stale),
     connected,
@@ -597,7 +591,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   /**
    * Takes up the Pane screen of `id`, on top, as what the Workspace shows: its Tab zoomed into it.
    * A link brings a screen the Workspace did not ask for, so the first time its Pane is listed its
-   * Tab is selected too, in its Worktree. After that the selected Tab is the person's. A Pane no
+   * Tab is selected too. After that the selected Tab is the person's. A Pane no
    * Tab lists is not taken up: the Workspace takes its screen away.
    */
   const adopt = (id: string) => {
@@ -607,7 +601,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (adopted.current === id) return;
     adopted.current = id;
     views.select(machineId, workspaceId, owner.id);
-    commands.reveal(owner);
+    commands.select(owner);
   };
   const follow = useEffectEvent(() => {
     if (showing === undefined || !connected || !navigation.isFocused()) return;
@@ -642,7 +636,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     commands.select(next);
   };
   const switchTab = (id: string) => {
-    const next = commands.grid.tabs.find((each) => each.id === id);
+    const next = commands.tabs.find((each) => each.id === id);
     if (next === undefined) return;
     // The bar shows a pill selected from its tap, so a tap back on the selected Tab's pill comes
     // while a switch to another waits for its picture. It takes that switch back, and the Tab
@@ -652,7 +646,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       slide.keep();
       return;
     }
-    const order = commands.grid.tabs.map((each) => each.id);
+    const order = commands.tabs.map((each) => each.id);
     slide.move(
       tabSlide(order, tab?.id ?? null, next.id),
       () => selectTab(next),
@@ -669,8 +663,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     client,
     machineId,
     workspaceId,
-    repository: shownWorkspace?.repository ?? null,
-    active: commands.grid.active,
+    worktree: shownWorkspace?.worktree ?? null,
     connected,
   });
   const runAction = useEffectEvent(() => {
@@ -679,14 +672,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     // From another Workspace's row the sheet is still on its way down as this one comes in.
     else if (action === "new-worktree") leaveSheetFor(() => router.navigate(newWorktreeHref));
     else if (action === "remove-worktree") removal.start?.();
-    else if (action !== null) {
-      const worktree = workspace.repository?.worktrees.find(({ path }) => path === action.path);
-      if (worktree !== undefined) commands.pickWorktree(worktree);
-    }
   });
   useEffect(() => {
     if (connected) runAction();
   }, [connected, key]);
+
+  // The Workspace New Worktree opened takes this one's place once it is listed and this one is on
+  // top again.
+  const switchAsked = useEffectEvent(() => {
+    if (!navigation.isFocused()) return;
+    const to = takeSwitch(key, (other) => rows.some((each) => each.key === other));
+    const next = rows.find((each) => each.key === to);
+    if (next !== undefined) switchTo(next);
+  });
+  useEffect(() => switchAsked(), [snapshot, focused, key]);
 
   // The app going to the background leaves the view, for a split answered meanwhile.
   const toBackground = useEffectEvent(() => commands.leaveView());
@@ -789,21 +788,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     for (const other of rows) {
       if (other.key === key || other.connection !== "connected") continue;
       const saved = views.get(other.machineId, other.workspace.id);
-      const { tabs } = gridView(other.workspace, readGridState(other.key), saved.tab);
-      const panes = shownView(saved, tabs).tab?.panes.map((each) => each.id) ?? [];
+      const panes = shownView(saved, other.workspace.tabs).tab?.panes.map((each) => each.id) ?? [];
       ahead.set(other.machineId, [...(ahead.get(other.machineId) ?? []), ...panes]);
     }
     ahead.forEach((panes, machine) => void readAhead(client, machine, panes));
   };
-
-  const worktreesOf = (other: WorkspaceRow): readonly WorktreeChoice[] =>
-    other.key === key
-      ? commands.grid.worktrees
-      : gridView(
-          other.workspace,
-          readGridState(other.key),
-          views.get(other.machineId, other.workspace.id).tab,
-        ).worktrees;
 
   const canSplit = (source: Pane) =>
     connected && tab !== null && !commands.closing(tab.id) && !commands.closing(source.id);
@@ -939,11 +928,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       if (next.key !== key) switchTo(next);
     },
     worktreeMenu: (other) =>
-      worktreeMenu(other, worktreesOf(other), {
-        onPick: (worktree: Worktree) => {
-          if (other.key === key) return commands.pickWorktree(worktree);
-          switchTo(other, { kind: "pick-worktree", path: worktree.path });
-        },
+      worktreeMenu(other, {
         // The form opens once the sheet is down: opened at once, it would be under the sheet.
         onNewWorktree:
           other.key === key
@@ -952,7 +937,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         onRemoveWorktree:
           other.key === key ? removal.start : () => switchTo(other, "remove-worktree"),
       }),
-    worktreesOf,
     onNewWorkspace: (() => {
       const href = newWorkspaceHref(snapshot);
       return href === null ? undefined : () => router.navigate(href);
@@ -989,5 +973,7 @@ const EMPTY: Workspace = {
   directory: "",
   terminalSessions: 0,
   tabs: [],
-  repository: null,
+  worktree: null,
+  group: null,
+  missing: null,
 };

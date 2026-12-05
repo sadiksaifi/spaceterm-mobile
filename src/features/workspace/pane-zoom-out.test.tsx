@@ -214,13 +214,11 @@ const pane = (id: string): Pane => ({
   source: null,
   side: "right",
   running: false,
-  controlledElsewhere: false,
 });
 
 const tab = (id: string, ...panes: string[]): Tab => ({
   id,
   name: id,
-  worktree: null,
   panes: panes.map(pane),
 });
 
@@ -234,7 +232,7 @@ function fakeClient(machineId: string, tabs: Tab[]) {
         id: machineId,
         name: "MacBook Pro",
         connection: "connected",
-        workspaces: [{ ...workspace, repository: null }],
+        workspaces: [{ ...workspace, worktree: null, group: null, missing: null }],
       },
     ],
   } as unknown as MachinesSnapshot;

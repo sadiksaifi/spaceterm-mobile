@@ -22,9 +22,6 @@ import {
 // The store and its expiry timer are module-wide, so a refusal left by one test keeps Jest open.
 afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
-const MAIN = "/srv/api";
-const FIX = "/srv/api-fix";
-
 function pane(id: string, extra: Partial<Pane> = {}): Pane {
   return {
     id,
@@ -32,13 +29,12 @@ function pane(id: string, extra: Partial<Pane> = {}): Pane {
     source: null,
     side: "right",
     running: false,
-    controlledElsewhere: false,
     ...extra,
   };
 }
 
-function tab(id: string, panes: Pane[] = [pane(`${id}-p`)], worktree = MAIN): Tab {
-  return { id, name: id, worktree, panes };
+function tab(id: string, panes: Pane[] = [pane(`${id}-p`)]): Tab {
+  return { id, name: id, panes };
 }
 
 const idle = tab("idle");
@@ -51,13 +47,9 @@ function workspace(tabs: Tab[], id = "w"): Workspace {
     directory: "~/srv/api",
     terminalSessions: tabs.length,
     tabs,
-    repository: {
-      root: MAIN,
-      worktrees: [
-        { path: MAIN, name: "main" },
-        { path: FIX, name: "fix" },
-      ],
-    },
+    worktree: null,
+    group: null,
+    missing: null,
   };
 }
 
@@ -70,7 +62,7 @@ let machines = 0;
 async function render(
   client: Partial<TabClient>,
   tabs: Tab[] = [idle, busy],
-  { saved = null, view = null }: { saved?: string | null; view?: SplitView | null } = {},
+  { view = null }: { view?: SplitView | null } = {},
 ) {
   const onKill = jest.fn();
   const onOpened = jest.fn<(tab: Tab) => void>();
@@ -100,7 +92,6 @@ async function render(
         client: full,
         machineId,
         workspace: listed,
-        saved,
         onKill,
         kill,
         connected,
@@ -367,109 +358,6 @@ describe("closing a Tab", () => {
     await act(async () => result.current.closePane(idle, idle.panes[0]));
     expect(closeTab).toHaveBeenCalledTimes(1);
     expect(closePane).not.toHaveBeenCalled();
-  });
-});
-
-describe("picking a Worktree", () => {
-  it("opens one Tab in a Worktree with none and shows it while the Tab is on its way", async () => {
-    let answer: (result: NewTabResult) => void = () => {};
-    const newTab = jest.fn<TabClient["newTab"]>(
-      () => new Promise<NewTabResult>((resolve) => (answer = resolve)),
-    );
-    const { result, rerender } = await render({ newTab });
-    const fix = { path: FIX, name: "fix" };
-
-    await act(async () => result.current.pickWorktree(fix));
-    expect(newTab).toHaveBeenCalledWith(expect.any(String), expect.anything(), fix, false);
-    expect(result.current.grid.active?.name).toBe("fix");
-
-    await act(async () => answer({ kind: "done", tab: "fresh" }));
-    expect(result.current.grid.active?.name).toBe("fix");
-    await rerender({ listed: workspace([idle, busy, tab("fresh", undefined, FIX)]) });
-    expect(result.current.grid.tabs.map((each) => each.id)).toEqual(["fresh"]);
-  });
-
-  it("goes back to the Worktree picked before when the Tab cannot be opened", async () => {
-    const review = "/srv/api-review";
-    const tabs = [idle, tab("f", undefined, FIX)];
-    const listed = workspace(tabs);
-    const worktrees = [...listed.repository!.worktrees, { path: review, name: "review" }];
-    listed.repository = { root: MAIN, worktrees };
-    const newTab = async (): Promise<NewTabResult> => ({ kind: "failed" });
-    const { result, rerender } = await render({ newTab }, tabs);
-    await rerender({ listed });
-
-    await act(async () => result.current.pickWorktree({ path: FIX, name: "fix" }));
-    await act(async () => result.current.pickWorktree({ path: review, name: "review" }));
-    expect(result.current.failure).toMatchObject({ command: "switch" });
-    expect(result.current.grid.active?.name).toBe("fix");
-  });
-
-  // The Machine closed the new Tab, as from the desktop, before it listed it to this device.
-  it("goes back to a Worktree with Tabs when the new Tab is still not listed after a while", async () => {
-    jest.useFakeTimers();
-    try {
-      const { result, rerender } = await render({});
-      await act(async () => result.current.pickWorktree({ path: FIX, name: "fix" }));
-      expect(result.current.grid.active?.name).toBe("fix");
-      expect(result.current.grid.tabs).toEqual([]);
-
-      // Later lists have the Tabs of the other Worktree only.
-      await rerender({ listed: workspace([idle, busy]) });
-      await act(async () => jest.advanceTimersByTime(4900));
-      expect(result.current.grid.active?.name).toBe("fix");
-
-      await act(async () => jest.advanceTimersByTime(200));
-      expect(result.current.grid.active?.name).toBe("main");
-      expect(result.current.grid.tabs.map((each) => each.id)).toEqual(["idle", "busy"]);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  // The while runs from the Machine's answer, whether the Workspace shows meanwhile or not.
-  it("does not wait again for a new Tab whose while ran out with another Workspace on screen", async () => {
-    jest.useFakeTimers();
-    try {
-      const { result, rerender } = await render({});
-      await act(async () => result.current.pickWorktree({ path: FIX, name: "fix" }));
-      await act(async () => jest.advanceTimersByTime(1000));
-      expect(result.current.grid.active?.name).toBe("fix");
-
-      await rerender({ listed: workspace([idle], "other") });
-      await act(async () => jest.advanceTimersByTime(4500));
-
-      await rerender({ listed: workspace([idle, busy]) });
-      expect(result.current.grid.active?.name).toBe("main");
-      expect(result.current.grid.tabs.map((each) => each.id)).toEqual(["idle", "busy"]);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it("shows the new Tab that is listed within that while", async () => {
-    jest.useFakeTimers();
-    try {
-      const { result, rerender, onOpened } = await render({});
-      await act(async () => result.current.pickWorktree({ path: FIX, name: "fix" }));
-      await act(async () => jest.advanceTimersByTime(4000));
-      await rerender({ listed: workspace([idle, busy, tab("new", undefined, FIX)]) });
-      await act(async () => jest.advanceTimersByTime(2000));
-
-      expect(onOpened).toHaveBeenCalledWith(expect.objectContaining({ id: "new" }));
-      expect(result.current.grid.tabs.map((each) => each.id)).toEqual(["new"]);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it("goes back to the Worktree it showed when the Tab cannot be opened", async () => {
-    const { result } = await render({ newTab: async () => ({ kind: "failed" }) });
-    const fix = { path: FIX, name: "fix" };
-
-    await act(async () => result.current.pickWorktree(fix));
-    expect(result.current.failure).toEqual({ command: "switch", worktree: fix });
-    expect(result.current.grid.active?.name).toBe("main");
   });
 });
 
@@ -782,75 +670,16 @@ describe("New Tab", () => {
     expect(onOpened).toHaveBeenCalledWith(fresh);
   });
 
-  it("shows the saved Tab's Worktree until a Tab is used", async () => {
-    const fixed = tab("f", undefined, FIX);
-    const { result } = await render({}, [idle, fixed], { saved: "f" });
-    expect(result.current.grid.active?.name).toBe("fix");
-
-    await act(async () => result.current.select(idle));
-    expect(result.current.grid.active?.name).toBe("main");
-  });
-
-  it("opens again in the Worktree it was asked for when Try Again comes after a switch", async () => {
+  it("sends Try Again as Try Again, which opens no second Tab", async () => {
     const newTab = jest.fn<TabClient["newTab"]>(async () => ({ kind: "failed" }));
-    const { result } = await render({ newTab }, [idle, busy, tab("f", undefined, FIX)]);
-    const fix = { path: FIX, name: "fix" };
+    const { result } = await render({ newTab });
 
-    await act(async () => result.current.pickWorktree(fix));
     await act(async () => result.current.newTab());
-    expect(result.current.failure).toEqual({ command: "new-tab", worktree: fix });
-    expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), fix, false);
+    expect(result.current.failure).toEqual({ command: "new-tab" });
+    expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), false);
 
-    await act(async () => result.current.pickWorktree({ path: MAIN, name: "main" }));
     await act(async () => result.current.retry(result.current.failure!));
-    // Try Again: the Machine opens no second Tab if the first opened with its answer lost.
-    expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), fix, true);
-  });
-
-  // The Machine takes a New Tab with another target for another command, and opens a second Tab
-  // beside the one whose answer was lost.
-  it("sends Try Again with no Worktree when New Tab had none, though one is listed since", async () => {
-    const newTab = jest.fn<TabClient["newTab"]>(async () => ({ kind: "failed" }));
-    const outside = { ...workspace([idle]), repository: null };
-    const { result, rerender } = await render({ newTab }, [idle]);
-    await rerender({ listed: outside });
-
-    await act(async () => result.current.newTab());
-    expect(result.current.failure).toEqual({ command: "new-tab", worktree: null });
-    expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), null, false);
-
-    // Git is read: the Workspace now has an active Worktree.
-    await rerender({ listed: workspace([idle]) });
-    expect(result.current.grid.active?.name).toBe("main");
-    await act(async () => result.current.retry(result.current.failure!));
-    expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), null, true);
-  });
-
-  it("offers no Try Again for New Tab while its Worktree is not listed", async () => {
-    const newTab = jest.fn<TabClient["newTab"]>(async () => ({ kind: "failed" }));
-    const tabs = [idle, tab("f", undefined, FIX)];
-    const { result, rerender, machineId } = await render({ newTab }, tabs);
-    const fix = { path: FIX, name: "fix" };
-
-    await act(async () => result.current.pickWorktree(fix));
-    await act(async () => result.current.newTab());
-    const shown = result.current.failure!;
-    expect(shown).toEqual({ command: "new-tab", worktree: fix });
-    // Try Again as the screen still held it when the list changed.
-    const { retry } = result.current;
-
-    const gone = workspace([idle]);
-    gone.repository = { root: MAIN, worktrees: [{ path: MAIN, name: "main" }] };
-    await rerender({ listed: gone });
-    expect(result.current.failure).toBeNull();
-    // Rather than open the Tab in another Worktree.
-    await act(async () => retry(shown));
-    expect(newTab).toHaveBeenCalledTimes(1);
-    expect(readCommands(machineId, "w").failure).toBe(shown);
-
-    // A list can leave the Worktrees out for a while, as while Git is still read.
-    await rerender({ listed: workspace(tabs) });
-    expect(result.current.failure).toBe(shown);
+    expect(newTab).toHaveBeenLastCalledWith(expect.any(String), expect.anything(), true);
   });
 
   it("keeps a Workspace's New Tab failure for when the person comes back to it", async () => {

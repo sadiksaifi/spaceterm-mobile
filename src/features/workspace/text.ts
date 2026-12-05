@@ -7,9 +7,6 @@ import type { TabAlert, TabFailure } from "./use-tab-commands";
 export const text = {
   back: "Back",
   more: cased("More", "More options"),
-  /** What TalkBack says for the check beside the active Worktree. */
-  selected: "Selected",
-  worktree: "Worktree",
   newWorktree: "New Worktree",
   removeWorktree: "Remove Worktree",
   ok: "OK",
@@ -87,16 +84,11 @@ export function failureText(failure: TabFailure): string {
       return cased("Couldn’t Open a New Tab", "Couldn’t open a new Tab");
     case "new-pane":
       return cased("Couldn’t Open a New Pane", "Couldn’t open a new Pane");
-    case "switch":
-      return cased(
-        `Couldn’t Switch to “${failure.worktree.name}”`,
-        `Couldn’t switch to ${failure.worktree.name}`,
-      );
   }
 }
 
 /**
- * Remove Worktree's alert: what it deletes on `machine` and what it closes, to confirm, or why
+ * Remove Worktree's alert: what it deletes on `machine` and what it kills, to confirm, or why
  * nothing was removed. `action` is the confirming button's, absent on a failure that leaves
  * nothing to do; `destructive` when it removes.
  */
@@ -105,7 +97,7 @@ export function removalAlertText(
   machine: string,
 ): { title: string; body: string; action?: string; destructive?: boolean } {
   if (alert.kind === "confirm") {
-    const { worktree, changes, submodules, tabs, sessions } = alert.review;
+    const { worktree, changes, submodules, workspaces, sessions } = alert.review;
     const deleted =
       changes && submodules
         ? ", including uncommitted changes, untracked files, and submodule directories."
@@ -115,9 +107,9 @@ export function removalAlertText(
             ? ", including submodule directories."
             : ".";
     const closed =
-      tabs === 0
+      workspaces === 0
         ? ""
-        : ` Closes ${count(tabs, "Tab")} for every device.` +
+        : ` Kills ${count(workspaces, "Workspace")} in it.` +
           (sessions === 0 ? "" : ` Ends ${count(sessions, "Terminal Session")}.`);
     return {
       title: cased(`Remove Worktree “${worktree.name}”?`, `Remove Worktree ${worktree.name}?`),
@@ -145,7 +137,7 @@ export function removalAlertText(
       : {
           // Git deletes the checkout before its own records, so a failure may leave part of it.
           title: "Check the Worktree",
-          body: "The Machine didn’t finish removing it. Its Tabs may have closed, and Git may have deleted part of it. Check the Worktrees before trying again.",
+          body: "The Machine didn’t finish removing it. Its Workspaces may have been killed, and Git may have deleted part of it. Check the Worktrees before trying again.",
         };
   }
   if (failure === "unanswered") {
@@ -168,12 +160,11 @@ const removalFailureBody: Record<
 > = {
   main: "The Main Worktree can’t be removed.",
   locked: "Unlock the Worktree with Git before removing it.",
-  pinned: "Unpin the directory before removing it.",
   missing: "Another device or Git removed it.",
   changed:
     "Nothing was removed. Review the updated Worktree and Terminal Sessions before removing it.",
   "changed-after-closing":
-    "Git kept the Worktree because it changed after its Tabs closed and their Terminal Sessions ended. Review it before removing it.",
+    "Git kept the Worktree because it changed after its Workspaces were killed. Review it before removing it.",
 };
 
 /** `1 Tab`, `2 Tabs`. */

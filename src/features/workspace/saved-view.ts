@@ -29,8 +29,8 @@ export function shownView(saved: SavedView, visible: readonly Tab[]): ShownView 
 /**
  * `saved` with what the Workspace showed, `shown`, and without what no longer exists among all of
  * its `tabs`: a Tab that has gone, or a zoom into a Tab or Pane that has gone. A Tab left with one
- * Pane loses its zoom too, so a later split shows its canvas. A Tab of another Worktree keeps its
- * zoom, for when that Worktree is picked again. Returns `saved` itself when nothing changes.
+ * Pane loses its zoom too, so a later split shows its canvas. Returns `saved` itself when nothing
+ * changes.
  */
 export function settledView(saved: SavedView, shown: ShownView, tabs: readonly Tab[]): SavedView {
   const tab = shown.tab?.id ?? (tabs.some((each) => each.id === saved.tab) ? saved.tab : null);

@@ -44,10 +44,28 @@ export type NativeWorkspace = {
   /** The Workspace as listed, which Rename and Kill send back. Opaque. */
   seen: string;
   tabs: NativeTab[];
-  /** `null` outside a repository. */
-  repository: NativeRepository | null;
-  /** The Machine keeps the Tabs in a fixed order: it is before work 1.6. */
-  fixedTabOrder: boolean;
+  /** The Worktree the Pinned Directory is in, `null` for a Scratch Workspace or outside one. */
+  worktree: NativeWorktree | null;
+  group: NativeGroup | null;
+  /** What of the Pinned Directory is gone, `null` while it is there. */
+  missing: "worktree" | "directory" | null;
+};
+
+export type NativeWorktree = {
+  /** The Main Worktree of its repository, as the Machine's path. */
+  root: string;
+  /** The Worktree's own root, as the Machine's path. */
+  path: string;
+  /** The branch it has checked out, or the short commit of a detached `HEAD`. */
+  name: string;
+  main: boolean;
+};
+
+export type NativeGroup = {
+  id: string;
+  name: string;
+  /** When the name was set, in milliseconds since the Unix epoch. */
+  namedAt: number;
 };
 
 /**
@@ -81,8 +99,6 @@ export type NativeTab = {
   id: string;
   /** Its Root Pane's name. */
   name: string;
-  /** The Worktree the Tab belongs to, as the Machine's path. `null` outside a repository. */
-  worktree: string | null;
   panes: NativePane[];
   /** What Close Tab sends back. Opaque. */
   seen: string;
@@ -95,14 +111,8 @@ export type NativePane = {
   side: "right" | "down" | "left" | "up";
   /** Closing it would end work, as the Machine observes, else as the shell reports. */
   running: boolean;
-  controlledElsewhere: boolean;
   /** What Close Pane sends back. Opaque. */
   seen: string;
-};
-
-export type NativeRepository = {
-  root: string;
-  worktrees: { path: string; name: string }[];
 };
 
 export type NativeWorktreeContext = {
@@ -122,7 +132,7 @@ export type NativeWorkspaceCreation =
   | { kind: "failed" };
 
 export type NativeWorktreeCreation =
-  | { kind: "created"; tab: string }
+  | { kind: "created"; workspaceId: string }
   | { kind: "invalid-name" }
   | { kind: "branch-exists" }
   | { kind: "not-empty" }
@@ -131,7 +141,6 @@ export type NativeWorktreeCreation =
 export type NativeWorktreeRemovalFailure =
   | "main"
   | "locked"
-  | "pinned"
   | "missing"
   | "changed"
   | "changed-after-closing"
@@ -139,7 +148,7 @@ export type NativeWorktreeRemovalFailure =
   | "unanswered"
   | "failed";
 
-/** What removing a Worktree deletes and closes. `boot` and `confirmation` go back with the remove. */
+/** What removing a Worktree deletes and kills. `boot` and `confirmation` go back with the remove. */
 export type NativeWorktreeRemovalCheck =
   | {
       kind: "review";
@@ -147,7 +156,8 @@ export type NativeWorktreeRemovalCheck =
       confirmation: string;
       changes: boolean;
       submodules: boolean;
-      tabs: number;
+      /** The Workspaces pinned in the Worktree, which the remove kills. */
+      workspaces: number;
       sessions: number;
     }
   | { kind: "resumed"; removal: NativeWorktreeRemoval }
@@ -235,17 +245,10 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
     again: boolean,
   ): Promise<NativeWorkspaceCreation>;
   /**
-   * Opens a Tab as the Workspace's last, in the Worktree at `path` of the repository whose Main
-   * Worktree is `root` when both are given. `again` is Try Again of a New Tab that failed, which
+   * Opens a Tab as the Workspace's last. `again` is Try Again of a New Tab that failed, which
    * opens no second Tab if the first opened with its answer lost. Resolves the new Tab, or `null`.
    */
-  newTab(
-    machineId: string,
-    workspaceId: string,
-    root: string | null,
-    path: string | null,
-    again: boolean,
-  ): Promise<string | null>;
+  newTab(machineId: string, workspaceId: string, again: boolean): Promise<string | null>;
   /**
    * Adds a Pane to the right of `source`, one of the Tab's Panes, or below it with `down`. `again`
    * is as for `newTab`. Resolves the new Pane, or `null`.
@@ -258,7 +261,7 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
     down: boolean,
     again: boolean,
   ): Promise<string | null>;
-  /** Moves the Tab just after `beside`, another Tab of its Worktree, or else just before it. */
+  /** Moves the Tab just after `beside`, another Tab of its Workspace, or else just before it. */
   moveTab(
     machineId: string,
     workspaceId: string,

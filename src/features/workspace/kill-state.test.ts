@@ -13,7 +13,6 @@ function pane(id: string, revision?: string): Pane {
     source: null,
     side: "right",
     running: true,
-    controlledElsewhere: false,
     revision,
   };
 }
@@ -26,7 +25,9 @@ function workspace(tabs: Tab[], revision = "1"): Workspace {
     terminalSessions: tabs.reduce((sum, tab) => sum + tab.panes.length, 0),
     revision,
     tabs,
-    repository: null,
+    worktree: null,
+    group: null,
+    missing: null,
   };
 }
 
@@ -43,7 +44,7 @@ function row(
   };
 }
 
-const last: Tab = { id: "t", name: "cargo", worktree: null, panes: [pane("p", "1")] };
+const last: Tab = { id: "t", name: "cargo", panes: [pane("p", "1")] };
 const shown = workspace([last]);
 const killAlert = (at: Workspace) => ({ kind: "kill" as const, row: row(at) });
 
@@ -57,7 +58,7 @@ describe("staleKill", () => {
   });
 
   it("is stale once a Tab arrives", () => {
-    const added: Tab = { id: "t2", name: "zsh", worktree: null, panes: [pane("p2")] };
+    const added: Tab = { id: "t2", name: "zsh", panes: [pane("p2")] };
     expect(staleKill(killAlert(shown), [row(workspace([last, added]))])).toBe(true);
   });
 
@@ -76,7 +77,7 @@ describe("staleKill", () => {
   });
 
   it("stays open when Tabs are reordered on another device", () => {
-    const other: Tab = { id: "t2", name: "zsh", worktree: null, panes: [pane("p2", "1")] };
+    const other: Tab = { id: "t2", name: "zsh", panes: [pane("p2", "1")] };
     const before = workspace([last, other], "1");
     // Moving a Tab changes the Workspace's revision and the Tabs' order, not what Kill ends.
     const moved = workspace([other, last], "2");

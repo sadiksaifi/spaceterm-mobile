@@ -124,19 +124,27 @@ jest.mock("@/features/home/screen", () => ({
 }));
 
 function pane(id: string): Pane {
-  return { id, name: id, source: null, side: "right", running: false, controlledElsewhere: false };
+  return { id, name: id, source: null, side: "right", running: false };
 }
 
 function workspace(id: string, tabs: Tab[], inRepository = false): Workspace {
   const root = `~/${id}`;
-  const repository = inRepository ? { root, worktrees: [{ path: root, name: "main" }] } : null;
-  return { id, name: id, directory: root, terminalSessions: 1, tabs, repository };
+  const worktree = inRepository ? { root, path: root, name: "main", main: true } : null;
+  return {
+    id,
+    name: id,
+    directory: root,
+    terminalSessions: 1,
+    tabs,
+    worktree,
+    group: null,
+    missing: null,
+  };
 }
 
 const tab = (id: string, ...panes: string[]): Tab => ({
   id,
   name: id,
-  worktree: null,
   panes: panes.map(pane),
 });
 
@@ -321,7 +329,7 @@ it.each([
   expect(screen).toHavePathname(`/workspace/${id}/b`);
   expect(mounts).toEqual(["a"]);
   expect(client.newTab).toHaveBeenCalledTimes(1);
-  expect(client.newTab).toHaveBeenCalledWith(id, expect.objectContaining({ id: "b" }), null, false);
+  expect(client.newTab).toHaveBeenCalledWith(id, expect.objectContaining({ id: "b" }), false);
 
   // Back leaves for Home, not for the Workspace it took the place of.
   await act(async () => sessions.get("b")!.onBack());

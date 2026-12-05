@@ -11,7 +11,9 @@ const mobile: Workspace = {
   branch: "main",
   terminalSessions: 1,
   tabs: [],
-  repository: null,
+  worktree: null,
+  group: null,
+  missing: null,
 };
 const desktop: Workspace = {
   id: "w2",
@@ -20,7 +22,9 @@ const desktop: Workspace = {
   branch: "fix/sidebar",
   terminalSessions: 1,
   tabs: [],
-  repository: null,
+  worktree: null,
+  group: null,
+  missing: null,
 };
 const logs: Workspace = {
   id: "w3",
@@ -28,7 +32,9 @@ const logs: Workspace = {
   directory: "/var/log",
   terminalSessions: 1,
   tabs: [],
-  repository: null,
+  worktree: null,
+  group: null,
+  missing: null,
 };
 
 function connected(name: string, workspaces: readonly Workspace[]): Machine {

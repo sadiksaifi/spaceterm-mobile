@@ -26,6 +26,7 @@ export function HomeContent({
         {view.kind === "workspaces" ? (
           <WorkspaceList
             rows={view.rows}
+            searching={view.searching}
             onOpen={actions.onOpenWorkspace}
             handlers={alerts.handlers}
             underway={alerts.underway}

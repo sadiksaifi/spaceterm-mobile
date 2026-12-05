@@ -177,13 +177,22 @@ impl Edits {
     }
 
     /// Deletes the journals of pairings `removed` says are gone. A removal whose save failed
-    /// keeps its journal, and a later save of it calls no one, so each start sweeps.
+    /// keeps its journal, and a later save of it calls no one, so each start sweeps. Journals of
+    /// an earlier work protocol go too: their edits name operations work 3 no longer has, and the
+    /// Machine's own update retired their outcomes.
     pub(crate) fn sweep(&self, removed: impl Fn(&DirectRouteId) -> bool) {
         let Ok(entries) = fs::read_dir(&self.directory) else {
             return;
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|name| name.starts_with(RETIRED_JOURNAL_PREFIX))
+            {
+                let _ = fs::remove_file(entry.path());
+                continue;
+            }
             let Some(route) = name.to_str().and_then(journal_route) else {
                 continue;
             };
@@ -285,15 +294,18 @@ impl Recovered {
     }
 }
 
+/// Each pairing's journal, for work protocol 3.
+const JOURNAL_PREFIX: &str = "work-3-edits-";
+/// The journals of work protocol 1.
+const RETIRED_JOURNAL_PREFIX: &str = "workspace-edits-";
+
 fn journal_name(route: &DirectRouteId) -> String {
-    format!("workspace-edits-{}.json", hex(route))
+    format!("{JOURNAL_PREFIX}{}.json", hex(route))
 }
 
 /// The pairing a journal file belongs to, read back from its name.
 fn journal_route(name: &str) -> Option<DirectRouteId> {
-    let hex = name
-        .strip_prefix("workspace-edits-")?
-        .strip_suffix(".json")?;
+    let hex = name.strip_prefix(JOURNAL_PREFIX)?.strip_suffix(".json")?;
     let mut route = DirectRouteId::default();
     if hex.len() != route.len() * 2 {
         return None;
@@ -364,6 +376,7 @@ mod tests {
         let new_tab = |workspace: u8| Mutation::CreateTab {
             workspace: [workspace; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = Outcome::Accepted { target: [7; 32] };
@@ -390,6 +403,7 @@ mod tests {
         let new_tab = |workspace: u8| Mutation::CreateTab {
             workspace: [workspace; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = |tab: u8| Outcome::Accepted { target: [tab; 32] };
@@ -423,6 +437,7 @@ mod tests {
         let new_tab = Mutation::CreateTab {
             workspace: [1; 32],
             source: None,
+            position: None,
             control: CreateControl::Unclaimed,
         };
         let created = |tab: u8| Outcome::Accepted { target: [tab; 32] };

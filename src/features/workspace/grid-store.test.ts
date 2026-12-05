@@ -5,7 +5,7 @@ import type { Machine, MachinesSnapshot, Tab, Workspace } from "@/shared/machine
 import { expectingTab, NO_GRID_STATE, UNLISTED_TAB_FOR } from "./grid";
 import { changeGridState, pruneGridStates, readGridState } from "./grid-store";
 
-const tab = (id: string): Tab => ({ id, name: id, worktree: null, panes: [] });
+const tab = (id: string): Tab => ({ id, name: id, panes: [] });
 
 function workspace(id: string, ...tabs: string[]): Workspace {
   return {
@@ -14,7 +14,9 @@ function workspace(id: string, ...tabs: string[]): Workspace {
     directory: `~/${id}`,
     terminalSessions: tabs.length,
     tabs: tabs.map(tab),
-    repository: null,
+    worktree: null,
+    group: null,
+    missing: null,
   };
 }
 

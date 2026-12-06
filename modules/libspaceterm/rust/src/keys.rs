@@ -536,15 +536,15 @@ fn stroke_keys(stroke: &Stroke) -> Vec<pane::Key> {
     }
 }
 
-/// A character typed with the modifiers held. Shift alone types the character it makes; Control
-/// and Option go with the US key that types it, so the Machine encodes them as the terminal asks.
+/// A character typed with the modifiers held, as the US key that types it with its text, so the
+/// Machine encodes it as the terminal asks. A character no such key types goes as text.
 fn character_keys(c: char, held: Held) -> Vec<pane::Key> {
     let c = if held.shift {
         c.to_ascii_uppercase()
     } else {
         c
     };
-    let Some((physical, base, shifted)) = us_key(c).filter(|_| held.control || held.option) else {
+    let Some((physical, base, shifted)) = us_key(c) else {
         let mut keys = Vec::new();
         // A character no key types takes Option as Meta, as a terminal sends it: Escape first.
         if held.option && !held.control {
@@ -557,10 +557,9 @@ fn character_keys(c: char, held: Held) -> Vec<pane::Key> {
         shift: shifted,
         ..held
     });
-    // Control makes a control character, which has no text of its own.
-    let text = (!held.control).then(|| c.to_string());
+    // The text stays with Control too: libghostty makes the control character from it.
     vec![pane::Key {
-        text,
+        text: Some(c.to_string()),
         unshifted: Some(base),
         consumed: if shifted && !held.control {
             modifier_bits::SHIFT
@@ -823,15 +822,23 @@ mod tests {
     #[test]
     fn control_and_option_go_with_the_key_that_types_the_character() {
         let keys = KeyInput::new();
+        // The text stays, as a hardware keyboard gives it: libghostty makes the control
+        // character from it.
         keys.tap(Modifier::Control);
         assert_eq!(
             events(&keys.type_text("c".into())),
-            [(22, "c".to_owned(), None, 4)]
+            [(22, "c".to_owned(), Some("c".to_owned()), 4)]
         );
         keys.tap(Modifier::Control);
         assert_eq!(
             events(&keys.type_text("\\".into())),
-            [(2, "\\".to_owned(), None, 4)]
+            [(2, "\\".to_owned(), Some("\\".to_owned()), 4)]
+        );
+        // Without its text, libghostty has no control character for Control, Shift and Slash.
+        keys.tap(Modifier::Control);
+        assert_eq!(
+            events(&keys.type_text("?".into())),
+            [(50, "/".to_owned(), Some("?".to_owned()), 5)]
         );
         keys.tap(Modifier::Option);
         assert_eq!(
@@ -851,14 +858,21 @@ mod tests {
         let keys = KeyInput::new();
         let text = |text: &str| (0, "text-input".to_owned(), Some(text.to_owned()), 0);
         assert_eq!(events(&keys.type_text("é".into())), [text("é")]);
-        assert_eq!(events(&keys.type_text("a".into())), [text("a")]);
+        // A character a key types goes as that key, which a program that hears keys can bind.
+        assert_eq!(
+            events(&keys.type_text("a".into())),
+            [(20, "a".to_owned(), Some("a".to_owned()), 0)]
+        );
         keys.tap(Modifier::Option);
         assert_eq!(
             events(&keys.type_text("é".into())),
             [(120, "escape".to_owned(), None, 0), text("é")]
         );
         keys.tap(Modifier::Shift);
-        assert_eq!(events(&keys.type_text("a".into())), [text("A")]);
+        assert_eq!(
+            events(&keys.type_text("a".into())),
+            [(20, "a".to_owned(), Some("A".to_owned()), 1)]
+        );
     }
 
     #[test]
@@ -892,7 +906,7 @@ mod tests {
         assert_eq!(
             sent,
             [
-                (22, 0, None, 4),
+                (22, 0, Some("c".to_owned()), 4),
                 (22, 2, None, 4),
                 (0, 0, Some("é".to_owned()), 0),
             ]

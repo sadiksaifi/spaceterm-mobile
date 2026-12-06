@@ -46,6 +46,10 @@ final class TerminalView: ExpoView {
     }
   }
   var pasteText: PasteText?
+  /** Where the Pane's Terminal Session is, each time that changes: see `stateEvent`. */
+  let onState = EventDispatcher()
+  /** Something typed went nowhere, as the terminal was not live. */
+  let onUnsent = EventDispatcher()
 
   let input = KeyInputView()
   private let canvas = TerminalCanvas()
@@ -70,6 +74,8 @@ final class TerminalView: ExpoView {
   private weak var pasteAlert: UIAlertController?
   /** The paste request `pasteAlert` asks about. */
   private var pasteAsked: UInt64?
+  /** The state `onState` last told. */
+  private var told: TerminalState?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -130,8 +136,9 @@ final class TerminalView: ExpoView {
     input.frame = bounds
     input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     input.onTyped = { [weak self] typed in
-      self?.selection.clear()
-      self?.terminal?.send(typed: typed)
+      guard let self, let terminal else { return }
+      selection.clear()
+      if !terminal.send(typed: typed) { onUnsent([:]) }
     }
     input.takesTap = { [weak self] in !(self?.tapTaken ?? false) }
     addSubview(input)
@@ -240,6 +247,17 @@ final class TerminalView: ExpoView {
       listener: events)
     opened = pane
     if UIApplication.shared.applicationState == .background { appHidden() }
+    refresh()
+  }
+
+  /** Starts a fresh shell in a Pane whose Terminal Session ended, or tries its directory again. */
+  func start() {
+    terminal?.start()
+  }
+
+  /** Claims the Pane again now while the terminal is connecting. */
+  func retry() {
+    terminal?.retry()
   }
 
   private func close() {
@@ -248,6 +266,7 @@ final class TerminalView: ExpoView {
     terminal?.release()
     terminal = nil
     opened = []
+    told = nil
     canvas.show(nil)
     scroll.show(nil)
     selection.show(nil)
@@ -262,6 +281,10 @@ final class TerminalView: ExpoView {
     selection.show(screen)
     scroll.show(screen)
     swipe.takesSwipes = screen?.place.swipes == .program
+    if let state = terminal?.state(), state != told {
+      told = state
+      onState(stateEvent(state))
+    }
   }
 
   /** Lays the Selection's text over the lines, from the content's top line `base`. */
@@ -328,6 +351,25 @@ final class TerminalView: ExpoView {
     presenter.present(alert, animated: true)
     pasteAlert = alert
     pasteAsked = request.id
+  }
+}
+
+/** `state` as JavaScript reads it. */
+private func stateEvent(_ state: TerminalState) -> [String: Any] {
+  switch state {
+  case .connecting: return ["state": "connecting"]
+  case .live: return ["state": "live"]
+  case .ended(let cause):
+    // Absent where the Machine gave no cause.
+    switch cause {
+    case .exited(let code): return ["state": "ended", "cause": ["kind": "exited", "code": code]]
+    case .signaled: return ["state": "ended", "cause": ["kind": "signaled"]]
+    case .endAllSessions: return ["state": "ended", "cause": ["kind": "end-all-sessions"]]
+    case nil: return ["state": "ended"]
+    }
+  case .directoryUnavailable: return ["state": "directory-unavailable"]
+  case .starting: return ["state": "starting"]
+  case .closed: return ["state": "closed"]
   }
 }
 

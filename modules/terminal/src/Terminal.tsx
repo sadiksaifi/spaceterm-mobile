@@ -1,5 +1,6 @@
 import { requireNativeView } from "expo";
-import type { ViewProps } from "react-native";
+import type { Ref } from "react";
+import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
 /** The Terminal Theme, as `#rrggbb`: the 8 normal and 8 bright ANSI colors. */
 export type TerminalColors = {
@@ -8,6 +9,33 @@ export type TerminalColors = {
   cursor: string;
   normal: readonly string[];
   bright: readonly string[];
+};
+
+/** What ended a Pane's Terminal Session, in the bounded facts the Machine sends. */
+export type SessionEnded =
+  | { kind: "exited"; code: number }
+  | { kind: "signaled" }
+  | { kind: "end-all-sessions" };
+
+/** Where the Pane's Terminal Session is, as the terminal last found it. */
+export type TerminalState =
+  /** Claiming the Pane, or waiting for its Machine. A screen shown before stays; typing goes nowhere. */
+  | { state: "connecting" }
+  | { state: "live" }
+  /** No shell starts until `start`. `cause` is absent where the Machine gave none. */
+  | { state: "ended"; cause?: SessionEnded }
+  /** The shell cannot start in the Pane's directory. `start` tries it again. */
+  | { state: "directory-unavailable" }
+  /** `start` asked the Machine for a shell, which it has yet to show. */
+  | { state: "starting" }
+  | { state: "closed" };
+
+/** What the terminal does on request, through its ref. */
+export type TerminalHandle = {
+  /** Starts a fresh shell in a Pane whose Session ended, or tries its directory again. */
+  start(): Promise<void>;
+  /** Claims the Pane again now while connecting. It never starts a shell. */
+  retry(): Promise<void>;
 };
 
 export type TerminalProps = Pick<ViewProps, "style"> & {
@@ -33,6 +61,11 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * several lines, `risky` one that can change how the terminal behaves too.
    */
   pasteText: { title: string; lines: string; risky: string; confirm: string; cancel: string };
+  /** Each change of where the Pane's Terminal Session is, starting with the first. */
+  onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
+  /** Something typed went nowhere, as the terminal was not live. */
+  onUnsent?: () => void;
+  ref?: Ref<TerminalHandle>;
 };
 
 /**

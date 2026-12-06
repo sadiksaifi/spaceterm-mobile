@@ -1,6 +1,8 @@
-import type { PaneSession, WorktreeRemovalFailure } from "@/shared/machines/model";
+import type { SessionEnded } from "@/modules/terminal";
+import type { PaneSession, Workspace, WorktreeRemovalFailure } from "@/shared/machines/model";
 import { cased } from "@/shared/text";
 
+import type { TerminalCover } from "./terminal-state";
 import type { RemovalAlert } from "./use-remove-worktree";
 import type { TabAlert, TabFailure } from "./use-tab-commands";
 
@@ -50,6 +52,52 @@ export function sessionText(session: PaneSession): string | null {
     return cased("Terminal Session Not Started", "Terminal Session not started");
   }
   return session === "ended" ? cased("Terminal Session Ended", "Terminal Session ended") : null;
+}
+
+/**
+ * What a Pane's page says in place of its terminal, and its action: why the Pane has no shell, or
+ * that its terminal is connecting. `missing` is what of the Workspace's directory is gone.
+ */
+export function coverText(
+  cover: TerminalCover,
+  missing: Workspace["missing"],
+): { title: string; body?: string; action: string } {
+  switch (cover.kind) {
+    case "ended":
+      return {
+        title: cased("Terminal Session Ended", "Terminal Session ended"),
+        body: endedText(cover.cause),
+        action: "Start Terminal Session",
+      };
+    case "directory-unavailable":
+      return missing === "worktree"
+        ? {
+            title: cased("Worktree Missing", "Worktree missing"),
+            body: "Restore it with Git and choose Try Again.",
+            action: text.tryAgain,
+          }
+        : {
+            title: cased("Directory Unavailable", "Directory unavailable"),
+            body: "Restore access and choose Try Again.",
+            action: text.tryAgain,
+          };
+    case "connecting":
+      return { title: cover.again ? "Reconnecting…" : "Connecting…", action: text.tryAgain };
+  }
+}
+
+/** What ended a Session, in the Machine's bounded facts only. */
+function endedText(cause: SessionEnded | null): string {
+  switch (cause?.kind) {
+    case "exited":
+      return `The shell exited with code ${cause.code}.`;
+    case "signaled":
+      return "A signal ended the shell.";
+    case "end-all-sessions":
+      return "End All Sessions ended this Pane’s Terminal Session and cleared its output.";
+    case undefined:
+      return "This Terminal Session is no longer available.";
+  }
 }
 
 /**

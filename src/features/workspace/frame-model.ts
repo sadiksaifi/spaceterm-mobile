@@ -1,6 +1,7 @@
 import { createContext } from "react";
 
 import type { Control } from "@/features/home/actions";
+import type { Pane } from "@/shared/machines/model";
 import { connectionStateText } from "@/shared/machines/text";
 
 import type { WorkspaceSession } from "./session";
@@ -70,6 +71,23 @@ export type MoreMenu = {
   closePane: Control | null;
   closeTab: Control;
 };
+
+/**
+ * Close Pane for `pane` of the selected Tab, as the More menu closes it, absent while it cannot be
+ * asked for. The Tab's last Pane closes the Tab, or asks to Kill Workspace.
+ */
+export function closePaneAction(
+  { view, tab, commands }: Pick<WorkspaceSession, "view" | "tab" | "commands">,
+  pane: Pane,
+): (() => void) | undefined {
+  const usable =
+    view.kind === "tabs" &&
+    tab !== null &&
+    tab.panes.some((each) => each.id === pane.id) &&
+    !commands.closing(tab.id) &&
+    !commands.closing(pane.id);
+  return usable ? () => commands.closePane(tab, pane) : undefined;
+}
 
 /**
  * Split Right and Split Down split the Pane on screen, while it can be split. On a canvas of

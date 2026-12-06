@@ -25,6 +25,11 @@ public class TerminalModule: Module {
       }
       Prop("pasteText") { (view: TerminalView, text: PasteText) in view.pasteText = text }
 
+      Events("onState", "onUnsent")
+
+      AsyncFunction("start") { (view: TerminalView) in view.start() }
+      AsyncFunction("retry") { (view: TerminalView) in view.retry() }
+
       OnViewDidUpdateProps { (view: TerminalView) in view.connect() }
     }
   }

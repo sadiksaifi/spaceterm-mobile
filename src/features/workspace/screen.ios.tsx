@@ -31,7 +31,7 @@ import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view"
 import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { useTileDrawn, useZoomTarget } from "./content-slide";
-import { BarInset, HeaderInset } from "./frame-model";
+import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import {
@@ -106,7 +106,14 @@ export default function CanvasScreen({
         <View style={[styles.fill, { marginLeft: corner.x }]}>
           <Snapshot session={session} paneId={only.id} scale={ONLY_SCALE} framed={false} />
         </View>
-        {live && <LiveTerminal session={session} paneId={only.id} active={keys} />}
+        {live && (
+          <LiveTerminal
+            session={session}
+            paneId={only.id}
+            active={keys}
+            onClosePane={closePaneAction(session, only)}
+          />
+        )}
       </View>
     );
   }

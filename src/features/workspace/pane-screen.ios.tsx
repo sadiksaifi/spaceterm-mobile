@@ -8,7 +8,7 @@ import type { Pane, PaneScreen as Screen } from "@/shared/machines/model";
 
 import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
-import { BarInset, HeaderInset } from "./frame-model";
+import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
 import type PaneScreenContract from "./pane-screen";
 import type { WorkspaceSession } from "./session";
 import { PANE_TEXT_SCALE, pageCorner, TILE_TEXT } from "./snapshot";
@@ -66,7 +66,14 @@ export default function PaneScreen({
           />
         </ZStack>
       </Host>
-      {live && <LiveTerminal session={session} paneId={pane.id} active={keys} />}
+      {live && (
+        <LiveTerminal
+          session={session}
+          paneId={pane.id}
+          active={keys}
+          onClosePane={closePaneAction(session, pane)}
+        />
+      )}
     </View>
   );
 }

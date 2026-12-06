@@ -4,7 +4,8 @@
 //!
 //! One thread per terminal claims the Pane, applies its frames and claims it again after the
 //! connection comes back. Until then the last screen stays, and typing goes nowhere, so nothing
-//! typed is replayed onto a later screen.
+//! typed is replayed onto a later screen. A Pane whose shell ended stays without one until the
+//! person asks for a fresh one: selecting it, showing it again or reconnecting starts none.
 mod draw;
 mod reading;
 
@@ -16,12 +17,12 @@ use spaceterm_client::DirectConnections;
 use spaceterm_client::DirectRouteId;
 use spaceterm_client::attachments::Attachment;
 use spaceterm_client::connection::link::{
-    ChannelEvent, ChannelHandle, ChannelSink, CoreLink, RequestError,
+    ChannelEvent, ChannelHandle, ChannelSink, CoreLink, Health, RequestError,
 };
 use spaceterm_client::hierarchy::Id;
 use spaceterm_client::pane::{
     AttachmentClaim, FocusTarget, PaneSize, PasteConfirmation, PasteOutcome, PresentationStyle,
-    effects,
+    SessionEnd, effects,
 };
 use spaceterm_client::protocol::{
     ClaimReply, InputEvent, InputOutcome, Operation, Page, PaneEvent, Refusal, ReplyBody, Restored,
@@ -87,10 +88,38 @@ pub enum TerminalState {
     Connecting,
     /// Showing the Pane's Terminal Session and sending what is typed.
     Live,
-    /// The Pane has no Terminal Session: it ended, failed or could not start. It has no screen.
-    Ended,
+    /// The Pane's Terminal Session ended, for `cause` where the Machine says, and no shell starts
+    /// until `PaneTerminal::start`. It has no screen.
+    Ended { cause: Option<SessionEnded> },
+    /// The Pane's shell cannot start, as its directory is unavailable. `PaneTerminal::start`
+    /// checks the directory again. It has no screen.
+    DirectoryUnavailable,
+    /// The person asked for a fresh shell, which the Machine has yet to show. It has no screen.
+    Starting,
     /// The Pane is gone. It has no screen.
     Closed,
+}
+
+/// What ended a Pane's Terminal Session, in the bounded facts the Machine sends: never the shell's
+/// output or a signal's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SessionEnded {
+    /// The shell exited with a code other than 0. One that exits with 0 closes its Pane.
+    Exited { code: u32 },
+    /// A signal ended the shell.
+    Signaled,
+    /// End All Sessions ended it and cleared its output.
+    EndAllSessions,
+}
+
+impl From<SessionEnd> for SessionEnded {
+    fn from(end: SessionEnd) -> Self {
+        match end {
+            SessionEnd::Exited { code } => Self::Exited { code },
+            SessionEnd::Signaled => Self::Signaled,
+            SessionEnd::EndAllSessions => Self::EndAllSessions,
+        }
+    }
 }
 
 /// The terminal's grid and its cells' size in pixels.
@@ -131,16 +160,17 @@ impl PaneTerminal {
         self.shared.lock().state
     }
 
-    /// Sends a key, typed text or paste while the terminal is live. Otherwise it goes nowhere.
-    pub fn send(&self, typed: Arc<Typed>) {
+    /// Sends a key, typed text or paste while the terminal is live, and returns whether it was.
+    /// Otherwise it goes nowhere, and is never sent later.
+    pub fn send(&self, typed: Arc<Typed>) -> bool {
         let mut view = self.shared.lock();
         if view.state != TerminalState::Live {
-            return;
+            return false;
         }
         // Typing makes this device the Active Client, which the Session then takes the size of.
         view.sync_size();
         let Some(channel) = &view.channel else {
-            return;
+            return false;
         };
         // A send the connection refuses is lost, as typing into a frozen screen is.
         let sent = match typed.wire() {
@@ -164,6 +194,36 @@ impl PaneTerminal {
         drop(view);
         // Typing returns the view to the screen, as in a local terminal.
         self.shared.inbox.push(Event::Follow);
+        true
+    }
+
+    /// Starts a fresh shell in a Pane whose Terminal Session ended, or checks an unavailable
+    /// directory again and starts the shell there, as Start Session and Try Again do on Desktop.
+    /// Otherwise it does nothing: a start is only ever asked for.
+    pub fn start(&self) {
+        let started = {
+            let mut view = self.shared.lock();
+            let dormant = matches!(
+                view.state,
+                TerminalState::Ended { .. } | TerminalState::DirectoryUnavailable
+            );
+            if dormant {
+                view.state = TerminalState::Starting;
+            }
+            dormant
+        };
+        if started {
+            self.shared.listener.state_changed();
+            self.shared.inbox.push(Event::Start);
+        }
+    }
+
+    /// Claims the Pane again now, rather than at the next try, while the terminal is connecting.
+    /// It only looks: it never starts a shell.
+    pub fn retry(&self) {
+        if self.shared.lock().state == TerminalState::Connecting {
+            self.shared.inbox.push(Event::Changed);
+        }
     }
 
     /// A swipe of `rows` for the program that asked for the wheel, positive toward older rows,
@@ -474,7 +534,7 @@ impl Shared {
             let mut view = self.lock();
             let changed = view.state != state;
             view.state = state;
-            let clears = matches!(state, TerminalState::Ended | TerminalState::Closed);
+            let clears = !matches!(state, TerminalState::Connecting | TerminalState::Live);
             let cleared = clears && view.screen.take().is_some();
             (changed, cleared)
         };
@@ -533,8 +593,10 @@ enum Event {
     Follow,
     /// The theme changed: the screen draws again in it.
     Restyled,
-    /// A Machine's connection or Inventory changed.
+    /// A Machine's connection or Inventory changed, or the person asked to claim again now.
     Changed,
+    /// The person asked for a fresh shell: see `PaneTerminal::start`.
+    Start,
     Stop,
 }
 
@@ -593,6 +655,8 @@ enum Claimed {
     Attached(ChannelHandle, [u8; 32], PaneSize, u64),
     /// The Pane has no running shell.
     Restored(Box<Restored>),
+    /// The Machine refused to start the shell, as the Pane's directory is unavailable.
+    Unavailable,
     Gone,
     /// No answer, or the connection ended.
     Unanswered,
@@ -615,6 +679,8 @@ fn claim_until_done(shared: &Arc<Shared>) {
     let mut claims = 0;
     // Kept across claims, so a reconnect to the same Session keeps the history read.
     let mut reading = Reading::default();
+    // The person asked for a fresh shell, which the next claim that finds none starts.
+    let mut asked = false;
     while !shared.stopped() {
         // A claim makes this device the Active Client, which a hidden terminal must not become:
         // the Session would take its size while another client is in use.
@@ -624,30 +690,22 @@ fn claim_until_done(shared: &Arc<Shared>) {
         }
         let Some(link) = shared.live_link() else {
             shared.set_state(TerminalState::Connecting);
+            asked = false;
             wait(shared, None);
             continue;
         };
         claims += 1;
-        let claimed = claim(
-            shared,
-            &link,
-            claims,
-            AttachmentClaim::Select { explicit: true },
-        );
-        let claimed = match claimed {
-            // A shell the Machine restored after it restarted starts on first use. One that ended
-            // in this run of the Machine waits for Start Session on another client.
-            Claimed::Restored(restored)
-                if restored.session_ended.is_none() && !restored.directory_unavailable =>
-            {
-                claims += 1;
-                let start = AttachmentClaim::Start {
-                    core: restored.core,
-                };
-                claim(shared, &link, claims, start)
-            }
-            claimed => claimed,
-        };
+        let select = AttachmentClaim::Select { explicit: true };
+        let mut claimed = claim(shared, &link, claims, select);
+        // Selecting starts no shell, so a start goes as a claim of its own once the Machine has
+        // said the Pane has none and why.
+        if let Claimed::Restored(restored) = &claimed
+            && let Dormant::Start(start) = dormant(restored, asked)
+        {
+            claims += 1;
+            claimed = claim(shared, &link, claims, start);
+        }
+        asked = false;
         match claimed {
             // A terminal released while it claimed drops the channel it got.
             Claimed::Attached(..) if shared.stopped() => return,
@@ -660,15 +718,20 @@ fn claim_until_done(shared: &Arc<Shared>) {
                     return;
                 }
             }
-            Claimed::Restored(_) => {
-                shared.set_state(TerminalState::Ended);
+            Claimed::Restored(restored) => {
+                shared.set_state(shown(&restored));
                 // Another client may start the Session, which a new Inventory shows.
-                wait(shared, None);
+                asked = wait(shared, None) == Woken::Start;
+            }
+            Claimed::Unavailable => {
+                shared.set_state(TerminalState::DirectoryUnavailable);
+                asked = wait(shared, None) == Woken::Start;
             }
             Claimed::Gone => {
                 shared.set_state(TerminalState::Closed);
                 return;
             }
+            // A start that got no answer may have run, so the next claim only looks.
             Claimed::Unanswered => {
                 shared.set_state(TerminalState::Connecting);
                 wait(shared, Some(RETRY));
@@ -677,18 +740,72 @@ fn claim_until_done(shared: &Arc<Shared>) {
     }
 }
 
-/// Waits for the connections to change, for `limit` when given, or for the end. Channel events
-/// of an earlier claim are dropped.
-fn wait(shared: &Shared, limit: Option<Duration>) {
+/// What the terminal does with a Pane the Machine found with no running shell.
+enum Dormant {
+    /// Claims it again with this, which starts a shell.
+    Start(AttachmentClaim),
+    /// Shows that it has none, and waits for the person or another client.
+    Wait,
+}
+
+/// Starts the shell of a Pane the Machine restored after it restarted, as on first use. One that
+/// ended in this run of the Machine, or whose directory is unavailable, starts only when `asked`.
+fn dormant(restored: &Restored, asked: bool) -> Dormant {
+    let start = AttachmentClaim::Start {
+        core: restored.core,
+    };
+    if restored.directory_unavailable {
+        return match (&restored.recovery, asked) {
+            // Try Again checks the same directory: it chooses no other.
+            (Some(target), true) => Dormant::Start(AttachmentClaim::Repair {
+                target: target.clone(),
+                replacement: None,
+            }),
+            (None, true) => Dormant::Start(start),
+            (_, false) => Dormant::Wait,
+        };
+    }
+    if restored.session_ended.is_none() || asked {
+        Dormant::Start(start)
+    } else {
+        Dormant::Wait
+    }
+}
+
+/// What a Pane with no running shell shows, as the claim that found it says. A start that came
+/// back with no shell shows it ended, with no cause the Machine did not give.
+fn shown(restored: &Restored) -> TerminalState {
+    if restored.directory_unavailable {
+        TerminalState::DirectoryUnavailable
+    } else {
+        TerminalState::Ended {
+            cause: restored.session_ended.map(SessionEnded::from),
+        }
+    }
+}
+
+/// What ended a `wait`.
+#[derive(PartialEq, Eq)]
+enum Woken {
+    /// The connections changed, the time passed, or the terminal stopped.
+    Changed,
+    /// The person asked for a fresh shell.
+    Start,
+}
+
+/// Waits for the connections to change, for a start, for `limit` when given, or for the end.
+/// Channel events of an earlier claim are dropped.
+fn wait(shared: &Shared, limit: Option<Duration>) -> Woken {
     let deadline = limit.map(|limit| Instant::now() + limit);
     loop {
         let wait = deadline.map_or(Duration::from_secs(3600), |deadline| {
             deadline.saturating_duration_since(Instant::now())
         });
         match shared.inbox.next(wait) {
-            Some(Event::Changed | Event::Stop) => return,
+            Some(Event::Start) => return Woken::Start,
+            Some(Event::Changed | Event::Stop) => return Woken::Changed,
             Some(_) => {}
-            None if deadline.is_some() => return,
+            None if deadline.is_some() => return Woken::Changed,
             None => {}
         }
     }
@@ -722,6 +839,7 @@ fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentCl
         }
         Some(Ok(ReplyBody::Claim(ClaimReply::Restored(restored)))) => Claimed::Restored(restored),
         Some(Err(RequestError::Refused(Refusal::Missing))) => Claimed::Gone,
+        Some(Err(RequestError::Refused(Refusal::DirectoryUnavailable))) => Claimed::Unavailable,
         _ => Claimed::Unanswered,
     }
 }
@@ -844,7 +962,16 @@ fn live(
                 show(shared, reading);
                 continue;
             }
-            Some(Event::Changed | Event::Channel(..)) | None => continue,
+            // A connection that ended without telling the channel, as one the system cut while
+            // the app was in the background, is claimed again on the next.
+            Some(Event::Changed) => {
+                if matches!(link.health(), Health::Closed(_)) {
+                    shared.set_state(TerminalState::Connecting);
+                    return Release::Reclaim;
+                }
+                continue;
+            }
+            Some(Event::Start | Event::Channel(..)) | None => continue,
         };
         match event {
             ChannelEvent::Frame(frame) => {
@@ -1082,6 +1209,63 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("spaceterm-generation-{}", hex(&nonce)));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn restored(session_ended: Option<SessionEnd>, unavailable: bool) -> Restored {
+        Restored {
+            fresh: false,
+            session_ended,
+            recovery: unavailable.then(|| spaceterm_client::pane::directories::Target {
+                boot: [1; 32],
+                pane: [2; 32],
+                original: "/gone".into(),
+            }),
+            directory_unavailable: unavailable,
+            core: [7; 32],
+            workspace: [0; 32],
+            tab: [0; 32],
+            pane: [2; 32],
+        }
+    }
+
+    #[test]
+    fn a_shell_that_ended_starts_again_only_when_asked() {
+        let ended = restored(Some(SessionEnd::Exited { code: 3 }), false);
+        assert!(matches!(dormant(&ended, false), Dormant::Wait));
+        assert!(matches!(
+            dormant(&ended, true),
+            Dormant::Start(AttachmentClaim::Start { core }) if core == [7; 32]
+        ));
+        assert_eq!(
+            shown(&ended),
+            TerminalState::Ended {
+                cause: Some(SessionEnded::Exited { code: 3 })
+            }
+        );
+    }
+
+    #[test]
+    fn a_shell_the_machine_restored_after_it_restarted_starts_on_first_use() {
+        assert!(matches!(
+            dormant(&restored(None, false), false),
+            Dormant::Start(AttachmentClaim::Start { core }) if core == [7; 32]
+        ));
+    }
+
+    #[test]
+    fn try_again_checks_the_same_unavailable_directory() {
+        let unavailable = restored(None, true);
+        assert!(matches!(dormant(&unavailable, false), Dormant::Wait));
+        assert!(matches!(
+            dormant(&unavailable, true),
+            Dormant::Start(AttachmentClaim::Repair {
+                replacement: None,
+                ..
+            })
+        ));
+        // The directory is what keeps the shell from starting, whatever ended the last one.
+        let both = restored(Some(SessionEnd::Signaled), true);
+        assert_eq!(shown(&both), TerminalState::DirectoryUnavailable);
     }
 
     #[test]

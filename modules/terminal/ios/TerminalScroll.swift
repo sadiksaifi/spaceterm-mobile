@@ -47,6 +47,8 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     view.alwaysBounceVertical = true
     view.contentInsetAdjustmentBehavior = .never
     view.backgroundColor = .clear
+    // The lines under the header fade into its glass, with no line between, as T3 Code's do.
+    view.topEdgeEffect.style = .soft
     // Touches go to the views under it; its pan takes them on the terminal itself.
     view.isUserInteractionEnabled = false
   }
@@ -127,9 +129,9 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     Double(base) + Double(view.contentOffset.y / rowHeight)
   }
 
-  /** The rows of the view's height that fit whole below the top inset. */
+  /** The rows that fit whole between the insets. */
   private var fits: Int {
-    max(1, Int((view.bounds.height - inset.top) / rowHeight))
+    max(1, Int((view.bounds.height - inset.top - inset.bottom) / rowHeight))
   }
 
   /**
@@ -158,7 +160,8 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
       return
     }
     let now = [
-      CGFloat(screen.cursor?.line ?? .max), CGFloat(place.screen), view.bounds.height,
+      CGFloat(screen.cursor?.line ?? .max), CGFloat(place.screen),
+      view.bounds.height - inset.top - inset.bottom,
     ]
     if top < Double(place.screen) || kept != now || place.swipes != .history {
       kept = now

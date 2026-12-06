@@ -6,11 +6,12 @@ import UniformTypeIdentifiers
 
 /**
  * A Pane's live terminal. It claims the Pane while it is on screen, draws each screen the Machine
- * pushes, and sends what is typed, all natively. The grid fills the view, so the Terminal Session
- * takes that size while this device is its Pane's Active Client. The keyboard covers its bottom
- * rows rather than resizing it, and the rows shown move to keep the cursor's above the keyboard.
- * A vertical swipe scrolls through history as any iOS scroll view does, or goes to the program
- * that asked for the wheel.
+ * pushes, and sends what is typed, all natively. It fills the screen, and its lines run on under
+ * the bars that float over it; the grid fills the room between them, `inset`, so the Terminal
+ * Session takes that size while this device is its Pane's Active Client. The keyboard covers its
+ * bottom rows rather than resizing it, and the rows shown move to keep the cursor's above the
+ * keyboard. A vertical swipe scrolls through history as any iOS scroll view does, or goes to the
+ * program that asked for the wheel.
  */
 final class TerminalView: ExpoView {
   var machineId = ""
@@ -29,12 +30,12 @@ final class TerminalView: ExpoView {
       scroll.layout()
     }
   }
+  /** The room the bars leave, with the space around the grid: where the grid lies. */
   var inset = UIEdgeInsets.zero {
     didSet {
       guard inset != oldValue else { return }
       canvas.inset = inset
-      scroll.inset = inset
-      scroll.layout()
+      setNeedsLayout()
     }
   }
   var pasteText: PasteText?
@@ -44,6 +45,7 @@ final class TerminalView: ExpoView {
   private let scroll = TerminalScroll()
   private let swipe = TerminalSwipe()
   private let selection = TextSelection()
+  private let keyboardEdge = UIView()
   /**
    * The last touch stopped a glide, or came with a Selection or the edit menu, so it raises no
    * keyboard, as a tap on a gliding list opens nothing and a tap away from selected text only
@@ -63,17 +65,22 @@ final class TerminalView: ExpoView {
     canvas.translatesAutoresizingMaskIntoConstraints = false
     canvas.onGrid = { [weak self] in self?.connect() }
     addSubview(canvas)
-    // Above the keyboard and its key row while they are up, else to the bottom.
-    keyboardLayoutGuide.usesBottomSafeArea = false
-    let fills = canvas.bottomAnchor.constraint(equalTo: bottomAnchor)
-    fills.priority = .defaultHigh
     NSLayoutConstraint.activate([
       canvas.topAnchor.constraint(equalTo: topAnchor),
       canvas.leadingAnchor.constraint(equalTo: leadingAnchor),
       canvas.trailingAnchor.constraint(equalTo: trailingAnchor),
-      canvas.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
-      canvas.bottomAnchor.constraint(lessThanOrEqualTo: keyboardLayoutGuide.topAnchor),
-      fills,
+      canvas.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+    // Follows the keyboard and its key row, so the view lays out again as they move.
+    keyboardLayoutGuide.usesBottomSafeArea = false
+    keyboardEdge.translatesAutoresizingMaskIntoConstraints = false
+    keyboardEdge.isUserInteractionEnabled = false
+    addSubview(keyboardEdge)
+    NSLayoutConstraint.activate([
+      keyboardEdge.topAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+      keyboardEdge.leadingAnchor.constraint(equalTo: leadingAnchor),
+      keyboardEdge.widthAnchor.constraint(equalToConstant: 0),
+      keyboardEdge.heightAnchor.constraint(equalToConstant: 0),
     ])
     // Over the lines, with their frame, for the scroll indicator.
     let scroller = scroll.view
@@ -100,8 +107,9 @@ final class TerminalView: ExpoView {
     // Below the bars that float over the lines, where a drag scrolls near the edges.
     selection.visible = { [weak self] in
       guard let self else { return .zero }
+      let shown = scroll.inset
       return scroll.view.frame.inset(
-        by: UIEdgeInsets(top: inset.top, left: 0, bottom: inset.bottom, right: 0))
+        by: UIEdgeInsets(top: shown.top, left: 0, bottom: shown.bottom, right: 0))
     }
     selection.typing = { [weak self] in self?.input.isFirstResponder ?? false }
     selection.attach(to: self)
@@ -150,8 +158,12 @@ final class TerminalView: ExpoView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // The whole height, keyboard or not: see `TerminalCanvas.gridHeight`.
-    canvas.gridHeight = bounds.height
+    // The keyboard covers the grid's bottom rows rather than resize it: a shell redraws its prompt
+    // on every resize. The rows shown stay clear of it, as of the bar.
+    let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
+    var shown = inset
+    shown.bottom = max(inset.bottom, keyboard)
+    scroll.inset = shown
     scroll.layout()
   }
 

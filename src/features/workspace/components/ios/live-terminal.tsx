@@ -11,9 +11,9 @@ import { useTerminalColors } from "../../terminal";
 import { text as copy } from "../../text";
 
 /**
- * A Pane's live terminal between the bars, over its snapshot, with its grid where the snapshot's
- * text starts: `text` times `scale`. Mount one per Pane at a time: a second claim of the Pane on
- * the same connection takes the first one's place.
+ * A Pane's live terminal over its snapshot, on the whole page with its lines running on under the
+ * bars, and its grid where the snapshot's text starts: `text` times `scale`. Mount one per Pane at
+ * a time: a second claim of the Pane on the same connection takes the first one's place.
  */
 export function LiveTerminal({
   session,
@@ -36,13 +36,18 @@ export function LiveTerminal({
     <Terminal
       // A Pane of its own: another Pane's held modifiers and keyboard do not carry over.
       key={`terminal/${paneId}`}
-      style={[styles.terminal, { top, bottom }]}
+      style={styles.terminal}
       machineId={session.machineId}
       workspaceId={session.workspaceId}
       paneId={paneId}
       colors={colors}
       fontSize={fontSize}
-      inset={{ horizontal: text.horizontal * scale, vertical: text.vertical * scale }}
+      inset={{
+        horizontal: text.horizontal * scale,
+        vertical: text.vertical * scale,
+        top,
+        bottom,
+      }}
       active={active}
       keyboardLabel={copy.showKeyboard}
       pasteText={copy.paste}
@@ -51,5 +56,5 @@ export function LiveTerminal({
 }
 
 const styles = StyleSheet.create({
-  terminal: { position: "absolute", left: 0, right: 0 },
+  terminal: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
 });

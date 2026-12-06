@@ -17,8 +17,12 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   colors: TerminalColors;
   /** In points. */
   fontSize: number;
-  /** The space between the view's edges and the grid's top-left, in points. */
-  inset: { horizontal: number; vertical: number };
+  /**
+   * Where the grid lies, in points: `top` and `bottom` are what the bars over the view cover, and
+   * the grid starts `horizontal` and `vertical` in from the room they leave. The lines run on
+   * under the bars.
+   */
+  inset: { horizontal: number; vertical: number; top: number; bottom: number };
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
   active: boolean;
   /** What VoiceOver says for raising the keyboard. */

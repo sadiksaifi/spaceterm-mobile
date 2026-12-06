@@ -14,8 +14,8 @@ public class TerminalModule: Module {
       Prop("fontSize") { (view: TerminalView, size: Double) in view.fontSize = CGFloat(size) }
       Prop("inset") { (view: TerminalView, inset: TerminalInset) in
         view.inset = UIEdgeInsets(
-          top: CGFloat(inset.vertical), left: CGFloat(inset.horizontal), bottom: 0,
-          right: CGFloat(inset.horizontal))
+          top: CGFloat(inset.top + inset.vertical), left: CGFloat(inset.horizontal),
+          bottom: CGFloat(inset.bottom), right: CGFloat(inset.horizontal))
       }
       Prop("active") { (view: TerminalView, active: Bool) in view.input.active = active }
       Prop("keyboardLabel") { (view: TerminalView, label: String) in
@@ -55,6 +55,8 @@ struct PasteText: Record {
 struct TerminalInset: Record {
   @Field var horizontal: Double = 0
   @Field var vertical: Double = 0
+  @Field var top: Double = 0
+  @Field var bottom: Double = 0
 }
 
 /** `#rrggbb` as `0xRRGGBB`; black when it is not one. */

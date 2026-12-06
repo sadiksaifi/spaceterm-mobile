@@ -35,8 +35,8 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     hold.delegate = self
     return hold
   }()
-  /** Selects a word. A tap that would raise the keyboard waits for it, so the lines stay put. */
-  private(set) lazy var doubleTap = tap(2, #selector(doubleTapped(_:)))
+  /** Selects a word. */
+  private lazy var doubleTap = tap(2, #selector(doubleTapped(_:)))
   private lazy var tripleTap = tap(3, #selector(tripleTapped(_:)))
   /** Clears the Selection or, on the cursor, offers Paste, once no double or triple tap comes. */
   private lazy var singleTap: UITapGestureRecognizer = {
@@ -62,6 +62,11 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   /** Where the edit menu points when it offers only Paste, in the host's coordinates. */
   private var pasteTarget: CGRect?
   private var menuShown = false
+  /**
+   * Where the first tap of a double or triple tap landed on the lines. They may have slid since,
+   * as when that tap raised the keyboard, so the taps select what was under the finger.
+   */
+  private var firstTap = CGPoint.zero
 
   private enum End { case start, end }
 
@@ -124,11 +129,11 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   }
 
   @objc private func doubleTapped(_ tap: UITapGestureRecognizer) {
-    tapped(at: tap.location(in: text), clicks: 2)
+    tapped(at: firstTap, clicks: 2)
   }
 
   @objc private func tripleTapped(_ tap: UITapGestureRecognizer) {
-    tapped(at: tap.location(in: text), clicks: 3)
+    tapped(at: firstTap, clicks: 3)
   }
 
   /** Selects the word or line at `point` and offers Copy, or clears the Selection on a blank. */
@@ -312,6 +317,11 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     if shown { showMenu() }
   }
 
+  /** Keeps the edit menu by the Selection as the lines slide under it. */
+  func follow() {
+    if menuShown, text.selection != nil { menu.updateVisibleMenuPosition(animated: false) }
+  }
+
   private func showMenu() {
     guard let selection = text.selection, let host else { return }
     let rect = text.firstRect(for: selection)
@@ -368,6 +378,11 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     default:
       return true
     }
+  }
+
+  func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    if recognizer === doubleTap, touch.tapCount == 1 { firstTap = touch.location(in: text) }
+    return true
   }
 
   func gestureRecognizer(

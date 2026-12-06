@@ -61,11 +61,6 @@ public final class KeyInputView: UIView, UIKeyInput {
     return true
   }
 
-  /** Raises the keyboard only once `other` fails, as a tap that may begin a double tap waits. */
-  public func waits(for other: UIGestureRecognizer) {
-    tap.require(toFail: other)
-  }
-
   @objc private func tapped() {
     if takesTap() { raise() }
   }

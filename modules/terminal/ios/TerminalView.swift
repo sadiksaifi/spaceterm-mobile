@@ -49,7 +49,11 @@ final class TerminalView: ExpoView {
   private let scroll = TerminalScroll()
   private let swipe = TerminalSwipe()
   private let selection = TextSelection()
+  /** Where the keyboard's top is, moving with it as it slides. */
   private let keyboardEdge = UIView()
+  /** Moves the lines along with the keyboard as it slides, from where its top `slideEdge` was. */
+  private var keyboardSlide: CADisplayLink?
+  private var slideEdge: CGFloat = 0
   /**
    * The last touch stopped a glide, or came with a Selection or the edit menu, so it raises no
    * keyboard, as a tap on a gliding list opens nothing and a tap away from selected text only
@@ -127,7 +131,6 @@ final class TerminalView: ExpoView {
       self?.terminal?.send(typed: typed)
     }
     input.takesTap = { [weak self] in !(self?.tapTaken ?? false) }
-    input.waits(for: selection.doubleTap)
     addSubview(input)
     swipe.rowHeight = { [weak self] in self?.canvas.metrics.height ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
@@ -162,14 +165,47 @@ final class TerminalView: ExpoView {
   }
 
   override func layoutSubviews() {
+    let line = scroll.top
+    let edge = keyboardEdge.layer.presentation()?.frame.minY ?? keyboardEdge.frame.minY
     super.layoutSubviews()
     // The keyboard covers the grid's bottom rows rather than resize it: a shell redraws its prompt
     // on every resize. The rows shown stay clear of it, as of the bar.
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
     var shown = inset
     shown.bottom = max(inset.bottom, keyboard > 0 ? keyboard + gap : 0)
-    scroll.inset = shown
-    scroll.layout()
+    let moved = shown.bottom != scroll.inset.bottom
+    // The lines go with the keyboard frame by frame, rather than as the scroll view's bounds.
+    UIView.performWithoutAnimation {
+      scroll.inset = shown
+      scroll.layout()
+    }
+    // A keyboard that slides in or out takes the lines with it, as it does a text view's.
+    if moved, keyboardEdge.layer.animationKeys()?.isEmpty == false {
+      slideEdge = edge
+      scroll.slide(from: line)
+      if keyboardSlide == nil {
+        let link = CADisplayLink(target: self, selector: #selector(keyboardSlid))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        keyboardSlide = link
+      }
+    }
+  }
+
+  @objc private func keyboardSlid() {
+    let layer = keyboardEdge.layer
+    let end = keyboardEdge.frame.minY
+    let now = layer.presentation()?.frame.minY ?? end
+    let span = end - slideEdge
+    let done = layer.animationKeys()?.isEmpty ?? true
+    scroll.slide(done || span == 0 ? 1 : Double((now - slideEdge) / span))
+    selection.follow()
+    if done { stopKeyboardSlide() }
+  }
+
+  private func stopKeyboardSlide() {
+    keyboardSlide?.invalidate()
+    keyboardSlide = nil
   }
 
   override func didMoveToWindow() {
@@ -202,6 +238,7 @@ final class TerminalView: ExpoView {
   }
 
   private func close() {
+    stopKeyboardSlide()
     swipe.stop()
     terminal?.release()
     terminal = nil

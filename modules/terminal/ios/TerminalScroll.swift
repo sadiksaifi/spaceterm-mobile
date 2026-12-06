@@ -39,6 +39,10 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   private var kept: [CGFloat]?
   /** The offset is being set here, not by the person. */
   private var placing = false
+  /**
+   * The line at the view's top a slide started from, the one it ends at, and how far along it is.
+   */
+  private var sliding: (from: Double, to: Double, fraction: Double)?
 
   override init() {
     super.init()
@@ -79,6 +83,7 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     let previous = screen
     screen = next
     guard let next else {
+      sliding = nil
       serial = 0
       sent = nil
       kept = nil
@@ -95,6 +100,7 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
       kept = nil
     }
     if moving {
+      sliding = nil
       resize()
       request()
     } else {
@@ -107,6 +113,35 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     view.verticalScrollIndicatorInsets = UIEdgeInsets(
       top: inset.top, left: 0, bottom: inset.bottom, right: 0)
     if moving { resize() } else { settle() }
+  }
+
+  /**
+   * Slides the lines from line `line` at the view's top to where the view has them now, as the
+   * keyboard moves them, so they go with it. `slide(_:)` moves them along.
+   */
+  func slide(from line: Double) {
+    // A slide on its way starts again, toward where it was going.
+    let end = sliding?.to ?? top
+    sliding = nil
+    guard abs(end - line) * rowHeight >= 0.5 else { return move(to: offset(of: end)) }
+    sliding = (line, end, 0)
+    slide(0)
+  }
+
+  /** Moves a slide `fraction` of the way, from 0 to 1, where it ends. */
+  func slide(_ fraction: Double) {
+    guard let sliding, !moving else {
+      self.sliding = nil
+      return
+    }
+    self.sliding = fraction < 1 ? (sliding.from, sliding.to, fraction) : nil
+    // Past the content's end at times: the keyboard going down shortens it at once.
+    place(offset(of: sliding.from + (sliding.to - sliding.from) * min(max(fraction, 0), 1)))
+  }
+
+  /** The line at the view's top, fractions included. */
+  var top: Double {
+    Double(base) + Double(view.contentOffset.y / rowHeight)
   }
 
   // MARK: The scroll view's moves
@@ -130,11 +165,6 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
 
   // MARK: Where the view is
 
-  /** The line at the view's top, fractions included. */
-  private var top: Double {
-    Double(base) + Double(view.contentOffset.y / rowHeight)
-  }
-
   /** The rows that fit whole between the insets. */
   private var fits: Int {
     max(1, Int((view.bounds.height - inset.top - inset.bottom) / rowHeight))
@@ -145,6 +175,16 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
    * way there. A view that follows the screen keeps the cursor's row in view.
    */
   private func settle() {
+    // A slide on its way settles from where it ends, then goes on toward where the view now does.
+    guard let sliding else { return arrive() }
+    move(to: offset(of: sliding.to))
+    arrive()
+    self.sliding = (sliding.from, top, sliding.fraction)
+    slide(sliding.fraction)
+  }
+
+  /** Settles the view where it ends up, past any slide. */
+  private func arrive() {
     guard let screen else { return }
     let place = screen.place
     if base != place.oldest {
@@ -225,7 +265,11 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   private func move(to offset: CGFloat) {
     let lowest = -view.contentInset.top
     let highest = max(lowest, view.contentSize.height - view.bounds.height)
-    let offset = min(max(offset, lowest), highest)
+    place(min(max(offset, lowest), highest))
+  }
+
+  /** Puts the view at `offset`, wherever that is. */
+  private func place(_ offset: CGFloat) {
     guard view.contentOffset.y != offset else {
       onTop?(top)
       return

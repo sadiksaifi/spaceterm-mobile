@@ -210,6 +210,13 @@ impl Machines {
     /// this device. Open one per process: two would write the same file.
     #[uniffi::constructor]
     pub fn new(directory: String, device_name: String, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
+        // A connection wakes its I/O thread through a socket pair whose reading end goes with the
+        // connection, so a wake after it ended writes to a closed socket. A Rust program ignores
+        // the signal that raises; an app does not unless told, and would end at once.
+        // SAFETY: setting a signal's disposition to ignore touches no memory of this program.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        }
         let directory = PathBuf::from(directory);
         let records = Arc::new(PrivateRecordFile::new(directory.clone()));
         if !records.exists() {

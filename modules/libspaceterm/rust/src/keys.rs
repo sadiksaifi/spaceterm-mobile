@@ -284,7 +284,13 @@ impl Typed {
     /// The key events or paste a terminal sends for it.
     pub(crate) fn wire(&self) -> Wire {
         match &self.typing {
-            Typing::Keys(strokes) => Wire::Keys(strokes.iter().flat_map(stroke_keys).collect()),
+            Typing::Keys(strokes) => Wire::Keys(
+                strokes
+                    .iter()
+                    .flat_map(stroke_keys)
+                    .flat_map(pressed_and_released)
+                    .collect(),
+            ),
             Typing::Paste(text) => Wire::Paste(text.clone()),
         }
     }
@@ -466,6 +472,9 @@ fn bits(held: Held) -> u16 {
     bits
 }
 
+/// libghostty's action for a key going up. 0 is a press.
+const RELEASE: u8 = 2;
+
 fn key_event(physical: u32, logical: &str, modifiers: u16) -> pane::Key {
     pane::Key {
         physical,
@@ -478,6 +487,20 @@ fn key_event(physical: u32, logical: &str, modifiers: u16) -> pane::Key {
         // Option is the terminal's Meta on this device: see `Modifier::Option`.
         option_as_alt: true,
     }
+}
+
+/// A key down, then up, as a tap is. A program that hears releases otherwise holds the key down
+/// for good. Typed text has no key to release.
+fn pressed_and_released(key: pane::Key) -> Vec<pane::Key> {
+    if key.physical == 0 {
+        return vec![key];
+    }
+    let release = pane::Key {
+        action: RELEASE,
+        text: None,
+        ..key.clone()
+    };
+    vec![key, release]
 }
 
 /// Text as typed, which the Machine turns into the keys that type it.
@@ -766,11 +789,12 @@ mod tests {
         assert_eq!(keys.latches().control, Latch::Off);
     }
 
-    /// One key event as the test reads it: physical key, logical key, text and modifiers.
+    /// The pressed keys as the test reads them: physical key, logical key, text and modifiers.
     fn events(typed: &Typed) -> Vec<(u32, String, Option<String>, u16)> {
         match typed.wire() {
             Wire::Keys(keys) => keys
                 .into_iter()
+                .filter(|key| key.action == 0)
                 .map(|key| (key.physical, key.logical, key.text, key.modifiers))
                 .collect(),
             Wire::Paste(text) => panic!("a paste of {text:?}"),
@@ -848,5 +872,30 @@ mod tests {
             panic!("a paste was keys");
         };
         assert_eq!(text, "ls[201~\rrm\r");
+    }
+
+    #[test]
+    fn a_program_that_hears_releases_hears_each_key_go_up_after_it_goes_down() {
+        let keys = KeyInput::new();
+        let actions = |typed: Arc<Typed>| match typed.wire() {
+            Wire::Keys(keys) => keys
+                .into_iter()
+                .map(|key| (key.physical, key.action, key.text, key.modifiers))
+                .collect::<Vec<_>>(),
+            Wire::Paste(text) => panic!("a paste of {text:?}"),
+        };
+        keys.tap(Modifier::Control);
+        let mut sent = actions(keys.type_text("c".into()));
+        sent.extend(actions(keys.type_text("é".into())));
+        // libghostty's actions: 0 a press, 2 a release, which carries no text. Typed text has no
+        // key to release.
+        assert_eq!(
+            sent,
+            [
+                (22, 0, None, 4),
+                (22, 2, None, 4),
+                (0, 0, Some("é".to_owned()), 0),
+            ]
+        );
     }
 }

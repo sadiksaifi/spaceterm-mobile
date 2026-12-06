@@ -193,11 +193,18 @@ public final class KeyInputView: UIView, UIKeyInput {
     guard held.control else { return nil }
     // The control character the layout made, as Control-Shift-/ makes 0x7f from ?, as the
     // character Control makes it from, so Control-J stays a line feed rather than Return; otherwise
-    // the key's own character. The encoder applies Control to either.
+    // the key's own character. The encoder applies Control to either. A letter is lowercase, as an
+    // uppercase one means Shift, which Control-Shift-C, unlike Control-C, interrupts nothing with.
     let made = key.characters.unicodeScalars
     let text: String
     if made.count == 1, let byte = made.first?.value, byte < 0x20 || byte == 0x7f {
-      text = byte == 0x7f ? "?" : String(UnicodeScalar(UInt8(byte + 0x40)))
+      text =
+        switch byte {
+        case 0x7f: "?"
+        case 0: " "
+        case 0x01...0x1a: String(UnicodeScalar(UInt8(byte + 0x60)))
+        default: String(UnicodeScalar(UInt8(byte + 0x40)))
+        }
     } else {
       text = key.charactersIgnoringModifiers
     }

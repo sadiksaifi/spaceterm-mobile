@@ -1,12 +1,14 @@
-//! This device's reading of a Pane: its Scrollback Cache, how far back it shows, and where a
-//! swipe goes. A swipe moves the view through history, which costs no round trip within cached
-//! rows, unless the program asked for the wheel: then it goes to the program, as Desktop's wheel
-//! does.
-use super::draw::{self, TerminalScreen};
+//! This device's reading of a Pane: its Scrollback Cache, where the view is, and where a swipe
+//! goes. The view moves through history with no round trip within cached rows, unless the program
+//! asked for the wheel: then a swipe goes to the program, as Desktop's wheel does.
+//!
+//! The platform scrolls point by point, so a screen carries the lines around the view as well:
+//! a screen's worth above and below it, drawn before the finger gets there.
+use super::draw::{Painter, TerminalCursor, TerminalLine};
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::pane::{PresentationStyle, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
-use spaceterm_protocol::protocol::screen::{Colors, Geometry, Modes};
+use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
 use spaceterm_terminal_client::screen::DecodedScreen;
 use spaceterm_terminal_client::scrollback::{self, PageRequest, Scrollback};
 use spaceterm_terminal_client::snapshot::{PresentationGeneration, ScreenSnapshot, ScreenState};
@@ -14,6 +16,48 @@ use std::sync::Arc;
 
 /// The most wheel steps one message carries: the Machine refuses more.
 const MAX_WHEEL_STEPS: i32 = 100;
+
+/// The lines to draw, `columns` wide, from line `first`: a window around the view. Lines count
+/// within one history epoch, oldest first, and the screen's rows follow its history.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalScreen {
+    pub columns: u16,
+    /// The screen's rows.
+    pub rows: u16,
+    /// What every cell without a background of its own shows. Colors are `0xRRGGBBAA`.
+    pub background: u32,
+    pub first: u64,
+    pub lines: Vec<TerminalLine>,
+    pub cursor: Option<TerminalCursor>,
+    pub place: TerminalPlace,
+}
+
+/// Where the view is among the Session's lines, and what a swipe moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalPlace {
+    /// Lines are numbered anew in each epoch, as when the Session's history is cleared.
+    pub epoch: u64,
+    /// The oldest line the view can show.
+    pub oldest: u64,
+    /// The line of the screen's top row.
+    pub screen: u64,
+    /// The line at the view's top: `screen` while the view follows the screen.
+    pub top: u64,
+    /// The last scroll applied, as `PaneTerminal::scroll` numbered it.
+    pub scroll: u64,
+    pub swipes: Swipes,
+}
+
+/// What a vertical swipe on the terminal moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Swipes {
+    /// The view, through history.
+    History,
+    /// The program, which asked for the wheel.
+    Program,
+    /// Nothing: the alternate screen has no history, and its program asked for no wheel.
+    Nothing,
+}
 
 /// Where a swipe of the terminal is in its course.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -23,19 +67,10 @@ pub enum SwipePhase {
     Moved,
     /// The finger lifted.
     Ended,
-    /// The view coasts on after the finger lifted.
+    /// The swipe coasts on after the finger lifted.
     CoastBegan,
     Coasted,
     CoastEnded,
-}
-
-/// What a swipe came to.
-pub(crate) enum Swiped {
-    /// The view moved through history: present it again.
-    Read,
-    /// The program asked for the wheel: send it this.
-    Program(Wheel),
-    Nothing,
 }
 
 /// The last frame's state that drawing and the wheel need beyond its rows.
@@ -43,15 +78,26 @@ struct Frame {
     colors: Colors,
     modes: Modes,
     geometry: Geometry,
+    history: History,
     /// The Machine's generation of the screen, which a wheel names.
     generation: u64,
+}
+
+/// Rows the view would show from some line, and how far that is behind the screen.
+struct Shown {
+    screen: Arc<ScreenSnapshot<Hyperlink>>,
+    behind: u64,
 }
 
 #[derive(Default)]
 pub(crate) struct Reading {
     scrollback: Scrollback<ScreenSnapshot<Hyperlink>>,
     frame: Option<Frame>,
+    /// The last frame's screen, whose cursor shows wherever the view is.
+    screen: Option<Arc<ScreenSnapshot<Hyperlink>>>,
     presented: PresentationGeneration,
+    /// The last scroll applied.
+    scrolled: u64,
 }
 
 impl Reading {
@@ -65,53 +111,56 @@ impl Reading {
     /// Takes a newly decoded frame.
     pub(crate) fn frame(&mut self, decoded: &DecodedScreen<Hyperlink>) {
         self.presented = self.presented.next();
-        self.scrollback
-            .screen(Arc::new(snapshot(decoded, self.presented)));
+        let screen = Arc::new(snapshot(decoded, self.presented));
+        self.scrollback.screen(Arc::clone(&screen));
+        self.screen = Some(screen);
         self.frame = Some(Frame {
             colors: decoded.colors.clone(),
             modes: decoded.modes,
             geometry: decoded.geometry,
+            history: decoded.history,
             generation: decoded.generation,
         });
     }
 
-    /// A swipe of `rows`, positive toward older rows, with the finger at `at`, in cells from the
-    /// grid's top-left.
-    pub(crate) fn swipe(&mut self, rows: i32, phase: SwipePhase, at: (f32, f32)) -> Swiped {
+    /// A swipe of `rows` for the program, positive toward older rows, with the finger at `at`,
+    /// in cells from the grid's top-left. `None` when the program did not ask for the wheel.
+    pub(crate) fn swipe(&self, rows: i32, phase: SwipePhase, at: (f32, f32)) -> Option<Wheel> {
+        let frame = self.frame.as_ref()?;
+        if swipes(frame.modes) != Swipes::Program {
+            return None;
+        }
+        let (cell_width, cell_height) = frame.geometry.cell_pixels.unwrap_or((8, 16));
+        let width = f32::from(frame.geometry.columns) * f32::from(cell_width);
+        let height = f32::from(frame.geometry.rows) * f32::from(cell_height);
+        Some(Wheel {
+            screen_generation: frame.generation,
+            horizontal_steps: 0,
+            vertical_steps: rows.clamp(-MAX_WHEEL_STEPS, MAX_WHEEL_STEPS),
+            phase: match phase {
+                SwipePhase::Began => WheelPhase::GestureStarted,
+                SwipePhase::Moved => WheelPhase::GestureChanged,
+                SwipePhase::Ended => WheelPhase::GestureEnded,
+                SwipePhase::CoastBegan => WheelPhase::MomentumStarted,
+                SwipePhase::Coasted => WheelPhase::MomentumChanged,
+                SwipePhase::CoastEnded => WheelPhase::MomentumEnded,
+            },
+            x: (at.0 * f32::from(cell_width)).clamp(0.0, (width - 1.0).max(0.0)),
+            y: (at.1 * f32::from(cell_height)).clamp(0.0, (height - 1.0).max(0.0)),
+            modifiers: 0,
+            shift_selection: false,
+        })
+    }
+
+    /// Moves the view to start at line `line`, or to follow the screen from the screen's line on.
+    /// `serial` numbers the move, which the next screen tells. Whether the view moved.
+    pub(crate) fn scroll(&mut self, line: u64, serial: u64) -> bool {
+        self.scrolled = serial;
         let Some(frame) = &self.frame else {
-            return Swiped::Nothing;
+            return false;
         };
-        let modes = frame.modes;
-        // A program that reports the mouse takes the wheel; on the alternate screen, which has no
-        // Scrollback, one that asked for alternate scrolling takes it as arrow keys.
-        let program = modes.mouse_tracking || modes.alternate_screen && modes.alternate_scroll;
-        if program {
-            let (cell_width, cell_height) = frame.geometry.cell_pixels.unwrap_or((8, 16));
-            let width = f32::from(frame.geometry.columns) * f32::from(cell_width);
-            let height = f32::from(frame.geometry.rows) * f32::from(cell_height);
-            return Swiped::Program(Wheel {
-                screen_generation: frame.generation,
-                horizontal_steps: 0,
-                vertical_steps: rows.clamp(-MAX_WHEEL_STEPS, MAX_WHEEL_STEPS),
-                phase: match phase {
-                    SwipePhase::Began => WheelPhase::GestureStarted,
-                    SwipePhase::Moved => WheelPhase::GestureChanged,
-                    SwipePhase::Ended => WheelPhase::GestureEnded,
-                    SwipePhase::CoastBegan => WheelPhase::MomentumStarted,
-                    SwipePhase::Coasted => WheelPhase::MomentumChanged,
-                    SwipePhase::CoastEnded => WheelPhase::MomentumEnded,
-                },
-                x: (at.0 * f32::from(cell_width)).clamp(0.0, (width - 1.0).max(0.0)),
-                y: (at.1 * f32::from(cell_height)).clamp(0.0, (height - 1.0).max(0.0)),
-                modifiers: 0,
-                shift_selection: false,
-            });
-        }
-        if self.scrollback.wheel(rows) {
-            Swiped::Read
-        } else {
-            Swiped::Nothing
-        }
+        let oldest = frame.history.oldest;
+        self.scrollback.scroll_to(line.saturating_sub(oldest))
     }
 
     /// Returns the view to the screen, as typing does. Whether it moved.
@@ -140,18 +189,89 @@ impl Reading {
         self.scrollback.page(request, decoded);
     }
 
-    /// The screen to draw: the view's rows, in `theme`.
+    /// The lines to draw in `theme`: the view's, and a screen's worth above and below it.
     pub(crate) fn present(&mut self, theme: &PresentationStyle) -> Option<TerminalScreen> {
         let frame = self.frame.as_ref()?;
+        let painter = Painter::new(&frame.colors, frame.modes.reversed, theme);
+        let (columns, rows) = (frame.geometry.columns, frame.geometry.rows);
+        let history = frame.history;
+        let swipes = swipes(frame.modes);
+        // The alternate screen has no history.
+        let oldest = if frame.modes.alternate_screen {
+            history.total
+        } else {
+            history.oldest
+        };
+        let screen = Arc::clone(self.screen.as_ref()?);
+        let view = self.shown(None)?;
+        let top = history.total.saturating_sub(view.behind);
+        let height = u64::from(rows);
+        let first = top.saturating_sub(height).max(oldest);
+        let end = top.saturating_add(height * 2).min(history.total + height);
+        let mut lines = Vec::new();
+        if first < top {
+            let above = self.shown(Some(first - oldest))?;
+            let count = usize::try_from(top - first).unwrap_or(usize::MAX);
+            let rows = above.screen.state.rows.iter().take(count);
+            lines.extend(rows.map(|row| painter.line(row)));
+        }
+        lines.extend(view.screen.state.rows.iter().map(|row| painter.line(row)));
+        let below = top + height;
+        if below < end {
+            // From a line on the screen, the view shows the screen's rows.
+            let shown = self.shown(Some(below - oldest))?;
+            let start = history.total.saturating_sub(shown.behind);
+            let skip = usize::try_from(below - start).unwrap_or(usize::MAX);
+            let count = usize::try_from(end - below).unwrap_or(usize::MAX);
+            let rows = shown.screen.state.rows.iter().skip(skip).take(count);
+            lines.extend(rows.map(|row| painter.line(row)));
+        }
+        if first < top || below < end {
+            // Back to the view.
+            self.scrollback.scroll_to(top - oldest);
+        }
+        Some(TerminalScreen {
+            columns,
+            rows,
+            background: painter.background(),
+            first,
+            lines,
+            cursor: painter.cursor(&screen, history.total),
+            place: TerminalPlace {
+                epoch: history.epoch,
+                oldest,
+                screen: history.total,
+                top,
+                scroll: self.scrolled,
+                swipes,
+            },
+        })
+    }
+
+    /// The rows the view shows `offset` rows below the oldest line, or where it is.
+    fn shown(&mut self, offset: Option<u64>) -> Option<Shown> {
+        if let Some(offset) = offset {
+            self.scrollback.scroll_to(offset);
+        }
         self.presented = self.presented.next();
         let presented = self.scrollback.present(self.presented)?;
-        Some(draw::draw(
-            &presented.screen,
-            &frame.colors,
-            frame.modes.reversed,
-            theme,
-            presented.scrolled_rows > 0,
-        ))
+        Some(Shown {
+            screen: presented.screen,
+            behind: presented.scrolled_rows,
+        })
+    }
+}
+
+/// What a swipe moves in `modes`. A program that reports the mouse takes the wheel; on the
+/// alternate screen, which has no Scrollback, one that asked for alternate scrolling takes it as
+/// arrow keys.
+fn swipes(modes: Modes) -> Swipes {
+    if modes.mouse_tracking || modes.alternate_screen && modes.alternate_scroll {
+        Swipes::Program
+    } else if modes.alternate_screen {
+        Swipes::Nothing
+    } else {
+        Swipes::History
     }
 }
 
@@ -173,7 +293,7 @@ pub(crate) fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spaceterm_protocol::protocol::screen::{Cursor, History, ScreenUpdate};
+    use spaceterm_protocol::protocol::screen::{Cursor, ScreenUpdate};
     use spaceterm_terminal_client::screen::ScreenDecoder;
 
     /// A reading of a 10x4 screen with 5000 rows of history above it, in `modes`.
@@ -213,20 +333,47 @@ mod tests {
         reading
     }
 
-    #[test]
-    fn a_swipe_on_the_shell_reads_history_and_typing_returns_to_the_screen() {
-        let mut reading = reading(Modes::default());
-        // The rows just above the screen, asked for once attached.
-        reading.requests();
+    fn theme() -> PresentationStyle {
+        PresentationStyle {
+            light: false,
+            foreground: [0xff; 3],
+            background: [0; 3],
+            palette: [[0x80; 3]; 16],
+            cursor: [0xff; 3],
+            cursor_text: None,
+            bold_as_bright: false,
+        }
+    }
 
-        assert!(matches!(
-            reading.swipe(3000, SwipePhase::Moved, (0.0, 0.0)),
-            Swiped::Read
-        ));
-        // The rows the view moved to are asked for.
-        assert!(!reading.requests().is_empty());
+    /// The lines a screen of `reading` carries, and the line at its view's top.
+    fn window(reading: &mut Reading) -> (std::ops::Range<u64>, u64, u64) {
+        let screen = reading.present(&theme()).unwrap();
+        let first = screen.first;
+        let lines = first..first + screen.lines.len() as u64;
+        (lines, screen.place.top, screen.place.scroll)
+    }
+
+    #[test]
+    fn a_screen_carries_a_screen_of_lines_either_side_of_the_view_wherever_it_is() {
+        let mut reading = reading(Modes::default());
+        // Following, the screen's rows at 5000 and the history above them.
+        assert_eq!(window(&mut reading), (4996..5004, 5000, 0));
+
+        assert!(reading.scroll(3000, 1));
+        assert_eq!(window(&mut reading), (2996..3008, 3000, 1));
+        // Presenting leaves the view where it was.
+        assert_eq!(window(&mut reading), (2996..3008, 3000, 1));
+
+        // A view near the screen shows the screen's rows below it.
+        assert!(reading.scroll(4998, 2));
+        assert_eq!(window(&mut reading), (4994..5004, 4998, 2));
+
+        // From the screen's line on, the view follows the screen; typing returns it there too.
+        assert!(reading.scroll(9000, 3));
+        assert_eq!(window(&mut reading), (4996..5004, 5000, 3));
+        assert!(reading.scroll(10, 4));
         assert!(reading.follow());
-        assert!(!reading.follow());
+        assert_eq!(window(&mut reading), (4996..5004, 5000, 4));
     }
 
     #[test]
@@ -237,9 +384,7 @@ mod tests {
         };
         let mut reading = reading(modes);
 
-        let Swiped::Program(wheel) = reading.swipe(250, SwipePhase::Began, (2.5, 1.0)) else {
-            panic!("the swipe did not reach the program");
-        };
+        let wheel = reading.swipe(250, SwipePhase::Began, (2.5, 1.0)).unwrap();
         assert_eq!(
             (
                 wheel.screen_generation,
@@ -250,6 +395,10 @@ mod tests {
             (7, 100, 20.0, 16.0)
         );
         assert!(matches!(wheel.phase, WheelPhase::GestureStarted));
+        assert_eq!(
+            reading.present(&theme()).unwrap().place.swipes,
+            Swipes::Program
+        );
     }
 
     #[test]
@@ -258,17 +407,22 @@ mod tests {
             alternate_screen: true,
             ..Modes::default()
         };
-        assert!(matches!(
-            reading(alternate).swipe(3, SwipePhase::Moved, (0.0, 0.0)),
-            Swiped::Nothing
-        ));
+        let mut plain = reading(alternate);
+        assert!(plain.swipe(3, SwipePhase::Moved, (0.0, 0.0)).is_none());
+        let screen = plain.present(&theme()).unwrap();
+        assert_eq!(
+            (screen.first, screen.lines.len(), screen.place.oldest),
+            (5000, 4, 5000)
+        );
+        assert_eq!(screen.place.swipes, Swipes::Nothing);
         let scrolled = Modes {
             alternate_scroll: true,
             ..alternate
         };
-        assert!(matches!(
-            reading(scrolled).swipe(3, SwipePhase::Moved, (0.0, 0.0)),
-            Swiped::Program(_)
-        ));
+        assert!(
+            reading(scrolled)
+                .swipe(3, SwipePhase::Moved, (0.0, 0.0))
+                .is_some()
+        );
     }
 }

@@ -8,8 +8,7 @@
 mod draw;
 mod reading;
 
-use draw::TerminalScreen;
-use reading::{Reading, SwipePhase, Swiped};
+use reading::{Reading, SwipePhase, TerminalScreen};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
@@ -165,13 +164,21 @@ impl PaneTerminal {
         self.shared.inbox.push(Event::Follow);
     }
 
-    /// A swipe of `rows`, positive toward older rows, with the finger at `column` and `row`, in
-    /// cells from the grid's top-left. It moves the view through history, or reaches the program
-    /// when it asked for the wheel. Either makes this device the Active Client.
+    /// A swipe of `rows` for the program that asked for the wheel, positive toward older rows,
+    /// with the finger at `column` and `row`, in cells from the grid's top-left.
     pub fn swipe(&self, rows: i32, phase: SwipePhase, column: f32, row: f32) {
         self.shared
             .inbox
             .push(Event::Swipe(rows, phase, (column, row)));
+    }
+
+    /// Moves the view to start at line `line` of the screen's `place`, or to follow the screen
+    /// from the screen's line on. `serial` numbers the move: the screens after it tell the last
+    /// applied. Scrolling makes this device the Active Client. Of moves that come faster than the
+    /// worker, only the last is made.
+    pub fn scroll(&self, line: u64, serial: u64) {
+        self.shared.lock().scroll = Some((line, serial));
+        self.shared.inbox.push(Event::Scroll);
     }
 
     /// A touch on the terminal makes this device the Active Client, so the Session takes its
@@ -325,6 +332,7 @@ pub(crate) fn open(
             asks: 0,
             screen: None,
             state: TerminalState::Connecting,
+            scroll: None,
         }),
     });
     // A change to the Machine's connection or Inventory wakes a terminal waiting for one.
@@ -378,6 +386,8 @@ struct View {
     asks: u64,
     screen: Option<TerminalScreen>,
     state: TerminalState,
+    /// The latest scroll the worker has yet to make: the line and its serial.
+    scroll: Option<(u64, u64)>,
 }
 
 /// A paste the Machine holds for the person to confirm.
@@ -492,6 +502,8 @@ enum Event {
     /// The answer to a page of history claim `claim` asked for.
     Page(u64, PageRequest, Option<Page>),
     Swipe(i32, SwipePhase, (f32, f32)),
+    /// The platform moved the view: see `View::scroll`.
+    Scroll,
     Touched,
     /// Something was typed: the view returns to the screen.
     Follow,
@@ -758,12 +770,7 @@ fn live(
             }
             Some(Event::Swipe(rows, phase, at)) => {
                 match reading.swipe(rows, phase, at) {
-                    Swiped::Read => {
-                        activate();
-                        show(shared, reading);
-                        ask_pages(shared, &channel, claim, reading);
-                    }
-                    Swiped::Program(wheel) => {
+                    Some(wheel) => {
                         if channel
                             .input(FOCUS, vec![InputEvent::Wheel(wheel)])
                             .is_err()
@@ -771,7 +778,18 @@ fn live(
                             shared.lock().forget_unsent();
                         }
                     }
-                    Swiped::Nothing => activate(),
+                    None => activate(),
+                }
+                continue;
+            }
+            Some(Event::Scroll) => {
+                activate();
+                let scroll = shared.lock().scroll.take();
+                if let Some((line, serial)) = scroll {
+                    // Shown even where the view stays, so the platform learns its move was made.
+                    reading.scroll(line, serial);
+                    show(shared, reading);
+                    ask_pages(shared, &channel, claim, reading);
                 }
                 continue;
             }

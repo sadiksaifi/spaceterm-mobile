@@ -1,5 +1,5 @@
-//! A decoded screen as the platform draws it: each row's backgrounds, text and lines in cell
-//! columns, with every color resolved.
+//! Rows as the platform draws them: each row's backgrounds, text and lines in cell columns, with
+//! every color resolved.
 use spaceterm_protocol::pane::PresentationStyle;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::protocol::screen::Colors as SessionColors;
@@ -11,19 +11,6 @@ use spaceterm_terminal_client::snapshot::{
     CellSemanticSnapshot, CellSnapshot, CursorShapeSnapshot, ScreenSnapshot, TerminalColor,
     TerminalUnderlineSnapshot,
 };
-
-/// A terminal's screen, top-left first, `columns` by `rows` cells. Colors are `0xRRGGBBAA`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct TerminalScreen {
-    pub columns: u16,
-    pub rows: u16,
-    /// What every cell without a background of its own shows.
-    pub background: u32,
-    pub lines: Vec<TerminalLine>,
-    pub cursor: Option<TerminalCursor>,
-    /// The rows are history this device scrolled back to, not the live screen's.
-    pub scrolled: bool,
-}
 
 /// One row. Draw its backgrounds, then its underlines and overlines, then its text, then its
 /// strikethroughs.
@@ -79,10 +66,11 @@ pub enum CursorShape {
     HollowBlock,
 }
 
-/// The cursor, `width` cells wide. A block cursor shows `text`, the cell's, in `text_color`.
+/// The cursor on line `line`, `width` cells wide. A block cursor shows `text`, the cell's, in
+/// `text_color`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TerminalCursor {
-    pub row: u16,
+    pub line: u64,
     pub column: u16,
     pub width: u16,
     pub shape: CursorShape,
@@ -93,83 +81,102 @@ pub struct TerminalCursor {
     pub italic: bool,
 }
 
-/// `screen` as the platform draws it in `theme`, this device's Terminal Theme. `session` is the
-/// Session's colors, those of the client that set its theme last, so a color only shows from
-/// them where a program chose it. `reversed` is the program's reverse video.
-pub(crate) fn draw(
-    screen: &ScreenSnapshot<Hyperlink>,
-    session: &SessionColors,
+/// Draws rows in `theme`, this device's Terminal Theme. `session` is the Session's colors, those of
+/// the client that set its theme last, so a color only shows from them where a program chose it.
+/// `reversed` is the program's reverse video.
+pub(crate) struct Painter {
+    palette: [Color; 256],
+    overrides: [bool; 256],
+    foreground: Color,
+    background: Color,
+    foreground_overridden: bool,
     reversed: bool,
-    theme: &PresentationStyle,
-    scrolled: bool,
-) -> TerminalScreen {
-    let rgba = |[r, g, b]: [u8; 3]| Color { r, g, b, a: 255 };
-    let mut overrides = [false; 256];
-    for (index, overridden) in overrides.iter_mut().enumerate() {
-        *overridden = session.palette_overrides[index / 64] & (1 << (index % 64)) != 0;
+    cursor: Color,
+    cursor_text: Color,
+}
+
+impl Painter {
+    pub(crate) fn new(session: &SessionColors, reversed: bool, theme: &PresentationStyle) -> Self {
+        let rgba = |[r, g, b]: [u8; 3]| Color { r, g, b, a: 255 };
+        let mut overrides = [false; 256];
+        for (index, overridden) in overrides.iter_mut().enumerate() {
+            *overridden = session.palette_overrides[index / 64] & (1 << (index % 64)) != 0;
+        }
+        let mut palette = [rgba([0; 3]); 256];
+        for (index, slot) in palette.iter_mut().enumerate() {
+            let own = theme.palette.get(index).filter(|_| !overrides[index]);
+            *slot = rgba(*own.or(session.palette.get(index)).unwrap_or(&[0; 3]));
+        }
+        let chosen = |overridden: bool, session: [u8; 3], own: [u8; 3]| {
+            rgba(if overridden { session } else { own })
+        };
+        Self {
+            palette,
+            overrides,
+            foreground: chosen(
+                session.foreground_overridden,
+                session.foreground,
+                theme.foreground,
+            ),
+            background: chosen(
+                session.background_overridden,
+                session.background,
+                theme.background,
+            ),
+            foreground_overridden: session.foreground_overridden,
+            reversed,
+            cursor: chosen(session.cursor_overridden, session.cursor, theme.cursor),
+            cursor_text: chosen(
+                session.cursor_overridden,
+                session.cursor_text,
+                theme.cursor_text.unwrap_or(theme.background),
+            ),
+        }
     }
-    let mut palette = [rgba([0; 3]); 256];
-    for (index, slot) in palette.iter_mut().enumerate() {
-        let own = theme.palette.get(index).filter(|_| !overrides[index]);
-        *slot = rgba(*own.or(session.palette.get(index)).unwrap_or(&[0; 3]));
+
+    fn colors(&self) -> Colors<'_> {
+        let highlight = HighlightColors {
+            background: self.foreground,
+            foreground: Some(self.background),
+        };
+        Colors {
+            foreground: self.foreground,
+            background: self.background,
+            foreground_overridden: self.foreground_overridden,
+            palette: &self.palette,
+            palette_overrides: &self.overrides,
+            reversed: self.reversed,
+            bold_as_bright: false,
+            bright_foreground: self.foreground,
+            dim_foreground: half(self.foreground),
+            dim: std::array::from_fn(|index| half(self.palette[index])),
+            selection: highlight,
+            find_match: highlight,
+            active_match: highlight,
+        }
     }
-    let chosen = |overridden: bool, session: [u8; 3], own: [u8; 3]| {
-        rgba(if overridden { session } else { own })
-    };
-    let foreground = chosen(
-        session.foreground_overridden,
-        session.foreground,
-        theme.foreground,
-    );
-    let background = chosen(
-        session.background_overridden,
-        session.background,
-        theme.background,
-    );
-    let cursor_color = chosen(session.cursor_overridden, session.cursor, theme.cursor);
-    let cursor_text = chosen(
-        session.cursor_overridden,
-        session.cursor_text,
-        theme.cursor_text.unwrap_or(theme.background),
-    );
-    let highlight = HighlightColors {
-        background: foreground,
-        foreground: Some(background),
-    };
-    let colors = Colors {
-        foreground,
-        background,
-        foreground_overridden: session.foreground_overridden,
-        palette: &palette,
-        palette_overrides: &overrides,
-        reversed,
-        bold_as_bright: false,
-        bright_foreground: foreground,
-        dim_foreground: half(foreground),
-        dim: std::array::from_fn(|index| half(palette[index])),
-        selection: highlight,
-        find_match: highlight,
-        active_match: highlight,
-    };
-    let lines = screen
-        .state
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| line(row, &colors, index))
-        .collect();
-    TerminalScreen {
-        columns: screen.state.size.cols,
-        rows: screen.state.size.rows,
-        background: pack(colors.effective_background()),
-        lines,
-        cursor: cursor(screen, pack(cursor_color), pack(cursor_text)),
-        scrolled,
+
+    /// What every cell without a background of its own shows.
+    pub(crate) fn background(&self) -> u32 {
+        pack(self.colors().effective_background())
+    }
+
+    pub(crate) fn line(&self, row: &[CellSnapshot<Hyperlink>]) -> TerminalLine {
+        line(row, &self.colors())
+    }
+
+    /// The cursor of `screen`, whose top row is line `top`.
+    pub(crate) fn cursor(
+        &self,
+        screen: &ScreenSnapshot<Hyperlink>,
+        top: u64,
+    ) -> Option<TerminalCursor> {
+        cursor(screen, top, pack(self.cursor), pack(self.cursor_text))
     }
 }
 
-fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>, index: usize) -> TerminalLine {
-    let plan = render::plan_row(row.iter().map(cell), colors, index, &[]);
+fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>) -> TerminalLine {
+    let plan = render::plan_row(row.iter().map(cell), colors, 0, &[]);
     let span = |start: usize, len: usize, color: Color| CellSpan {
         start: column(start),
         len: column(len),
@@ -265,6 +272,7 @@ fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>, index: usize) -> T
 
 fn cursor(
     screen: &ScreenSnapshot<Hyperlink>,
+    top: u64,
     color: u32,
     text_color: u32,
 ) -> Option<TerminalCursor> {
@@ -275,7 +283,7 @@ fn cursor(
         .get(usize::from(position.row))
         .and_then(|row| row.get(usize::from(position.column)));
     Some(TerminalCursor {
-        row: position.row,
+        line: top + u64::from(position.row),
         column: position.column,
         width: u16::from(position.width_cells.max(1)),
         shape: match screen.cursor.shape {
@@ -408,11 +416,18 @@ mod tests {
         }
     }
 
-    fn keyframe(rows: Vec<Row>, cursor: Cursor) -> TerminalScreen {
+    /// A screen's rows and cursor as drawn, with what its cells show without a background.
+    struct Drawn {
+        background: u32,
+        lines: Vec<TerminalLine>,
+        cursor: Option<TerminalCursor>,
+    }
+
+    fn keyframe(rows: Vec<Row>, cursor: Cursor) -> Drawn {
         keyframe_in(rows, cursor, session_colors())
     }
 
-    fn keyframe_in(rows: Vec<Row>, cursor: Cursor, colors: WireColors) -> TerminalScreen {
+    fn keyframe_in(rows: Vec<Row>, cursor: Cursor, colors: WireColors) -> Drawn {
         let update = ScreenUpdate {
             cursor,
             geometry: Some(Geometry {
@@ -429,7 +444,17 @@ mod tests {
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
         let decoded = decoder.apply(1, None, update, |_| None).unwrap();
         let snapshot = super::super::reading::snapshot(decoded, Default::default());
-        draw(&snapshot, &decoded.colors, false, &theme(), false)
+        let painter = Painter::new(&decoded.colors, false, &theme());
+        Drawn {
+            background: painter.background(),
+            lines: snapshot
+                .state
+                .rows
+                .iter()
+                .map(|row| painter.line(row))
+                .collect(),
+            cursor: painter.cursor(&snapshot, 0),
+        }
     }
 
     #[test]
@@ -461,10 +486,7 @@ mod tests {
         };
         let screen = keyframe(vec![row], cursor);
 
-        assert_eq!(
-            (screen.columns, screen.rows, screen.background),
-            (10, 2, BLACK)
-        );
+        assert_eq!(screen.background, BLACK);
         let text = |column, text: &str, color, bold| TextRun {
             column,
             width: 2,
@@ -489,7 +511,7 @@ mod tests {
         assert_eq!(
             screen.cursor,
             Some(TerminalCursor {
-                row: 0,
+                line: 0,
                 column: 2,
                 width: 1,
                 shape: CursorShape::Block,

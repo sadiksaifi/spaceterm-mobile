@@ -8,6 +8,8 @@ import UIKit
  * pushes, and sends what is typed, all natively. The grid fills the view, so the Terminal Session
  * takes that size while this device is its Pane's Active Client. The keyboard covers its bottom
  * rows rather than resizing it, and the rows shown move to keep the cursor's above the keyboard.
+ * A vertical swipe scrolls through history as any iOS scroll view does, or goes to the program
+ * that asked for the wheel.
  */
 final class TerminalView: ExpoView {
   var machineId = ""
@@ -19,16 +21,30 @@ final class TerminalView: ExpoView {
     }
   }
   var fontSize: CGFloat = 13 {
-    didSet { if fontSize != oldValue { canvas.metrics = CellMetrics(size: fontSize) } }
+    didSet {
+      guard fontSize != oldValue else { return }
+      canvas.metrics = CellMetrics(size: fontSize)
+      scroll.rowHeight = canvas.metrics.height
+      scroll.layout()
+    }
   }
   var inset = UIEdgeInsets.zero {
-    didSet { if inset != oldValue { canvas.inset = inset } }
+    didSet {
+      guard inset != oldValue else { return }
+      canvas.inset = inset
+      scroll.inset = inset
+      scroll.layout()
+    }
   }
   var pasteText: PasteText?
 
   let input = KeyInputView()
   private let canvas = TerminalCanvas()
+  private let scroll = TerminalScroll()
   private let swipe = TerminalSwipe()
+  /** The last touch stopped a glide, so it raises no keyboard, as a tap on a gliding list
+   * opens nothing. */
+  private var stoppedGlide = false
   private var terminal: PaneTerminal?
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened: [String] = []
@@ -54,9 +70,24 @@ final class TerminalView: ExpoView {
       canvas.bottomAnchor.constraint(lessThanOrEqualTo: keyboardLayoutGuide.topAnchor),
       fills,
     ])
+    // Over the lines, with their frame, for the scroll indicator.
+    let scroller = scroll.view
+    scroller.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(scroller)
+    NSLayoutConstraint.activate([
+      scroller.topAnchor.constraint(equalTo: canvas.topAnchor),
+      scroller.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+      scroller.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+      scroller.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
+    ])
+    scroll.rowHeight = canvas.metrics.height
+    scroll.onTop = { [weak self] top in self?.canvas.scroll(to: top) }
+    scroll.onLine = { [weak self] line, serial in self?.terminal?.scroll(line: line, serial: serial) }
+    scroll.attach(to: self)
     input.frame = bounds
     input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     input.onTyped = { [weak self] typed in self?.terminal?.send(typed: typed) }
+    input.takesTap = { [weak self] in !(self?.stoppedGlide ?? false) }
     addSubview(input)
     swipe.rowHeight = { [weak self] in self?.canvas.metrics.height ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
@@ -64,7 +95,11 @@ final class TerminalView: ExpoView {
       let cell = canvas.cell(at: convert(point, to: canvas))
       terminal?.swipe(rows: rows, phase: phase, column: cell.column, row: cell.row)
     }
-    swipe.onTouch = { [weak self] in self?.terminal?.touched() }
+    swipe.onTouch = { [weak self] in
+      guard let self else { return }
+      stoppedGlide = scroll.stop()
+      terminal?.touched()
+    }
     swipe.attach(to: self)
     let center = NotificationCenter.default
     center.addObserver(
@@ -89,6 +124,7 @@ final class TerminalView: ExpoView {
     super.layoutSubviews()
     // The whole height, keyboard or not: see `TerminalCanvas.gridHeight`.
     canvas.gridHeight = bounds.height
+    scroll.layout()
   }
 
   override func didMoveToWindow() {
@@ -126,13 +162,17 @@ final class TerminalView: ExpoView {
     terminal = nil
     opened = []
     canvas.show(nil)
+    scroll.show(nil)
     // Its paste went with its channel.
     pasteAlert?.dismiss(animated: false)
   }
 
   /** Draws the terminal's latest screen. */
   fileprivate func refresh() {
-    canvas.show(terminal?.screen())
+    let screen = terminal?.screen()
+    canvas.show(screen)
+    scroll.show(screen)
+    swipe.takesSwipes = screen?.place.swipes == .program
   }
 
   /**

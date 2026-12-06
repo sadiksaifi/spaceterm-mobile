@@ -42,10 +42,9 @@ struct CellMetrics: Equatable {
 }
 
 /**
- * Draws a terminal's screen from the top-left, one layer per row, so a new screen redraws only
- * the rows that changed. A screen wider than the view is cut at its right edge. One taller, as
- * while the keyboard covers part of the grid or a client with a larger grid is the Session's
- * Active Client, scrolls to keep the cursor's row in view. With no screen it draws nothing.
+ * Draws a terminal's lines, one layer per line, wherever the view's top is, fractions of a row
+ * included, so the lines move point by point. A new screen redraws only the lines it changes. A
+ * screen wider than the view is cut at its right edge. With no screen it draws nothing.
  */
 final class TerminalCanvas: UIView {
   var metrics = CellMetrics(size: 13) {
@@ -65,10 +64,12 @@ final class TerminalCanvas: UIView {
   /** Told when the grid that fits may have changed. */
   var onGrid: (() -> Void)?
 
-  private var screen: TerminalScreen?
-  private var rows: [RowLayer] = []
-  /** The screen's row at the view's top. */
-  private var firstRow = 0
+  private(set) var screen: TerminalScreen?
+  /** The layer of each line drawn, and layers no line uses now. */
+  private var rows: [UInt64: RowLayer] = [:]
+  private var spare: [RowLayer] = []
+  /** The line at the view's top: a fraction shows only part of that line. */
+  private var top: Double = 0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -97,94 +98,101 @@ final class TerminalCanvas: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    firstRow = firstRow(of: screen)
     placeRows()
     onGrid?()
-  }
-
-  /**
-   * The row at the top that keeps the cursor's row in view. A hidden cursor leaves the rows shown
-   * where they are, as a program that hides it may still draw near the top, and so does a view
-   * scrolled back through history, which moves by its own rows.
-   */
-  private func firstRow(of screen: TerminalScreen?) -> Int {
-    guard let screen else { return 0 }
-    let fits = max(1, Int((bounds.height - inset.top) / metrics.height))
-    let rows = Int(screen.rows)
-    guard rows > fits else { return 0 }
-    let cursor = screen.scrolled ? nil : screen.cursor
-    let top = cursor.map { Int($0.row) + 1 - fits } ?? firstRow
-    return min(max(0, top), rows - fits)
   }
 
   /** The cell under `point`, in cells from the screen's top-left, fractions included. */
   func cell(at point: CGPoint) -> (column: Float, row: Float) {
     let column = (point.x - inset.left) / metrics.width
-    let row = (point.y - inset.top) / metrics.height + CGFloat(firstRow)
+    let screenTop = Double(screen?.place.screen ?? 0)
+    let row = Double((point.y - inset.top) / metrics.height) + top - screenTop
     return (Float(max(0, column)), Float(max(0, row)))
   }
 
-  /** Shows `next`, redrawing only the rows it changes. */
+  /** Shows the lines from `top`, the line at the view's top, fractions included. */
+  func scroll(to top: Double) {
+    guard top != self.top else { return }
+    self.top = top
+    placeRows()
+  }
+
+  /** Shows `next`, redrawing only the lines it changes. */
   func show(_ next: TerminalScreen?) {
     let previous = screen
     screen = next
     backgroundColor = next.map { color($0.background) } ?? .clear
     guard let next else {
-      rows.forEach { $0.removeFromSuperlayer() }
-      rows = []
+      rows.values.forEach { $0.removeFromSuperlayer() }
+      rows = [:]
+      spare = []
       return
     }
-    let count = Int(next.rows)
-    let reshaped =
-      rows.count != count || previous?.columns != next.columns
-      || previous?.background != next.background
-    let top = firstRow(of: next)
-    if rows.count != count {
-      rows.forEach { $0.removeFromSuperlayer() }
-      rows = (0..<count).map { RowLayer(canvas: self, index: $0) }
-      rows.forEach { layer.addSublayer($0) }
-      firstRow = top
-      placeRows()
-    } else if top != firstRow {
-      firstRow = top
-      placeRows()
+    let redrawn =
+      previous?.columns != next.columns || previous?.background != next.background
+      || previous?.place.epoch != next.place.epoch
+    let lines = next.first..<next.first + UInt64(next.lines.count)
+    for (line, row) in rows where !lines.contains(line) {
+      row.isHidden = true
+      spare.append(row)
+      rows[line] = nil
     }
-    // Rows the cursor leaves or comes to redraw with the rows whose cells changed.
-    var cursorRows = Set<Int>()
+    // Lines the cursor leaves or comes to redraw with the lines whose cells changed.
+    var cursorLines = Set<UInt64>()
     if previous?.cursor != next.cursor {
-      if let row = previous?.cursor?.row { cursorRows.insert(Int(row)) }
-      if let row = next.cursor?.row { cursorRows.insert(Int(row)) }
+      if let line = previous?.cursor?.line { cursorLines.insert(line) }
+      if let line = next.cursor?.line { cursorLines.insert(line) }
     }
-    for (index, row) in rows.enumerated() {
-      let line = next.lines[safe: index]
-      if reshaped || cursorRows.contains(index) || previous?.lines[safe: index] != line {
-        row.setNeedsDisplay()
+    let scale = window?.screen.scale ?? traitCollection.displayScale
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    for line in lines {
+      if let row = rows[line] {
+        if redrawn || cursorLines.contains(line) || previous?.line(line) != next.line(line) {
+          row.setNeedsDisplay()
+        }
+        continue
       }
+      let row = spare.popLast() ?? RowLayer(canvas: self)
+      if row.superlayer == nil { layer.addSublayer(row) }
+      row.line = line
+      row.isHidden = false
+      row.contentsScale = scale
+      rows[line] = row
+      row.setNeedsDisplay()
     }
+    CATransaction.commit()
+    placeRows()
   }
 
   private func relayout() {
     placeRows()
-    rows.forEach { $0.setNeedsDisplay() }
+    rows.values.forEach { $0.setNeedsDisplay() }
     setNeedsLayout()
   }
 
+  /**
+   * Places each line from the view's top. The offset from it is rounded to the screen's pixels,
+   * as a scroll view's is, so text stays sharp while it moves.
+   */
   private func placeRows() {
     let scale = window?.screen.scale ?? traitCollection.displayScale
+    let height = Double(metrics.height)
+    let offset = (top * height * Double(scale)).rounded() / Double(scale)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    for row in rows {
+    for (line, row) in rows {
       row.contentsScale = scale
       row.frame = CGRect(
-        x: 0, y: inset.top + CGFloat(row.index - firstRow) * metrics.height, width: bounds.width,
+        x: 0, y: inset.top + CGFloat(Double(line) * height - offset), width: bounds.width,
         height: metrics.height)
     }
     CATransaction.commit()
   }
 
-  /** Draws row `index` of the screen into `context`, the row's own, from the row's top-left. */
-  fileprivate func draw(row index: Int, in context: CGContext) {
-    guard let screen, let line = screen.lines[safe: index] else { return }
+  /** Draws line `number` into `context`, the line's own, from its top-left. */
+  fileprivate func draw(line number: UInt64, in context: CGContext) {
+    guard let screen, let line = screen.line(number) else { return }
     let cell = metrics
     let x = { (column: UInt16) in self.inset.left + CGFloat(column) * cell.width }
     let span = { (start: UInt16, length: UInt16) in
@@ -217,7 +225,7 @@ final class TerminalCanvas: UIView {
         font: cell.font(bold: run.bold, italic: run.italic), in: context)
     }
     drawLines([.strikethrough])
-    if let cursor = screen.cursor, Int(cursor.row) == index {
+    if let cursor = screen.cursor, cursor.line == number {
       let rect = span(cursor.column, cursor.width)
       context.setFillColor(cgColor(cursor.color))
       switch cursor.shape {
@@ -290,14 +298,13 @@ final class TerminalCanvas: UIView {
   }
 }
 
-/** One row of the canvas, which draws itself when its cells change. */
+/** One line of the canvas, which draws itself when its cells change. */
 private final class RowLayer: CALayer {
   weak var canvas: TerminalCanvas?
-  let index: Int
+  var line: UInt64 = 0
 
-  init(canvas: TerminalCanvas, index: Int) {
+  init(canvas: TerminalCanvas) {
     self.canvas = canvas
-    self.index = index
     super.init()
     isOpaque = false
     needsDisplayOnBoundsChange = true
@@ -306,7 +313,7 @@ private final class RowLayer: CALayer {
   override init(layer: Any) {
     let other = layer as? RowLayer
     canvas = other?.canvas
-    index = other?.index ?? 0
+    line = other?.line ?? 0
     super.init(layer: layer)
   }
 
@@ -318,7 +325,7 @@ private final class RowLayer: CALayer {
   override func action(forKey event: String) -> (any CAAction)? { nil }
 
   override func draw(in context: CGContext) {
-    canvas?.draw(row: index, in: context)
+    canvas?.draw(line: line, in: context)
   }
 }
 
@@ -333,8 +340,10 @@ private func color(_ rgba: UInt32) -> UIColor {
   UIColor(cgColor: cgColor(rgba))
 }
 
-extension Array {
-  fileprivate subscript(safe index: Int) -> Element? {
-    indices.contains(index) ? self[index] : nil
+extension TerminalScreen {
+  /** Line `number`, if the screen carries it. */
+  fileprivate func line(_ number: UInt64) -> TerminalLine? {
+    guard number >= first, number - first < UInt64(lines.count) else { return nil }
+    return lines[Int(number - first)]
   }
 }

@@ -20,6 +20,8 @@ const app = ({ config }: ConfigContext): ExpoConfig => ({
     icon: "./assets/brand/apple/SpaceTerm.icon",
     infoPlist: {
       NSLocalNetworkUsageDescription: "SpaceTerm connects to your Machines on the local network.",
+      // Lets scrolling and the terminal's animations run at up to 120 Hz on ProMotion iPhones.
+      CADisableMinimumFrameDurationOnPhone: true,
     },
   },
   android: {

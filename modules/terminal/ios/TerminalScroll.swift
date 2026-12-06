@@ -1,0 +1,252 @@
+import Libspaceterm
+import UIKit
+
+/**
+ * Moves a terminal's view through its history as any iOS scroll view moves its content: under the
+ * finger point by point, gliding on after a flick at the system's deceleration, and bouncing at
+ * either end. A scroll view over the terminal's lines does the moving and shows the scroll
+ * indicator. Its content is the Session's lines, from the oldest the view can show to the
+ * screen's last.
+ *
+ * While the view follows the screen, it keeps the cursor's row in view, as when the keyboard
+ * covers the bottom rows or the Session's grid is a larger client's. Each line the view's top
+ * moves to reaches the terminal, which draws the lines around it before the finger gets there.
+ */
+final class TerminalScroll: NSObject, UIScrollViewDelegate {
+  /** Placed over the terminal's lines, with their frame. */
+  let view = Scroller()
+  /** Told the line at the view's top, fractions included, each time it moves. */
+  var onTop: ((Double) -> Void)?
+  /** Told the line the view starts at now and the move's serial, for the terminal. */
+  var onLine: ((UInt64, UInt64) -> Void)?
+  var rowHeight: CGFloat = 1
+  var inset = UIEdgeInsets.zero
+
+  private var screen: TerminalScreen?
+  /** The line at the content's top. It stays while the view moves, so the lines do too. */
+  private var base: UInt64 = 0
+  /** The last move sent, and its line. */
+  private var serial: UInt64 = 0
+  private var sent: UInt64?
+  /**
+   * What the view kept in view when it last followed the screen: the cursor's line, the screen's,
+   * and the view's height. A view the person moved stays until one of them changes.
+   */
+  private var kept: [CGFloat]?
+  /** The offset is being set here, not by the person. */
+  private var placing = false
+
+  override init() {
+    super.init()
+    view.delegate = self
+    view.scrollsToTop = false
+    view.alwaysBounceVertical = true
+    view.contentInsetAdjustmentBehavior = .never
+    view.backgroundColor = .clear
+    // Touches go to the views under it; its pan takes them on the terminal itself.
+    view.isUserInteractionEnabled = false
+  }
+
+  /** Takes vertical swipes on `host`, the terminal's view. */
+  func attach(to host: UIView) {
+    host.addGestureRecognizer(view.panGestureRecognizer)
+  }
+
+  /** Whether the person is moving the view, or it glides or bounces on after them. */
+  var moving: Bool { view.isTracking || view.isDragging || view.isDecelerating }
+
+  /** Stops a glide where it is. Whether one was gliding. */
+  func stop() -> Bool {
+    guard view.isDecelerating else { return false }
+    view.setContentOffset(view.contentOffset, animated: false)
+    return true
+  }
+
+  /** Takes the terminal's latest screen. `nil` starts over, as for another terminal. */
+  func show(_ next: TerminalScreen?) {
+    let previous = screen
+    screen = next
+    guard let next else {
+      serial = 0
+      sent = nil
+      kept = nil
+      return
+    }
+    let place = next.place
+    view.isScrollEnabled = place.swipes == .history
+    view.indicatorStyle = luminance(next.background) < 0.5 ? .white : .black
+    if previous?.place.epoch != place.epoch {
+      // The lines are numbered anew: the view starts over where the terminal has it.
+      halt()
+      base = place.oldest
+      sent = nil
+      kept = nil
+    }
+    if moving {
+      resize()
+      request()
+    } else {
+      settle()
+    }
+  }
+
+  /** Fits the view's new size or metrics. */
+  func layout() {
+    view.verticalScrollIndicatorInsets = UIEdgeInsets(
+      top: inset.top, left: 0, bottom: inset.bottom, right: 0)
+    if moving { resize() } else { settle() }
+  }
+
+  // MARK: The scroll view's moves
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    onTop?(top)
+    if !placing, moving { request() }
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    if !decelerate { settle() }
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+    settle()
+  }
+
+  // MARK: Where the view is
+
+  /** The line at the view's top, fractions included. */
+  private var top: Double {
+    Double(base) + Double(view.contentOffset.y / rowHeight)
+  }
+
+  /** The rows of the view's height that fit whole below the top inset. */
+  private var fits: Int {
+    max(1, Int((view.bounds.height - inset.top) / rowHeight))
+  }
+
+  /**
+   * Brings the view to where the terminal has it, unless the person's last move is still on its
+   * way there. A view that follows the screen keeps the cursor's row in view.
+   */
+  private func settle() {
+    guard let screen else { return }
+    let place = screen.place
+    if base != place.oldest {
+      // Kept on the same lines while the oldest go.
+      let shift = CGFloat(Int64(bitPattern: place.oldest &- base)) * rowHeight
+      base = place.oldest
+      resize()
+      move(to: view.contentOffset.y - shift)
+    } else {
+      resize()
+    }
+    let ours = place.swipes != .history || place.scroll == serial
+    guard ours else { return }
+    if place.top < place.screen {
+      kept = nil
+      if UInt64(max(0, top.rounded(.down))) != place.top {
+        move(to: offset(of: Double(place.top)))
+      }
+      return
+    }
+    let now = [
+      CGFloat(screen.cursor?.line ?? .max), CGFloat(place.screen), view.bounds.height,
+    ]
+    if top < Double(place.screen) || kept != now || place.swipes != .history {
+      kept = now
+      move(to: offset(of: following(screen)))
+    }
+  }
+
+  /**
+   * The line at the top that keeps the cursor's row in view while the view follows the screen.
+   * Without a cursor, the screen's rows shown stay, as a program that hides it may still draw near
+   * the top.
+   */
+  private func following(_ screen: TerminalScreen) -> Double {
+    let place = screen.place
+    let rows = Int(screen.rows)
+    guard rows > fits else { return Double(place.screen) }
+    let shown = Int(max(0, top - Double(place.screen)).rounded(.down))
+    let row = screen.cursor.map { Int($0.line &- place.screen) + 1 - fits } ?? shown
+    return Double(place.screen) + Double(min(max(0, row), rows - fits))
+  }
+
+  /** The content offset that puts line `line` at the view's top. */
+  private func offset(of line: Double) -> CGFloat {
+    CGFloat(line - Double(base)) * rowHeight
+  }
+
+  /**
+   * Sizes the content from the oldest line the view can show to the screen's last, whose rows the
+   * view shows at least from the top.
+   */
+  private func resize() {
+    guard let screen else { return }
+    let place = screen.place
+    let screenHeight = max(
+      CGFloat(screen.rows) * rowHeight + inset.top + inset.bottom, view.bounds.height)
+    let size = CGSize(
+      width: view.bounds.width,
+      height: CGFloat(Int64(bitPattern: place.screen &- base)) * rowHeight + screenHeight)
+    let gone = -CGFloat(Int64(bitPattern: place.oldest &- base)) * rowHeight
+    placing = true
+    if view.contentSize != size { view.contentSize = size }
+    if view.contentInset.top != gone { view.contentInset.top = gone }
+    placing = false
+  }
+
+  /** Moves the view to `offset`, within the content. */
+  private func move(to offset: CGFloat) {
+    let lowest = -view.contentInset.top
+    let highest = max(lowest, view.contentSize.height - view.bounds.height)
+    let offset = min(max(offset, lowest), highest)
+    guard view.contentOffset.y != offset else {
+      onTop?(top)
+      return
+    }
+    placing = true
+    view.contentOffset.y = offset
+    placing = false
+  }
+
+  /** Tells the terminal the line the view starts at, when it moved to another. */
+  private func request() {
+    guard let place = screen?.place, place.swipes == .history else { return }
+    let line = min(max(UInt64(max(0, top.rounded(.down))), place.oldest), place.screen)
+    guard line != sent else { return }
+    sent = line
+    serial += 1
+    onLine?(line, serial)
+  }
+
+  /** Stops the person's move or the glide after it. */
+  private func halt() {
+    let pan = view.panGestureRecognizer
+    if pan.isEnabled {
+      pan.isEnabled = false
+      pan.isEnabled = view.isScrollEnabled
+    }
+    _ = stop()
+  }
+}
+
+/**
+ * A scroll view that moves only for vertical swipes, leaving horizontal ones to the gestures
+ * around the terminal, such as the one that zooms out.
+ */
+final class Scroller: UIScrollView {
+  override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+    if recognizer === panGestureRecognizer {
+      let velocity = panGestureRecognizer.velocity(in: self)
+      guard abs(velocity.y) > abs(velocity.x) else { return false }
+    }
+    return super.gestureRecognizerShouldBegin(recognizer)
+  }
+}
+
+/** How light `0xRRGGBBAA` is, from 0 to 1. */
+private func luminance(_ rgba: UInt32) -> CGFloat {
+  let channel = { (shift: UInt32) in CGFloat((rgba >> shift) & 0xff) / 255 }
+  return 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8)
+}

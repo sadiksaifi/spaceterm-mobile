@@ -9,6 +9,8 @@ import UIKit
 public final class KeyInputView: UIView, UIKeyInput {
   /** What each key typed, for the terminal to send. */
   public var onTyped: ((Typed) -> Void)?
+  /** Whether a tap now raises the keyboard. */
+  public var takesTap: () -> Bool = { true }
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
   public var active = true {
     didSet {
@@ -55,11 +57,15 @@ public final class KeyInputView: UIView, UIKeyInput {
   // VoiceOver's activation raises the keyboard as a tap does.
   public override func accessibilityActivate() -> Bool {
     guard active, !isFirstResponder else { return false }
-    tapped()
+    raise()
     return true
   }
 
   @objc private func tapped() {
+    if takesTap() { raise() }
+  }
+
+  private func raise() {
     guard active, !isFirstResponder else { return }
     tapping = true
     defer { tapping = false }

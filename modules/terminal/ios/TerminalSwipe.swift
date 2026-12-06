@@ -2,10 +2,11 @@ import Libspaceterm
 import UIKit
 
 /**
- * Turns vertical swipes on a terminal into whole rows, as a scroll view would move its content:
- * a finger moving down shows older rows. After the finger lifts, the rows keep coming as the swipe
- * slows, at the system's scroll deceleration, until a touch stops them. A horizontal swipe is left
- * to the gestures around the terminal, such as the one that zooms out.
+ * Turns vertical swipes on a terminal into whole rows for the program that asked for the wheel,
+ * as a scroll view would move its content: a finger moving down asks for older rows. After the
+ * finger lifts, the rows keep coming as the swipe slows, at the system's scroll deceleration,
+ * until a touch stops them. A horizontal swipe is left to the gestures around the terminal, such
+ * as the one that zooms out. It also tells of each finger that comes down on the terminal.
  */
 final class TerminalSwipe: NSObject, UIGestureRecognizerDelegate {
   /** Told of each swipe's rows, positive toward older ones, and where the finger is. */
@@ -14,10 +15,18 @@ final class TerminalSwipe: NSObject, UIGestureRecognizerDelegate {
   var onTouch: (() -> Void)?
   /** The height of a row, in points. */
   var rowHeight: () -> CGFloat = { 1 }
+  /** Whether swipes make rows. A touch is told of either way. */
+  var takesSwipes = false {
+    didSet {
+      pan.isEnabled = takesSwipes
+      if !takesSwipes { stopCoasting(ended: true) }
+    }
+  }
 
   private lazy var pan: UIPanGestureRecognizer = {
     let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
     pan.maximumNumberOfTouches = 1
+    pan.isEnabled = false
     pan.delegate = self
     return pan
   }()
@@ -79,6 +88,7 @@ final class TerminalSwipe: NSObject, UIGestureRecognizerDelegate {
     self.velocity = velocity
     move(by: 0, phase: .coastBegan)
     let link = CADisplayLink(target: self, selector: #selector(coasted(_:)))
+    link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
     link.add(to: .main, forMode: .common)
     coast = link
   }

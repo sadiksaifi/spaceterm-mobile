@@ -40,9 +40,15 @@ pub struct CellLine {
     pub kind: LineKind,
 }
 
+/// What a line draws, in Desktop's styles: an underline as a program chose it, or an overline or
+/// strikethrough.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum LineKind {
     Underline,
+    DoubleUnderline,
+    CurlyUnderline,
+    DottedUnderline,
+    DashedUnderline,
     Overline,
     Strikethrough,
 }
@@ -224,7 +230,10 @@ fn line(
             len: column(decoration.len),
             color: pack(decoration.color),
             kind: match decoration.kind {
-                // Every underline style draws as one line.
+                DecorationKind::Underline(Underline::Double) => LineKind::DoubleUnderline,
+                DecorationKind::Underline(Underline::Curly) => LineKind::CurlyUnderline,
+                DecorationKind::Underline(Underline::Dotted) => LineKind::DottedUnderline,
+                DecorationKind::Underline(Underline::Dashed) => LineKind::DashedUnderline,
                 DecorationKind::Underline(_) => LineKind::Underline,
                 DecorationKind::Overline => LineKind::Overline,
                 DecorationKind::Strikethrough => LineKind::Strikethrough,

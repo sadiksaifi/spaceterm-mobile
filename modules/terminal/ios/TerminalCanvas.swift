@@ -285,20 +285,39 @@ final class TerminalCanvas: UIView {
     }
     let thickness = max(1, (cell.height / 16).rounded())
     let baseline = self.baseline
-    let drawLines = { (kinds: Set<LineKind>) in
-      for drawn in line.lines where kinds.contains(drawn.kind) {
-        var rect = span(drawn.start, drawn.len)
-        switch drawn.kind {
-        case .underline: rect.origin.y = baseline + thickness
-        case .overline: rect.origin.y = 0
-        case .strikethrough: rect.origin.y = (baseline * 0.65).rounded()
-        }
-        rect.size.height = thickness
+    // Low enough to clear the text, with room for a double or curly underline in the row.
+    let underline = min(baseline + thickness, height - thickness * 3)
+    let drawLines = { (over: Bool) in
+      for drawn in line.lines where (drawn.kind == .strikethrough) == over {
+        let rect = span(drawn.start, drawn.len)
         context.setFillColor(cgColor(drawn.color))
-        context.fill(rect)
+        // Desktop's styles, in its proportions to the line's thickness.
+        let fill = { (y: CGFloat, from: CGFloat, width: CGFloat) in
+          let width = min(width, rect.maxX - from)
+          context.fill(CGRect(x: from, y: y, width: width, height: thickness))
+        }
+        let pattern = { (on: CGFloat, off: CGFloat) in
+          for x in stride(from: rect.minX, to: rect.maxX, by: on + off) {
+            fill(underline, x, on)
+          }
+        }
+        switch drawn.kind {
+        case .underline: fill(underline, rect.minX, rect.width)
+        case .doubleUnderline:
+          fill(underline, rect.minX, rect.width)
+          fill(underline + thickness * 2, rect.minX, rect.width)
+        case .dottedUnderline: pattern(thickness, thickness)
+        case .dashedUnderline: pattern(thickness * 3, thickness * 2)
+        case .curlyUnderline:
+          self.drawWave(
+            in: rect, center: underline + thickness * 1.5, thickness: thickness, scale: scale,
+            color: cgColor(drawn.color), context: context)
+        case .overline: fill(0, rect.minX, rect.width)
+        case .strikethrough: fill((baseline * 0.65).rounded(), rect.minX, rect.width)
+        }
       }
     }
-    drawLines([.underline, .overline])
+    drawLines(false)
     // Core Text draws upward from the baseline; the layer's context runs downward.
     context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
     for run in line.text {
@@ -314,7 +333,7 @@ final class TerminalCanvas: UIView {
         run.text, at: x(run.column), perCell: run.perCell, color: run.color,
         font: cell.font(bold: run.bold, italic: run.italic), in: context)
     }
-    drawLines([.strikethrough])
+    drawLines(true)
     if let cursor = screen.cursor, cursor.line == number {
       let rect = span(cursor.column, cursor.width)
       context.setFillColor(cgColor(cursor.color))
@@ -339,6 +358,32 @@ final class TerminalCanvas: UIView {
         context.stroke(rect.insetBy(dx: thickness / 2, dy: thickness / 2))
       }
     }
+  }
+
+  /**
+   * Draws a curly underline across `rect`, as Desktop's: a wave `thickness` thick around `center`,
+   * rising and falling 0.8 of its thickness, one wave every nine thicknesses.
+   */
+  private func drawWave(
+    in rect: CGRect, center: CGFloat, thickness: CGFloat, scale: CGFloat, color: CGColor,
+    context: CGContext
+  ) {
+    let amplitude = thickness * 0.8
+    let wavelength = thickness * 9
+    let step = 1 / scale
+    let path = CGMutablePath()
+    path.move(to: CGPoint(x: rect.minX, y: center))
+    for x in stride(from: rect.minX + step, through: rect.maxX, by: step) {
+      let phase = (x - rect.minX) / wavelength * 2 * .pi
+      path.addLine(to: CGPoint(x: x, y: center - sin(phase) * amplitude))
+    }
+    context.saveGState()
+    context.clip(to: CGRect(x: rect.minX, y: 0, width: rect.width, height: bounds.height))
+    context.addPath(path)
+    context.setStrokeColor(color)
+    context.setLineWidth(thickness)
+    context.strokePath()
+    context.restoreGState()
   }
 
   /**

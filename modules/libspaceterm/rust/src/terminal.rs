@@ -6,8 +6,10 @@
 //! connection comes back. Until then the last screen stays, and typing goes nowhere, so nothing
 //! typed is replayed onto a later screen.
 mod draw;
+mod reading;
 
 use draw::TerminalScreen;
+use reading::{Reading, SwipePhase, Swiped};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
@@ -23,11 +25,12 @@ use spaceterm_client::pane::{
     effects,
 };
 use spaceterm_client::protocol::{
-    ClaimReply, InputEvent, InputOutcome, Operation, PaneEvent, Refusal, ReplyBody, Restored,
+    ClaimReply, InputEvent, InputOutcome, Operation, Page, PaneEvent, Refusal, ReplyBody, Restored,
     limits,
 };
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_terminal_client::screen::ScreenDecoder;
+use spaceterm_terminal_client::scrollback::PageRequest;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -45,6 +48,9 @@ const FRAME_RATE: u8 = limits::FRAME_RATES[0];
 /// How long after a paste is sent its confirmation stays open. The Machine drops a paste nobody
 /// answers 30 seconds after it receives it, and says nothing; this ends the question first.
 const PASTE_ANSWERABLE: Duration = Duration::from_secs(29);
+/// How often scrolling through history, which the Machine does not see, makes this device the
+/// Active Client.
+const ACTIVATE_EVERY: Duration = Duration::from_secs(1);
 /// Taken to submit a claim. A claim of a Pane takes it from an earlier claim of the Pane on the
 /// same connection, so claims go one at a time: see `claim`.
 static CLAIMS: Mutex<()> = Mutex::new(());
@@ -154,6 +160,24 @@ impl PaneTerminal {
         if !sent {
             view.forget_unsent();
         }
+        drop(view);
+        // Typing returns the view to the screen, as in a local terminal.
+        self.shared.inbox.push(Event::Follow);
+    }
+
+    /// A swipe of `rows`, positive toward older rows, with the finger at `column` and `row`, in
+    /// cells from the grid's top-left. It moves the view through history, or reaches the program
+    /// when it asked for the wheel. Either makes this device the Active Client.
+    pub fn swipe(&self, rows: i32, phase: SwipePhase, column: f32, row: f32) {
+        self.shared
+            .inbox
+            .push(Event::Swipe(rows, phase, (column, row)));
+    }
+
+    /// A touch on the terminal makes this device the Active Client, so the Session takes its
+    /// size, as a click on Desktop does.
+    pub fn touched(&self) {
+        self.shared.inbox.push(Event::Touched);
     }
 
     /// The terminal's new size. The Terminal Session takes it while this device is its Pane's
@@ -180,6 +204,8 @@ impl PaneTerminal {
                 style,
             });
         }
+        drop(view);
+        self.shared.inbox.push(Event::Restyled);
     }
 
     /// Whether the terminal shows. A hidden terminal receives no screens. One shown again, as when
@@ -459,10 +485,18 @@ impl Shared {
     }
 }
 
-/// Events for the worker: its channel's, a change to the connections, or the end.
+/// Events for the worker: its channel's, the platform's, a change to the connections, or the end.
 enum Event {
     /// An event of the channel of claim `claim`.
     Channel(u64, ChannelEvent),
+    /// The answer to a page of history claim `claim` asked for.
+    Page(u64, PageRequest, Option<Page>),
+    Swipe(i32, SwipePhase, (f32, f32)),
+    Touched,
+    /// Something was typed: the view returns to the screen.
+    Follow,
+    /// The theme changed: the screen draws again in it.
+    Restyled,
     /// A Machine's connection or Inventory changed.
     Changed,
     Stop,
@@ -518,8 +552,9 @@ impl ChannelSink for Sink {
 
 /// What a claim came to.
 enum Claimed {
-    /// The size the claim gave the Machine, and the count of the style it gave.
-    Attached(ChannelHandle, PaneSize, u64),
+    /// The Session it attached to, the size the claim gave the Machine, and the count of the
+    /// style it gave.
+    Attached(ChannelHandle, [u8; 32], PaneSize, u64),
     /// The Pane has no running shell.
     Restored(Box<Restored>),
     Gone,
@@ -542,6 +577,8 @@ fn run(shared: &Arc<Shared>) {
 
 fn claim_until_done(shared: &Arc<Shared>) {
     let mut claims = 0;
+    // Kept across claims, so a reconnect to the same Session keeps the history read.
+    let mut reading = Reading::default();
     while !shared.stopped() {
         // A claim makes this device the Active Client, which a hidden terminal must not become:
         // the Session would take its size while another client is in use.
@@ -578,8 +615,9 @@ fn claim_until_done(shared: &Arc<Shared>) {
         match claimed {
             // A terminal released while it claimed drops the channel it got.
             Claimed::Attached(..) if shared.stopped() => return,
-            Claimed::Attached(channel, size, styles) => {
-                let release = live(shared, &link, channel, claims, (size, styles));
+            Claimed::Attached(channel, session, size, styles) => {
+                reading.attach(session);
+                let release = live(shared, &link, channel, claims, (size, styles), &mut reading);
                 // A channel that ended releases its binding before the next claim takes one.
                 shared.retire();
                 if let Release::Done = release {
@@ -613,7 +651,7 @@ fn wait(shared: &Shared, limit: Option<Duration>) {
         });
         match shared.inbox.next(wait) {
             Some(Event::Changed | Event::Stop) => return,
-            Some(Event::Channel(..)) => {}
+            Some(_) => {}
             None if deadline.is_some() => return,
             None => {}
         }
@@ -643,8 +681,8 @@ fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentCl
     };
     drop(fence);
     match reply.wait_for(CLAIM_WAIT) {
-        Some(Ok(ReplyBody::Claim(ClaimReply::Attached { .. }))) => {
-            Claimed::Attached(channel, size, styles)
+        Some(Ok(ReplyBody::Claim(ClaimReply::Attached { lease }))) => {
+            Claimed::Attached(channel, lease.session, size, styles)
         }
         Some(Ok(ReplyBody::Claim(ClaimReply::Restored(restored)))) => Claimed::Restored(restored),
         Some(Err(RequestError::Refused(Refusal::Missing))) => Claimed::Gone,
@@ -660,6 +698,7 @@ fn live(
     channel: ChannelHandle,
     claim: u64,
     claimed: (PaneSize, u64),
+    reading: &mut Reading,
 ) -> Release {
     let channel = Arc::new(channel);
     {
@@ -689,6 +728,18 @@ fn live(
         view.sync_size();
     }
     let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
+    let mut activated: Option<Instant> = None;
+    // Scrolling through history and touches stay on this device, so they tell the Machine
+    // themselves, at most once a second.
+    let mut activate = || {
+        if activated.is_some_and(|at| at.elapsed() < ACTIVATE_EVERY) {
+            return;
+        }
+        activated = Some(Instant::now());
+        if let Ok(number) = channel.channel() {
+            let _ = channel.request(Operation::Activate { channel: number });
+        }
+    };
     loop {
         let expires = expire_paste(shared);
         let wait = expires.map_or(Duration::from_secs(3600), |expires| {
@@ -697,6 +748,47 @@ fn live(
         let event = match shared.inbox.next(wait) {
             Some(Event::Channel(number, event)) if number == claim => event,
             Some(Event::Stop) => return Release::Done,
+            Some(Event::Page(number, request, page)) => {
+                if number == claim {
+                    reading.page(request, page);
+                    show(shared, reading);
+                    ask_pages(shared, &channel, claim, reading);
+                }
+                continue;
+            }
+            Some(Event::Swipe(rows, phase, at)) => {
+                match reading.swipe(rows, phase, at) {
+                    Swiped::Read => {
+                        activate();
+                        show(shared, reading);
+                        ask_pages(shared, &channel, claim, reading);
+                    }
+                    Swiped::Program(wheel) => {
+                        if channel
+                            .input(FOCUS, vec![InputEvent::Wheel(wheel)])
+                            .is_err()
+                        {
+                            shared.lock().forget_unsent();
+                        }
+                    }
+                    Swiped::Nothing => activate(),
+                }
+                continue;
+            }
+            Some(Event::Touched) => {
+                activate();
+                continue;
+            }
+            Some(Event::Follow) => {
+                if reading.follow() {
+                    show(shared, reading);
+                }
+                continue;
+            }
+            Some(Event::Restyled) => {
+                show(shared, reading);
+                continue;
+            }
             Some(Event::Changed | Event::Channel(..)) | None => continue,
         };
         match event {
@@ -712,12 +804,9 @@ fn live(
                 if channel.acknowledge(number).is_err() {
                     return Release::Reclaim;
                 }
-                let theme = shared.lock().style.clone();
-                let screen = draw::draw(decoded, &theme);
-                shared.lock().screen = Some(screen);
-                if !shared.stopped() {
-                    shared.listener.screen_changed();
-                }
+                reading.frame(decoded);
+                show(shared, reading);
+                ask_pages(shared, &channel, claim, reading);
                 // Typing waits for the channel's own screen: the last one may be of a Session the
                 // Machine has since replaced, as after it restarted.
                 shared.set_state(TerminalState::Live);
@@ -758,6 +847,61 @@ fn live(
                 return Release::Reclaim;
             }
         }
+    }
+}
+
+/// Draws the view of `reading` in the current theme, and tells the platform.
+fn show(shared: &Shared, reading: &mut Reading) {
+    let theme = shared.lock().style.clone();
+    let Some(screen) = reading.present(&theme) else {
+        return;
+    };
+    shared.lock().screen = Some(screen);
+    if !shared.stopped() {
+        shared.listener.screen_changed();
+    }
+}
+
+/// Asks the Machine for the pages of history the view needs. Each answer comes back to the
+/// worker as `Event::Page`.
+fn ask_pages(shared: &Arc<Shared>, channel: &ChannelHandle, claim: u64, reading: &mut Reading) {
+    let requests = reading.requests();
+    if requests.is_empty() {
+        return;
+    }
+    let Ok(number) = channel.channel() else {
+        return reading.unsent(&requests);
+    };
+    let mut unsent = Vec::new();
+    for request in requests {
+        let operation = Operation::ScrollbackPage {
+            channel: number,
+            epoch: request.epoch,
+            start: request.start,
+            rows: request.rows,
+        };
+        let Ok(reply) = channel.request(operation) else {
+            unsent.push(request);
+            continue;
+        };
+        let shared = Arc::downgrade(shared);
+        let waited = std::thread::Builder::new()
+            .name("libspaceterm page".to_owned())
+            .spawn(move || {
+                let page = match reply.wait() {
+                    Ok(ReplyBody::Page(page)) => Some(page),
+                    _ => None,
+                };
+                if let Some(shared) = shared.upgrade() {
+                    shared.inbox.push(Event::Page(claim, request, page));
+                }
+            });
+        if waited.is_err() {
+            unsent.push(request);
+        }
+    }
+    if !unsent.is_empty() {
+        reading.unsent(&unsent);
     }
 }
 

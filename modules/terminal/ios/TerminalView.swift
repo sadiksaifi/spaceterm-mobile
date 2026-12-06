@@ -28,6 +28,7 @@ final class TerminalView: ExpoView {
 
   let input = KeyInputView()
   private let canvas = TerminalCanvas()
+  private let swipe = TerminalSwipe()
   private var terminal: PaneTerminal?
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened: [String] = []
@@ -57,6 +58,14 @@ final class TerminalView: ExpoView {
     input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     input.onTyped = { [weak self] typed in self?.terminal?.send(typed: typed) }
     addSubview(input)
+    swipe.rowHeight = { [weak self] in self?.canvas.metrics.height ?? 1 }
+    swipe.onRows = { [weak self] rows, phase, point in
+      guard let self else { return }
+      let cell = canvas.cell(at: convert(point, to: canvas))
+      terminal?.swipe(rows: rows, phase: phase, column: cell.column, row: cell.row)
+    }
+    swipe.onTouch = { [weak self] in self?.terminal?.touched() }
+    swipe.attach(to: self)
     let center = NotificationCenter.default
     center.addObserver(
       self, selector: #selector(appHidden), name: UIApplication.didEnterBackgroundNotification,
@@ -112,6 +121,7 @@ final class TerminalView: ExpoView {
   }
 
   private func close() {
+    swipe.stop()
     terminal?.release()
     terminal = nil
     opened = []

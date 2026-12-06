@@ -104,15 +104,24 @@ final class TerminalCanvas: UIView {
 
   /**
    * The row at the top that keeps the cursor's row in view. A hidden cursor leaves the rows shown
-   * where they are, as a program that hides it may still draw near the top.
+   * where they are, as a program that hides it may still draw near the top, and so does a view
+   * scrolled back through history, which moves by its own rows.
    */
   private func firstRow(of screen: TerminalScreen?) -> Int {
     guard let screen else { return 0 }
     let fits = max(1, Int((bounds.height - inset.top) / metrics.height))
     let rows = Int(screen.rows)
     guard rows > fits else { return 0 }
-    let top = screen.cursor.map { Int($0.row) + 1 - fits } ?? firstRow
+    let cursor = screen.scrolled ? nil : screen.cursor
+    let top = cursor.map { Int($0.row) + 1 - fits } ?? firstRow
     return min(max(0, top), rows - fits)
+  }
+
+  /** The cell under `point`, in cells from the screen's top-left, fractions included. */
+  func cell(at point: CGPoint) -> (column: Float, row: Float) {
+    let column = (point.x - inset.left) / metrics.width
+    let row = (point.y - inset.top) / metrics.height + CGFloat(firstRow)
+    return (Float(max(0, column)), Float(max(0, row)))
   }
 
   /** Shows `next`, redrawing only the rows it changes. */

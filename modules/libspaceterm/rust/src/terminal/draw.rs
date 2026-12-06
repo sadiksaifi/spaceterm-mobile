@@ -2,13 +2,14 @@
 //! columns, with every color resolved.
 use spaceterm_protocol::pane::PresentationStyle;
 use spaceterm_protocol::pane::effects::Hyperlink;
+use spaceterm_protocol::protocol::screen::Colors as SessionColors;
 use spaceterm_terminal_client::render::{
     self, Cell, CellStyle, Color, ColorSource, Colors, DecorationKind, DecorationSpan,
     HighlightColors, Underline,
 };
-use spaceterm_terminal_client::screen::DecodedScreen;
 use spaceterm_terminal_client::snapshot::{
-    CellSemanticSnapshot, CellSnapshot, TerminalColor, TerminalUnderlineSnapshot,
+    CellSemanticSnapshot, CellSnapshot, CursorShapeSnapshot, ScreenSnapshot, TerminalColor,
+    TerminalUnderlineSnapshot,
 };
 
 /// A terminal's screen, top-left first, `columns` by `rows` cells. Colors are `0xRRGGBBAA`.
@@ -20,6 +21,8 @@ pub struct TerminalScreen {
     pub background: u32,
     pub lines: Vec<TerminalLine>,
     pub cursor: Option<TerminalCursor>,
+    /// The rows are history this device scrolled back to, not the live screen's.
+    pub scrolled: bool,
 }
 
 /// One row. Draw its backgrounds, then its underlines and overlines, then its text, then its
@@ -90,11 +93,16 @@ pub struct TerminalCursor {
     pub italic: bool,
 }
 
-/// `screen` as the platform draws it in `theme`, this device's Terminal Theme. The Session's
-/// colors are those of the client that set its theme last, so a color only shows from the frame
-/// where a program chose it.
-pub(crate) fn draw(screen: &DecodedScreen<Hyperlink>, theme: &PresentationStyle) -> TerminalScreen {
-    let session = &screen.colors;
+/// `screen` as the platform draws it in `theme`, this device's Terminal Theme. `session` is the
+/// Session's colors, those of the client that set its theme last, so a color only shows from
+/// them where a program chose it. `reversed` is the program's reverse video.
+pub(crate) fn draw(
+    screen: &ScreenSnapshot<Hyperlink>,
+    session: &SessionColors,
+    reversed: bool,
+    theme: &PresentationStyle,
+    scrolled: bool,
+) -> TerminalScreen {
     let rgba = |[r, g, b]: [u8; 3]| Color { r, g, b, a: 255 };
     let mut overrides = [false; 256];
     for (index, overridden) in overrides.iter_mut().enumerate() {
@@ -134,7 +142,7 @@ pub(crate) fn draw(screen: &DecodedScreen<Hyperlink>, theme: &PresentationStyle)
         foreground_overridden: session.foreground_overridden,
         palette: &palette,
         palette_overrides: &overrides,
-        reversed: screen.modes.reversed,
+        reversed,
         bold_as_bright: false,
         bright_foreground: foreground,
         dim_foreground: half(foreground),
@@ -144,17 +152,19 @@ pub(crate) fn draw(screen: &DecodedScreen<Hyperlink>, theme: &PresentationStyle)
         active_match: highlight,
     };
     let lines = screen
+        .state
         .rows
         .iter()
         .enumerate()
         .map(|(index, row)| line(row, &colors, index))
         .collect();
     TerminalScreen {
-        columns: screen.geometry.columns,
-        rows: screen.geometry.rows,
+        columns: screen.state.size.cols,
+        rows: screen.state.size.rows,
         background: pack(colors.effective_background()),
         lines,
         cursor: cursor(screen, pack(cursor_color), pack(cursor_text)),
+        scrolled,
     }
 }
 
@@ -254,24 +264,25 @@ fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>, index: usize) -> T
 }
 
 fn cursor(
-    screen: &DecodedScreen<Hyperlink>,
+    screen: &ScreenSnapshot<Hyperlink>,
     color: u32,
     text_color: u32,
 ) -> Option<TerminalCursor> {
     let position = screen.cursor.position.filter(|_| screen.cursor.visible)?;
     let cell = screen
+        .state
         .rows
         .get(usize::from(position.row))
         .and_then(|row| row.get(usize::from(position.column)));
     Some(TerminalCursor {
         row: position.row,
         column: position.column,
-        width: u16::from(position.width.max(1)),
+        width: u16::from(position.width_cells.max(1)),
         shape: match screen.cursor.shape {
-            1 => CursorShape::Bar,
-            2 => CursorShape::Underline,
-            3 => CursorShape::HollowBlock,
-            _ => CursorShape::Block,
+            CursorShapeSnapshot::Bar => CursorShape::Bar,
+            CursorShapeSnapshot::Underline => CursorShape::Underline,
+            CursorShapeSnapshot::BlockHollow => CursorShape::HollowBlock,
+            CursorShapeSnapshot::Block => CursorShape::Block,
         },
         color,
         text_color,
@@ -416,7 +427,9 @@ mod tests {
         };
         update.validate().unwrap();
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
-        draw(decoder.apply(1, None, update, |_| None).unwrap(), &theme())
+        let decoded = decoder.apply(1, None, update, |_| None).unwrap();
+        let snapshot = super::super::reading::snapshot(decoded, Default::default());
+        draw(&snapshot, &decoded.colors, false, &theme(), false)
     }
 
     #[test]

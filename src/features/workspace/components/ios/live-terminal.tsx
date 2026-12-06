@@ -6,14 +6,14 @@ import { usePreferences } from "@/shared/preferences/provider";
 
 import { BarInset, HeaderInset } from "../../frame-model";
 import type { WorkspaceSession } from "../../session";
-import { PAGE_TEXT_GAP, type SnapshotText } from "../../snapshot";
+import { PAGE_TEXT_GAP, PAGE_TEXT_ROOM, type SnapshotText } from "../../snapshot";
 import { useTerminalColors } from "../../terminal";
 import { text as copy } from "../../text";
 
 /**
  * A Pane's live terminal over its snapshot, on the whole page with its lines running on under the
- * bars, and its grid where the snapshot's text starts: `PAGE_TEXT_GAP` below the header, and
- * `text` times `scale` in from the sides and above the bar. Mount one per Pane at
+ * bars, and its grid where the snapshot's text starts: `PAGE_TEXT_GAP` below the header and `text`
+ * times `scale` in from the sides. It ends `PAGE_TEXT_ROOM` above the bar or the keyboard. Mount one per Pane at
  * a time: a second claim of the Pane on the same connection takes the first one's place.
  */
 export function LiveTerminal({
@@ -45,7 +45,7 @@ export function LiveTerminal({
       fontSize={fontSize}
       inset={{
         horizontal: text.horizontal * scale,
-        vertical: text.vertical * scale,
+        vertical: PAGE_TEXT_ROOM,
         top,
         bottom,
         lead: PAGE_TEXT_GAP,

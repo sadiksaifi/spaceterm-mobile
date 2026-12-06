@@ -27,6 +27,12 @@ export const PANE_TEXT_SCALE = 1.5;
 export const PAGE_TEXT_GAP = 4;
 
 /**
+ * How far above the bar or the keyboard a terminal on the whole page ends its last row on iOS:
+ * clear of the controls there, without taking a row from the terminal.
+ */
+export const PAGE_TEXT_ROOM = 10;
+
+/**
  * Where a snapshot on the whole page, drawn as `text` at `scale`, goes on iOS for its text to start
  * `PAGE_TEXT_GAP` below the header's lower edge, `header`: its top runs under the header.
  */

@@ -41,8 +41,6 @@ const CLAIM_WAIT: Duration = Duration::from_secs(10);
 /// How long the terminal waits before it tries again a claim that got no answer, unless the
 /// Machine's connection changes first.
 const RETRY: Duration = Duration::from_secs(2);
-/// The focus generation of every Input on a channel: the terminal has focus whenever it shows.
-const FOCUS: u64 = 1;
 /// The frame rate the terminal asks for: the lowest a client may.
 const FRAME_RATE: u8 = limits::FRAME_RATES[0];
 /// How long after a paste is sent its confirmation stays open. The Machine drops a paste nobody
@@ -169,6 +167,7 @@ impl PaneTerminal {
         }
         // Typing makes this device the Active Client, which the Session then takes the size of.
         view.sync_size();
+        let focus = view.focus;
         let Some(channel) = &view.channel else {
             return false;
         };
@@ -177,11 +176,11 @@ impl PaneTerminal {
             // Once a batch is refused the rest stay, so no key goes after one that did not.
             Wire::Keys(keys) => keys.chunks(limits::MAX_INPUT_EVENTS).all(|batch| {
                 let events = batch.iter().cloned().map(InputEvent::Key).collect();
-                channel.input(FOCUS, events).is_ok()
+                channel.input(focus, events).is_ok()
             }),
             Wire::Paste(text) if text.is_empty() || text.len() > limits::MAX_PASTE_BYTES => true,
             Wire::Paste(text) => {
-                let pasted = channel.paste(FOCUS, &text);
+                let pasted = channel.paste(focus, &text);
                 if let Ok(serial) = pasted {
                     view.pastes.push((serial, Instant::now()));
                 }
@@ -291,21 +290,38 @@ impl PaneTerminal {
         self.shared.inbox.push(Event::Restyled);
     }
 
-    /// Whether the terminal shows. A hidden terminal receives no screens. One shown again, as when
-    /// the app comes back, makes this device the Active Client, as bringing a window forward does.
+    /// Whether the terminal shows. A hidden terminal receives no screens, and its Pane loses
+    /// focus, as a window that goes to the background does on Desktop: a program that asked hears
+    /// it. One shown again has focus again, and makes this device the Active Client, as bringing a
+    /// window forward does. A paste that waited for the person goes as focus leaves.
     pub fn set_visible(&self, visible: bool) {
         let mut view = self.shared.lock();
         let shown = visible && !view.visible;
+        let hidden = !visible && view.visible;
         view.visible = visible;
         if shown {
             // A terminal that waited to claim while hidden claims now.
             self.shared.inbox.push(Event::Changed);
         }
-        if let Some(channel) = &view.channel {
-            let _ = channel.view(visible, FRAME_RATE);
-            if shown && let Ok(number) = channel.channel() {
+        let Some(channel) = view.channel.clone() else {
+            return;
+        };
+        // Focus leaves before the screens stop, and comes back after they start.
+        if hidden {
+            view.focus(&channel, FocusTarget::Unfocused);
+        }
+        let _ = channel.view(visible, FRAME_RATE);
+        if shown {
+            view.focus(&channel, FocusTarget::Terminal);
+            if let Ok(number) = channel.channel() {
                 let _ = channel.request(Operation::Activate { channel: number });
             }
+        }
+        // The Machine cancels a waiting paste as focus changes.
+        let asked = (shown || hidden) && view.paste.take().is_some();
+        drop(view);
+        if asked && !self.shared.stopped() {
+            self.shared.listener.paste_requested();
         }
     }
 
@@ -341,7 +357,7 @@ impl PaneTerminal {
             id: paste.id,
             confirm,
         };
-        if channel.input(FOCUS, vec![resolve]).is_err() {
+        if channel.input(view.focus, vec![resolve]).is_err() {
             view.forget_unsent();
         }
     }
@@ -417,6 +433,7 @@ pub(crate) fn open(
             style: presentation(&style),
             styles: 0,
             visible: true,
+            focus: 0,
             channel: None,
             link: None,
             sent: None,
@@ -470,6 +487,9 @@ struct View {
     /// Counts the platform's changes to `style`.
     styles: u64,
     visible: bool,
+    /// The focus generation of `channel`, which every Input on it carries: one more with each
+    /// change of focus, as the Machine takes only a later one and discards input of an earlier one.
+    focus: u64,
     /// The claimed channel while the terminal is live. Dropping it releases the Pane.
     channel: Option<Arc<ChannelHandle>>,
     /// The connection `channel` is on, which keeps the input it could not send.
@@ -514,13 +534,26 @@ impl View {
             return;
         }
         if channel
-            .input(FOCUS, vec![InputEvent::Resize(self.size)])
+            .input(self.focus, vec![InputEvent::Resize(self.size)])
             .is_ok()
         {
             self.sent = Some(self.size);
         } else {
             self.forget_unsent();
         }
+    }
+
+    /// Moves `channel`'s focus to `target`, in a generation of its own. Whether it was sent.
+    fn focus(&mut self, channel: &ChannelHandle, target: FocusTarget) -> bool {
+        self.focus += 1;
+        // Focus goes first in an Input, which then moves the channel to its generation.
+        let sent = channel
+            .input(self.focus, vec![InputEvent::Focus(target)])
+            .is_ok();
+        if !sent {
+            self.forget_unsent();
+        }
+        sent
     }
 
     /// Drops the input the connection could not send: it is never sent later.
@@ -888,11 +921,12 @@ fn live(
         view.channel = Some(Arc::clone(&channel));
         view.link = Some(link.clone());
         // Focus comes first: input outside the channel's focus generation is discarded.
-        if channel.view(view.visible, FRAME_RATE).is_err()
-            || channel
-                .input(FOCUS, vec![InputEvent::Focus(FocusTarget::Terminal)])
-                .is_err()
-        {
+        let target = if view.visible {
+            FocusTarget::Terminal
+        } else {
+            FocusTarget::Unfocused
+        };
+        if channel.view(view.visible, FRAME_RATE).is_err() || !view.focus(&channel, target) {
             return Release::Reclaim;
         }
         if view.styles != claimed.1
@@ -943,14 +977,7 @@ fn live(
             }
             Some(Event::Swipe(rows, phase, at)) => {
                 match reading.swipe(rows, phase, at) {
-                    Some(wheel) => {
-                        if channel
-                            .input(FOCUS, vec![InputEvent::Wheel(wheel)])
-                            .is_err()
-                        {
-                            shared.lock().forget_unsent();
-                        }
-                    }
+                    Some(wheel) => input(shared, &channel, InputEvent::Wheel(wheel)),
                     None => activate(),
                 }
                 continue;
@@ -1074,6 +1101,14 @@ fn live(
                 return Release::Reclaim;
             }
         }
+    }
+}
+
+/// Sends `event` to the program in the channel's focus. One the connection refuses is lost.
+fn input(shared: &Shared, channel: &ChannelHandle, event: InputEvent) {
+    let view = shared.lock();
+    if channel.input(view.focus, vec![event]).is_err() {
+        view.forget_unsent();
     }
 }
 

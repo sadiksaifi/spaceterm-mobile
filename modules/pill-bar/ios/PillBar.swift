@@ -24,6 +24,19 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   struct Item: Equatable {
     var key = ""
     var name = ""
+    /** The work the pill's program reports, shown before its name. */
+    var progress: Progress?
+    /** What VoiceOver says of `progress`. */
+    var status = ""
+  }
+
+  /** Work as SpaceTerm Desktop shows it on a Tab's glyph. */
+  enum Progress: Equatable {
+    /** How far it has come, from 0 to 1. */
+    case busy(CGFloat)
+    case indeterminate
+    case error
+    case paused
   }
 
   /** A round glass button beside the capsule. */
@@ -56,6 +69,8 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   private static let inset: CGFloat = 4
   /** The space either side of a name in its pill. */
   private static let pad: CGFloat = 19.5
+  /** The room a progress mark takes before a name, with the space after it. */
+  fileprivate static let markRoom = ProgressMark.size + 6
   /** How far the highlight stands past its pill at either side, over the room beside the names
    * next to it, as the system tab bar's does. */
   private static let spill: CGFloat = 10
@@ -389,7 +404,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
 
     let items = content.items
     let font = self.font
-    let names = items.map { width(of: $0.name, in: font) }
+    let names = items.map { width(of: $0.name, in: font) + ($0.progress == nil ? 0 : Self.markRoom) }
     // The pills lie clear of the capsule's ends by the highlight's room there.
     let margin = Self.inset + Self.spill
     // The trailing action's pill takes its width from the row's end: while the capsule is wide,
@@ -445,6 +460,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
       leaving[item.key] = nil
       if let pill = pills[item.key] {
         pill.name = item.name
+        pill.show(item.progress, status: item.status)
         pill.selected = item.key == content.selected
         pill.place(frame, text: text)
       } else {
@@ -453,6 +469,7 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         pills[item.key] = pill
         UIView.performWithoutAnimation {
           pill.name = item.name
+          pill.show(item.progress, status: item.status)
           pill.selected = item.key == content.selected
           pill.place(frame, text: text)
           pill.alpha = 0
@@ -961,9 +978,10 @@ final class PillBar: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
   }
 }
 
-/** A pill's name in the row. */
+/** A pill's name in the row, after the mark of its progress. */
 private final class PillView: UIView {
   let label = UILabel()
+  private let mark = ProgressMark()
   private let activate: () -> Void
 
   var name = "" {
@@ -999,6 +1017,15 @@ private final class PillView: UIView {
     label.contentMode = .center
     label.textColor = .label
     addSubview(label)
+    mark.isHidden = true
+    addSubview(mark)
+  }
+
+  /** Shows `progress` before the name, and tells VoiceOver of it as `status`. */
+  func show(_ progress: PillBar.Progress?, status: String) {
+    mark.progress = progress
+    mark.isHidden = progress == nil
+    accessibilityValue = progress == nil ? nil : status
   }
 
   @available(*, unavailable)
@@ -1018,10 +1045,14 @@ private final class PillView: UIView {
     return ceil(text.size().width)
   }
 
-  /** Lies at `frame` in the row, with its name `text` wide in the middle. */
+  /** Lies at `frame` in the row, with its name and its progress `text` wide in the middle. */
   func place(_ frame: CGRect, text: CGFloat) {
     self.frame = frame
-    label.frame = CGRect(x: (frame.width - text) / 2, y: 0, width: text, height: frame.height)
+    let start = (frame.width - text) / 2
+    let room = mark.progress == nil ? 0 : min(PillBar.markRoom, text)
+    let size = ProgressMark.size
+    mark.frame = CGRect(x: start, y: (frame.height - size) / 2, width: size, height: size)
+    label.frame = CGRect(x: start + room, y: 0, width: text - room, height: frame.height)
   }
 
   override func accessibilityActivate() -> Bool {
@@ -1163,5 +1194,91 @@ private final class SideButton: UIView {
     super.layoutSubviews()
     // The glass is a point inside the button's place all round, as SwiftUI's glass button is.
     for view in [place, button] { view.frame = bounds.insetBy(dx: 1, dy: 1) }
+  }
+}
+
+/**
+ * A pill's progress, in the system's own marks: a ring that fills for work that says how far it
+ * has come, the activity indicator for work that does not, and symbols for an error or a pause.
+ * The colors are Desktop's: busy work in the tint, an error in red, a pause quiet.
+ */
+private final class ProgressMark: UIView {
+  static let size: CGFloat = 13
+
+  var progress: PillBar.Progress? {
+    didSet {
+      guard progress != oldValue else { return }
+      update()
+    }
+  }
+
+  private let spinner = UIActivityIndicatorView(style: .medium)
+  private let symbol = UIImageView()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isOpaque = false
+    isUserInteractionEnabled = false
+    contentMode = .redraw
+    spinner.hidesWhenStopped = true
+    spinner.color = .secondaryLabel
+    addSubview(spinner)
+    symbol.contentMode = .center
+    symbol.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
+      pointSize: Self.size - 2, weight: .semibold)
+    addSubview(symbol)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    symbol.frame = bounds
+    // The indicator draws at its own size, so it is scaled down to the mark's.
+    let natural = spinner.intrinsicContentSize
+    spinner.bounds = CGRect(origin: .zero, size: natural)
+    spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    let scale = natural.width > 0 ? bounds.width / natural.width : 1
+    spinner.transform = CGAffineTransform(scaleX: scale, y: scale)
+  }
+
+  private func update() {
+    switch progress {
+    case .indeterminate: spinner.startAnimating()
+    default: spinner.stopAnimating()
+    }
+    switch progress {
+    case .error:
+      symbol.image = UIImage(systemName: "exclamationmark.triangle.fill")
+      symbol.tintColor = .systemRed
+    case .paused:
+      symbol.image = UIImage(systemName: "pause.fill")
+      symbol.tintColor = .secondaryLabel
+    default:
+      symbol.image = nil
+    }
+    setNeedsDisplay()
+  }
+
+  override func draw(_ rect: CGRect) {
+    guard case .busy(let done) = progress else { return }
+    let width: CGFloat = 2
+    let ring = bounds.insetBy(dx: width / 2, dy: width / 2)
+    let track = UIBezierPath(ovalIn: ring)
+    track.lineWidth = width
+    UIColor.tertiaryLabel.setStroke()
+    track.stroke()
+    let center = CGPoint(x: ring.midX, y: ring.midY)
+    let start = -CGFloat.pi / 2
+    let arc = UIBezierPath(
+      arcCenter: center, radius: ring.width / 2, startAngle: start,
+      endAngle: start + 2 * .pi * min(max(done, 0), 1), clockwise: true)
+    arc.lineWidth = width
+    arc.lineCapStyle = .round
+    tintColor.setStroke()
+    arc.stroke()
   }
 }

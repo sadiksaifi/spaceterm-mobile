@@ -3,7 +3,9 @@ use crate::record_file::hex;
 use spaceterm_client::hierarchy::{
     CloseConfirmation, CloseTarget, Id, Inventory, Pane, Side, Tab, Workspace,
 };
-use spaceterm_client::pane::metadata::{self, CommandState, Snapshot, TitleProvenance};
+use spaceterm_client::pane::metadata::{
+    self, CommandState, Freshness, Progress, Snapshot, TitleProvenance,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TabSummary {
@@ -38,8 +40,54 @@ pub struct PaneSummary {
     /// Closing it would end work, as the Machine last observed. A Machine that does not publish
     /// what it observes leaves this to the shell's report of a running command.
     pub running: bool,
+    pub progress: PaneProgress,
     /// What Close Pane sends back. Opaque outside this crate.
     pub seen: String,
+}
+
+/// The work a Pane's program reports, by OSC 9;4 or by animating its title, as Desktop shows it
+/// on the Pane's glyph. Percentages run from 0 to 100.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PaneProgress {
+    None,
+    /// Work that says how far it has come.
+    Busy {
+        percent: u8,
+    },
+    /// Work that does not say how far it has come.
+    Indeterminate,
+    Error {
+        percent: u8,
+    },
+    Paused {
+        percent: u8,
+    },
+}
+
+/// What `pane` reports, as Desktop's `TerminalProgress` reads it. A report the Machine no longer
+/// stands by, as of a program that exited, shows nothing.
+fn progress(pane: &Pane) -> PaneProgress {
+    let Some(snapshot) = pane.presentation.as_deref() else {
+        return PaneProgress::None;
+    };
+    if snapshot.freshness != Freshness::Live {
+        return PaneProgress::None;
+    }
+    match snapshot.progress {
+        // Desktop draws an animated title as it draws work of unknown length.
+        Progress::None if snapshot.title_activity => PaneProgress::Indeterminate,
+        Progress::None => PaneProgress::None,
+        Progress::Normal(percent) => PaneProgress::Busy {
+            percent: percent.min(100),
+        },
+        Progress::Indeterminate => PaneProgress::Indeterminate,
+        Progress::Error(percent) => PaneProgress::Error {
+            percent: percent.min(100),
+        },
+        Progress::Paused(percent) => PaneProgress::Paused {
+            percent: percent.min(100),
+        },
+    }
 }
 
 /// The Tabs of `workspace`, in the order the Machine keeps them. `client` is this device's
@@ -72,6 +120,7 @@ pub(crate) fn tabs(
                         },
                         pane,
                     ),
+                    progress: progress(pane),
                     seen: write_close(
                         inventory,
                         CloseTarget::Pane {
@@ -254,9 +303,7 @@ mod tests {
     use spaceterm_client::hierarchy::{
         CloseInventory, ConfirmedControl, ConfirmedPane, Foreground, PaneActivity,
     };
-    use spaceterm_client::pane::metadata::{
-        Command, DirectoryProvenance, Freshness, Progress, PromptZone, TitleGlyph,
-    };
+    use spaceterm_client::pane::metadata::{Command, DirectoryProvenance, PromptZone, TitleGlyph};
     use std::path::PathBuf;
 
     fn id(byte: u8) -> Id {
@@ -376,6 +423,33 @@ mod tests {
             .map(|presentation| pane_name(&pane(10, presentation)))
             .collect();
         assert_eq!(names, ["Claude Code", "expo start", "zsh", "Terminal"]);
+    }
+
+    #[test]
+    fn a_pane_shows_the_progress_its_machine_stands_by() {
+        let reported = |progress, title_activity, freshness| {
+            let snapshot = Snapshot {
+                progress,
+                title_activity,
+                freshness,
+                ..snapshot("zsh", "", TitleProvenance::Fallback, None)
+            };
+            super::progress(&pane(10, Some(snapshot)))
+        };
+        assert_eq!(
+            reported(Progress::Normal(140), false, Freshness::Live),
+            PaneProgress::Busy { percent: 100 }
+        );
+        assert_eq!(
+            reported(Progress::None, true, Freshness::Live),
+            PaneProgress::Indeterminate
+        );
+        // A program that exited leaves no progress behind.
+        assert_eq!(
+            reported(Progress::Error(30), false, Freshness::Stale),
+            PaneProgress::None
+        );
+        assert_eq!(super::progress(&pane(10, None)), PaneProgress::None);
     }
 
     #[test]

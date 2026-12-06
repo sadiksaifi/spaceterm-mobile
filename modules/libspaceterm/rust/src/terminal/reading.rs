@@ -1,0 +1,1331 @@
+//! This device's reading of a Pane: its Scrollback Cache, where the view is, and where a swipe
+//! goes. The view moves through history with no round trip within cached rows, unless the program
+//! asked for the wheel: then a swipe goes to the program, as Desktop's wheel does. A program that
+//! tracks the mouse takes taps and drags as Desktop's pointer, too.
+//!
+//! The platform scrolls point by point, so a screen carries the lines around the view as well:
+//! a screen's worth above and below it, drawn before the finger gets there.
+use super::draw::{Painter, TerminalCursor, TerminalLine};
+use super::links;
+use spaceterm_protocol::pane::effects::Hyperlink;
+use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPhase};
+use spaceterm_protocol::protocol::Page;
+use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
+use spaceterm_terminal_client::find::{FindDirection, FindQueryGeneration};
+use spaceterm_terminal_client::prediction::Overlay;
+use spaceterm_terminal_client::render::FindHighlight;
+use spaceterm_terminal_client::screen::DecodedScreen;
+use spaceterm_terminal_client::scrollback::{
+    self, CopyOutcome, Grid, PageRequest, PointerEvent, Scrollback,
+};
+use spaceterm_terminal_client::selection::{SelectionCopy, SelectionCopyOptions};
+use spaceterm_terminal_client::snapshot::{
+    CursorSnapshot, HistorySnapshot, PresentationGeneration, RowSnapshot, ScreenSizeSnapshot,
+    ScreenSnapshot, ScreenState,
+};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// The most wheel steps one message carries: the Machine refuses more.
+const MAX_WHEEL_STEPS: i32 = 100;
+
+/// The lines to draw, `columns` wide, from line `first`: a window around the view. Lines count
+/// within one history epoch, oldest first, and the screen's rows follow its history.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalScreen {
+    pub columns: u16,
+    /// The screen's rows.
+    pub rows: u16,
+    /// What every cell without a background of its own shows. Colors are `0xRRGGBBAA`.
+    pub background: u32,
+    pub first: u64,
+    pub lines: Vec<TerminalLine>,
+    pub cursor: Option<TerminalCursor>,
+    pub place: TerminalPlace,
+    /// The program tracks the mouse, so taps and drags go to it: see `PaneTerminal::pointer`.
+    pub mouse_tracking: bool,
+    /// Terminal Find's results while it is open. Its matches show in `lines`.
+    pub find: Option<TerminalFind>,
+}
+
+/// What Terminal Find found, as Desktop finds it: in the history this device has read and the
+/// screen, more as pages of history arrive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalFind {
+    pub matches: u64,
+    /// The current match's place among them, from 1. `None` until a step selects one.
+    pub current: Option<u64>,
+    /// The lines the current match covers, both included, when the screen carries them.
+    pub current_lines: Option<FoundLines>,
+    /// Counts the steps made: one more shows the match a step selected.
+    pub steps: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FoundLines {
+    pub first: u64,
+    pub last: u64,
+}
+
+/// Which way a Find step goes: toward newer lines, or toward older ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FindStep {
+    Next,
+    Previous,
+}
+
+/// Where the view is among the Session's lines, and what a swipe moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalPlace {
+    /// Lines are numbered anew in each epoch, as when the Session's history is cleared.
+    pub epoch: u64,
+    /// The oldest line the view can show.
+    pub oldest: u64,
+    /// The line of the screen's top row.
+    pub screen: u64,
+    /// The line at the view's top: `screen` while the view follows the screen.
+    pub top: u64,
+    /// The last scroll applied, as `PaneTerminal::scroll` numbered it.
+    pub scroll: u64,
+    pub swipes: Swipes,
+}
+
+/// Cells from `start` through `end`, both included, as line and column. Lines count within
+/// `epoch`, as a screen's do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalSelection {
+    pub epoch: u64,
+    pub start_line: u64,
+    pub start_column: u16,
+    pub end_line: u64,
+    pub end_column: u16,
+}
+
+/// The rows of the lines a screen carries, which a touch selects among.
+#[derive(Clone)]
+pub(crate) struct Window {
+    epoch: u64,
+    first: u64,
+    columns: u16,
+    rows: Arc<[RowSnapshot<Hyperlink>]>,
+    wrapped: Arc<[bool]>,
+    cursor: CursorSnapshot,
+}
+
+impl Window {
+    /// The web address cell `column` of line `line` links to, if any.
+    pub(crate) fn link(&self, line: u64, column: u16) -> Option<String> {
+        let row = self
+            .rows
+            .get(usize::try_from(line.checked_sub(self.first)?).ok()?)?;
+        let link = row.get(usize::from(column))?.hyperlink.as_deref()?;
+        links::address(link).map(str::to_owned)
+    }
+
+    /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
+    /// double or triple click selects them on Desktop: by Desktop's own rules, over these rows.
+    pub(crate) fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
+        let row = usize::try_from(line.checked_sub(self.first)?).ok()?;
+        if row >= self.rows.len() || column >= self.columns {
+            return None;
+        }
+        let rows = u16::try_from(self.rows.len()).ok()?;
+        let state = ScreenState {
+            rows: Arc::clone(&self.rows),
+            row_soft_wrapped: Arc::clone(&self.wrapped),
+            size: ScreenSizeSnapshot {
+                cols: self.columns,
+                rows,
+            },
+            history: HistorySnapshot {
+                epoch: self.epoch,
+                oldest: self.first,
+                total: self.first,
+            },
+            ..ScreenState::default()
+        };
+        let mut scrollback: Scrollback<ScreenSnapshot<Hyperlink>> = Scrollback::default();
+        scrollback.screen(Arc::new(ScreenSnapshot {
+            state,
+            cursor: self.cursor,
+            palette: Arc::new([[0; 3]; 256]),
+        }));
+        let grid = Grid {
+            columns: self.columns,
+            rows,
+            cell_width: 1.0,
+            cell_height: 1.0,
+        };
+        let press = PointerEvent::Press {
+            x: f32::from(column) + 0.5,
+            y: row as f32 + 0.5,
+        };
+        let now = Instant::now();
+        for _ in 0..clicks.clamp(2, 3) {
+            scrollback.pointer(press, grid, now);
+            scrollback.pointer(PointerEvent::Release, grid, now);
+        }
+        let selected = scrollback.accessibility_view().selection?;
+        Some(TerminalSelection {
+            epoch: selected.epoch,
+            start_line: selected.start.0,
+            start_column: selected.start.1,
+            end_line: selected.end.0,
+            end_column: selected.end.1,
+        })
+    }
+}
+
+/// What a vertical swipe on the terminal moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Swipes {
+    /// The view, through history.
+    History,
+    /// The program, which asked for the wheel.
+    Program,
+    /// Nothing: the alternate screen has no history, and its program asked for no wheel.
+    Nothing,
+}
+
+/// Where a swipe of the terminal is in its course.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SwipePhase {
+    /// The finger came down and started moving.
+    Began,
+    Moved,
+    /// The finger lifted.
+    Ended,
+    /// The swipe coasts on after the finger lifted.
+    CoastBegan,
+    Coasted,
+    CoastEnded,
+}
+
+/// Where a touch for a program that tracks the mouse is in its course, as the left button's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PointerPhase {
+    /// The finger came down.
+    Press,
+    /// The finger moved.
+    Motion,
+    /// The finger lifted, or the touch was cancelled.
+    Release,
+}
+
+/// The last frame's state that drawing and the wheel need beyond its rows.
+struct Frame {
+    colors: Colors,
+    modes: Modes,
+    geometry: Geometry,
+    history: History,
+    /// The Machine's generation of the screen, which a wheel names.
+    generation: u64,
+}
+
+impl Frame {
+    fn cell_pixels(&self) -> (f32, f32) {
+        let (width, height) = self.geometry.cell_pixels.unwrap_or((8, 16));
+        (f32::from(width), f32::from(height))
+    }
+
+    /// `at`, in cells from the grid's top-left, in pixels within the grid, as the Machine measures
+    /// the wheel and the pointer.
+    fn pixels(&self, at: (f32, f32)) -> (f32, f32) {
+        let (cell_width, cell_height) = self.cell_pixels();
+        let width = f32::from(self.geometry.columns) * cell_width;
+        let height = f32::from(self.geometry.rows) * cell_height;
+        (
+            (at.0 * cell_width).clamp(0.0, (width - 1.0).max(0.0)),
+            (at.1 * cell_height).clamp(0.0, (height - 1.0).max(0.0)),
+        )
+    }
+
+    /// The grid's cell at `at`, as column and row.
+    fn cell(&self, at: (f32, f32)) -> (u16, u16) {
+        let within = |at: f32, cells: u16| at.clamp(0.0, f32::from(cells.saturating_sub(1))) as u16;
+        (
+            within(at.0, self.geometry.columns),
+            within(at.1, self.geometry.rows),
+        )
+    }
+}
+
+/// Rows the view would show from some line, and how far that is behind the screen.
+struct Shown {
+    screen: Arc<ScreenSnapshot<Hyperlink>>,
+    behind: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Reading {
+    scrollback: Scrollback<ScreenSnapshot<Hyperlink>>,
+    frame: Option<Frame>,
+    /// The last frame's screen, whose cursor shows wherever the view is.
+    screen: Option<Arc<ScreenSnapshot<Hyperlink>>>,
+    presented: PresentationGeneration,
+    /// The last scroll applied.
+    scrolled: u64,
+    /// A copy waits for rows of its Selection.
+    copying: bool,
+    /// The Terminal Find query while Find is open, numbered as the platform numbered it.
+    find: Option<(FindQueryGeneration, String)>,
+    /// The number of the last query the platform set or ended.
+    finds: u64,
+    /// The Find steps made.
+    steps: u64,
+    /// The current match as last presented, and the one to select again once the history read
+    /// anew after the epoch changed holds as many matches.
+    current: Option<Current>,
+    restore: Option<Current>,
+    /// The cell of the last report of a touch pressed on the program, while it lasts.
+    pointing: Option<(u16, u16)>,
+    /// The predictions of what the Machine will echo, drawn over the screen while the view
+    /// follows it.
+    prediction: Option<Overlay>,
+}
+
+/// The current match of a query, kept across a change of history epoch. A grid that changes
+/// height starts a new epoch, as the keyboard does, which loses the current match and the view;
+/// lines keep their numbers, so both come back where they were.
+#[derive(Clone, Copy)]
+struct Current {
+    generation: FindQueryGeneration,
+    /// The match's first line, and the matches before it that start on that line.
+    line: u64,
+    before: usize,
+    /// The query's matches when it was current.
+    matches: usize,
+    /// The view's top, `None` while it followed the screen.
+    top: Option<u64>,
+}
+
+impl Reading {
+    /// Starts reading a channel of Session `session`. Rows already cached stay when it is the
+    /// Session they came from.
+    pub(crate) fn attach(&mut self, session: [u8; 32]) {
+        self.scrollback.retain();
+        self.scrollback.attach(session);
+        // The Machine knows of no press made on another channel.
+        self.pointing = None;
+        // Retaining ends Find, which stays open across a reconnect.
+        if let Some((generation, query)) = &self.find {
+            self.scrollback.set_find_query(*generation, query.clone());
+        }
+    }
+
+    /// Opens Terminal Find on `query`, or with `None` ends it, unless query `number` is the one
+    /// set last. While Find is open, every page of history this device can hold is asked for.
+    pub(crate) fn find(&mut self, number: u64, query: Option<String>) {
+        if number == self.finds {
+            return;
+        }
+        self.finds = number;
+        let generation = FindQueryGeneration::from_counter(number);
+        self.find = None;
+        self.restore = None;
+        match query {
+            // A query past the limit ends Find.
+            Some(query) if self.scrollback.set_find_query(generation, query.clone()) => {
+                self.find = Some((generation, query));
+            }
+            Some(_) => {}
+            None => {
+                self.scrollback.end_find(generation);
+            }
+        }
+    }
+
+    /// Selects the next or previous match, as Desktop does, and moves the view to show it.
+    /// Whether there was one.
+    pub(crate) fn find_step(&mut self, step: FindStep) -> bool {
+        let Some((generation, _)) = self.find else {
+            return false;
+        };
+        let direction = match step {
+            FindStep::Next => FindDirection::Next,
+            FindStep::Previous => FindDirection::Previous,
+        };
+        self.restore = None;
+        let stepped = self.scrollback.navigate_find(generation, direction);
+        if stepped {
+            self.steps += 1;
+        }
+        stepped
+    }
+
+    /// Takes a newly decoded frame, and returns its screen.
+    pub(crate) fn frame(
+        &mut self,
+        decoded: &DecodedScreen<Hyperlink>,
+    ) -> Arc<ScreenSnapshot<Hyperlink>> {
+        self.presented = self.presented.next();
+        let screen = Arc::new(snapshot(decoded, self.presented));
+        let epoch = self.frame.as_ref().map(|frame| frame.history.epoch);
+        self.scrollback.screen(Arc::clone(&screen));
+        // A new epoch sends the view back to the screen and drops the current match.
+        if epoch.is_some_and(|epoch| epoch != decoded.history.epoch)
+            && let Some(current) = self.current.take()
+        {
+            if let Some(top) = current.top {
+                self.scrollback
+                    .scroll_to(top.saturating_sub(decoded.history.oldest));
+            }
+            self.restore = Some(current);
+        }
+        self.screen = Some(Arc::clone(&screen));
+        self.frame = Some(Frame {
+            colors: decoded.colors.clone(),
+            modes: decoded.modes,
+            geometry: decoded.geometry,
+            history: decoded.history,
+            generation: decoded.generation,
+        });
+        screen
+    }
+
+    /// Sets the predictions to draw over the screen. Whether they changed, so the view needs
+    /// drawing again.
+    pub(crate) fn predict(&mut self, overlay: Option<Overlay>) -> bool {
+        let changed = self.prediction != overlay;
+        self.prediction = overlay;
+        changed
+    }
+
+    /// A swipe of `rows` for the program, positive toward older rows, with the finger at `at`,
+    /// in cells from the grid's top-left. `None` when the program did not ask for the wheel.
+    pub(crate) fn swipe(&self, rows: i32, phase: SwipePhase, at: (f32, f32)) -> Option<Wheel> {
+        let frame = self.frame.as_ref()?;
+        if swipes(frame.modes) != Swipes::Program {
+            return None;
+        }
+        let (x, y) = frame.pixels(at);
+        Some(Wheel {
+            screen_generation: frame.generation,
+            horizontal_steps: 0,
+            vertical_steps: rows.clamp(-MAX_WHEEL_STEPS, MAX_WHEEL_STEPS),
+            phase: match phase {
+                SwipePhase::Began => WheelPhase::GestureStarted,
+                SwipePhase::Moved => WheelPhase::GestureChanged,
+                SwipePhase::Ended => WheelPhase::GestureEnded,
+                SwipePhase::CoastBegan => WheelPhase::MomentumStarted,
+                SwipePhase::Coasted => WheelPhase::MomentumChanged,
+                SwipePhase::CoastEnded => WheelPhase::MomentumEnded,
+            },
+            x,
+            y,
+            modifiers: 0,
+            shift_selection: false,
+        })
+    }
+
+    /// A touch at `at`, in cells from the grid's top-left, as the left button's press, motion or
+    /// release for the program. A press decides where its whole touch goes, as on Desktop: one
+    /// pressed while the program tracked the mouse ends there even if it stopped since, and one
+    /// pressed while it did not sends nothing. Motion within the cell last reported sends nothing.
+    pub(crate) fn pointer(&mut self, phase: PointerPhase, at: (f32, f32)) -> Option<Pointer> {
+        let frame = self.frame.as_ref()?;
+        let cell = frame.cell(at);
+        match phase {
+            PointerPhase::Press => {
+                self.pointing = frame.modes.mouse_tracking.then_some(cell);
+                self.pointing?;
+            }
+            PointerPhase::Motion => {
+                if self.pointing? == cell {
+                    return None;
+                }
+                self.pointing = Some(cell);
+            }
+            PointerPhase::Release => {
+                self.pointing.take()?;
+            }
+        }
+        let (x, y) = frame.pixels(at);
+        Some(Pointer {
+            screen_generation: frame.generation,
+            phase: match phase {
+                PointerPhase::Press => pane::PointerPhase::Press,
+                PointerPhase::Motion => pane::PointerPhase::Motion,
+                PointerPhase::Release => pane::PointerPhase::Release,
+            },
+            button: Some(pane::PointerButton::Left),
+            x,
+            y,
+            modifiers: 0,
+            shift_selection: false,
+        })
+    }
+
+    /// Moves the view to start at line `line`, or to follow the screen from the screen's line on.
+    /// `serial` numbers the move, which the next screen tells. Whether the view moved.
+    pub(crate) fn scroll(&mut self, line: u64, serial: u64) -> bool {
+        self.scrolled = serial;
+        let Some(frame) = &self.frame else {
+            return false;
+        };
+        let oldest = frame.history.oldest;
+        self.scrollback.scroll_to(line.saturating_sub(oldest))
+    }
+
+    /// Copies `selection` as Desktop does, wrapped rows joined. `None` while some of its rows are
+    /// not cached: they are asked for, and `copied` completes the copy once they come.
+    pub(crate) fn copy(&mut self, selection: TerminalSelection) -> Option<SelectionCopy> {
+        let selected = scrollback::EpochSelection {
+            epoch: selection.epoch,
+            start: (selection.start_line, selection.start_column),
+            end: (selection.end_line, selection.end_column),
+        };
+        self.copying = false;
+        if !self.scrollback.select(Some(selected)) && !self.scrollback.selection_present() {
+            return None;
+        }
+        self.copied_now()
+    }
+
+    /// The copy that waited for rows, once they are all cached.
+    pub(crate) fn copied(&mut self) -> Option<SelectionCopy> {
+        if !self.copying || !self.scrollback.copy_ready() {
+            return None;
+        }
+        self.copied_now()
+    }
+
+    fn copied_now(&mut self) -> Option<SelectionCopy> {
+        match self.scrollback.copy(SelectionCopyOptions::default()) {
+            CopyOutcome::Ready(copy) => {
+                // The platform shows the Selection; this one only copies.
+                self.scrollback.select(None);
+                self.copying = false;
+                Some(copy)
+            }
+            CopyOutcome::Pending => {
+                self.copying = true;
+                None
+            }
+            CopyOutcome::Nothing => {
+                self.scrollback.select(None);
+                self.copying = false;
+                None
+            }
+        }
+    }
+
+    /// Returns the view to the screen, as typing does. Whether it moved.
+    pub(crate) fn follow(&mut self) -> bool {
+        self.scrollback.input()
+    }
+
+    /// The pages of history the view needs now.
+    pub(crate) fn requests(&mut self) -> Vec<PageRequest> {
+        self.scrollback.requests()
+    }
+
+    /// Forgets requests the connection could not send, so they are asked for again.
+    pub(crate) fn unsent(&mut self, requests: &[PageRequest]) {
+        self.scrollback.unsent(requests);
+    }
+
+    /// Settles `request` with the Machine's page, or with none when it refused or never answered.
+    pub(crate) fn page(&mut self, request: PageRequest, page: Option<Page>) {
+        let columns = self
+            .frame
+            .as_ref()
+            .map_or(0, |frame| frame.geometry.columns);
+        let decoded =
+            page.and_then(|page| scrollback::decode_page(request, page, columns, links::resolve));
+        self.scrollback.page(request, decoded);
+    }
+
+    /// The lines to draw in `theme`: the view's, and a screen's worth above and below it, with
+    /// their rows.
+    pub(crate) fn present(
+        &mut self,
+        theme: &PresentationStyle,
+    ) -> Option<(TerminalScreen, Window)> {
+        self.restore_current();
+        let frame = self.frame.as_ref()?;
+        let painter = Painter::new(&frame.colors, frame.modes.reversed, theme);
+        let columns = frame.geometry.columns;
+        let height = u64::from(frame.geometry.rows);
+        let history = frame.history;
+        let swipes = swipes(frame.modes);
+        let mouse_tracking = frame.modes.mouse_tracking;
+        // The alternate screen has no history.
+        let oldest = if frame.modes.alternate_screen {
+            history.total
+        } else {
+            history.oldest
+        };
+        let screen = Arc::clone(self.screen.as_ref()?);
+        let view = self.shown(None)?;
+        // While the view follows the screen, the predictions show in its rows and move the cursor
+        // after them. What a touch selects or copies never holds them.
+        let predicted = self
+            .prediction
+            .as_ref()
+            .filter(|_| view.behind == 0)
+            .map(|overlay| {
+                let (mut rows, mut cursor) = ((*view.screen).clone(), (*screen).clone());
+                overlay.apply(&mut rows);
+                overlay.apply(&mut cursor);
+                (rows, cursor)
+            });
+        let top = history.total.saturating_sub(view.behind);
+        let first = top.saturating_sub(height).max(oldest);
+        let end = top.saturating_add(height * 2).min(history.total + height);
+        let mut rows: Vec<(RowSnapshot<Hyperlink>, bool)> = Vec::new();
+        let generation = self.find.as_ref().map(|(generation, _)| *generation);
+        // The matches in the rows taken, by line, as each view starting at `from` placed them.
+        let mut found: Vec<(u64, FindHighlight)> = Vec::new();
+        let mut take = |shown: &Shown, from: u64, skip: u64, count: u64| {
+            let state = &shown.screen.state;
+            if let Some(find) = state
+                .find
+                .as_ref()
+                .filter(|find| Some(find.generation) == generation)
+            {
+                let taken = from + skip..from + skip + count;
+                found.extend(
+                    find.visible_spans
+                        .iter()
+                        .map(|span| (from + u64::from(span.row), span))
+                        .filter(|(line, _)| taken.contains(line))
+                        .map(|(line, span)| {
+                            let highlight = FindHighlight {
+                                row: 0,
+                                start_column: span.start_column,
+                                end_column: span.end_column,
+                                current: span.current,
+                            };
+                            (line, highlight)
+                        }),
+                );
+            }
+            let skip = usize::try_from(skip).unwrap_or(usize::MAX);
+            let count = usize::try_from(count).unwrap_or(usize::MAX);
+            let wrapped = |index: usize| state.row_soft_wrapped.get(index).copied();
+            rows.extend(
+                state
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .skip(skip)
+                    .take(count)
+                    .map(|(index, row)| (Arc::clone(row), wrapped(index).unwrap_or(false))),
+            );
+        };
+        if first < top {
+            let above = self.shown(Some(first - oldest))?;
+            take(&above, first, 0, top - first);
+        }
+        take(&view, top, 0, height);
+        let below = top + height;
+        if below < end {
+            // From a line on the screen, the view shows the screen's rows.
+            let shown = self.shown(Some(below - oldest))?;
+            let start = history.total.saturating_sub(shown.behind);
+            take(&shown, start, below - start, end - below);
+        }
+        let mut highlights: Vec<FindHighlight> = Vec::new();
+        let lines = (first..)
+            .zip(&rows)
+            .map(|(line, (row, _))| {
+                let row = predicted
+                    .as_ref()
+                    .zip(line.checked_sub(top).filter(|row| *row < height))
+                    .and_then(|((rows, _), row)| rows.state.rows.get(usize::try_from(row).ok()?))
+                    .unwrap_or(row);
+                highlights.clear();
+                highlights.extend(
+                    found
+                        .iter()
+                        .filter(|(at, _)| *at == line)
+                        .map(|(_, highlight)| *highlight),
+                );
+                painter.line(row, &highlights)
+            })
+            .collect();
+        let current = found.iter().filter(|(_, highlight)| highlight.current);
+        let current_lines = current
+            .clone()
+            .map(|(line, _)| *line)
+            .min()
+            .zip(current.map(|(line, _)| *line).max())
+            .map(|(first, last)| FoundLines { first, last });
+        let snapshot = view
+            .screen
+            .state
+            .find
+            .as_ref()
+            .filter(|find| Some(find.generation) == generation);
+        self.current = generation
+            .zip(snapshot)
+            .filter(|(_, find)| find.current_match.is_some())
+            .and_then(|(generation, find)| {
+                let (line, at) = found.iter().find(|(_, highlight)| highlight.current)?;
+                let before = found
+                    .iter()
+                    .filter(|(on, highlight)| {
+                        on == line && highlight.start_column < at.start_column
+                    })
+                    .count();
+                Some(Current {
+                    generation,
+                    line: *line,
+                    before,
+                    matches: find.total_matches,
+                    top: (top < history.total).then_some(top),
+                })
+            });
+        let find = snapshot.map(|find| TerminalFind {
+            matches: find.total_matches as u64,
+            current: find.current_match.map(|index| index as u64),
+            current_lines,
+            steps: self.steps,
+        });
+        if first < top || below < end {
+            // Back to the view.
+            self.scrollback.scroll_to(top - oldest);
+        }
+        let window = Window {
+            epoch: history.epoch,
+            first,
+            columns,
+            wrapped: rows.iter().map(|(_, wrapped)| *wrapped).collect(),
+            rows: rows.into_iter().map(|(row, _)| row).collect(),
+            cursor: screen.cursor,
+        };
+        let screen = TerminalScreen {
+            columns,
+            rows: height as u16,
+            background: painter.background(),
+            first,
+            lines,
+            cursor: painter.cursor(
+                predicted.as_ref().map_or(&screen, |(_, cursor)| cursor),
+                history.total,
+            ),
+            place: TerminalPlace {
+                epoch: history.epoch,
+                oldest,
+                screen: history.total,
+                top,
+                scroll: self.scrolled,
+                swipes,
+            },
+            mouse_tracking,
+            find,
+        };
+        Some((screen, window))
+    }
+
+    /// Selects again the match that was current before the epoch changed, once the history read
+    /// anew holds as many matches, and leaves the view where it is.
+    fn restore_current(&mut self) {
+        let (Some(restore), Some((generation, _)), Some(frame)) =
+            (self.restore, &self.find, &self.frame)
+        else {
+            return;
+        };
+        let (generation, oldest, total) = (*generation, frame.history.oldest, frame.history.total);
+        if restore.generation != generation {
+            self.restore = None;
+            return;
+        }
+        let Some(view) = self.shown(None) else {
+            return;
+        };
+        let read = view
+            .screen
+            .state
+            .find
+            .as_ref()
+            .map(|find| find.total_matches);
+        if read.is_none_or(|read| read < restore.matches) {
+            return;
+        }
+        self.restore = None;
+        let top = total.saturating_sub(view.behind);
+        // From a view starting on its line, the next match is the first that ends there or after.
+        self.scrollback
+            .scroll_to(restore.line.saturating_sub(oldest));
+        for _ in 0..=restore.before {
+            self.scrollback
+                .navigate_find(generation, FindDirection::Next);
+        }
+        self.scrollback.scroll_to(top.saturating_sub(oldest));
+    }
+
+    /// The rows the view shows `offset` rows below the oldest line, or where it is.
+    fn shown(&mut self, offset: Option<u64>) -> Option<Shown> {
+        if let Some(offset) = offset {
+            self.scrollback.scroll_to(offset);
+        }
+        self.presented = self.presented.next();
+        let presented = self.scrollback.present(self.presented)?;
+        Some(Shown {
+            screen: presented.screen,
+            behind: presented.scrolled_rows,
+        })
+    }
+}
+
+/// What a swipe moves in `modes`. A program that reports the mouse takes the wheel; on the
+/// alternate screen, which has no Scrollback, one that asked for alternate scrolling takes it as
+/// arrow keys.
+fn swipes(modes: Modes) -> Swipes {
+    if modes.mouse_tracking || modes.alternate_screen && modes.alternate_scroll {
+        Swipes::Program
+    } else if modes.alternate_screen {
+        Swipes::Nothing
+    } else {
+        Swipes::History
+    }
+}
+
+/// `decoded` as the Scrollback reads it. Colors are resolved when the screen is drawn, from this
+/// device's theme.
+pub(crate) fn snapshot(
+    decoded: &DecodedScreen<Hyperlink>,
+    generation: PresentationGeneration,
+) -> ScreenSnapshot<Hyperlink> {
+    let mut state = ScreenState::default();
+    decoded.apply_to_rows(&mut state, generation);
+    ScreenSnapshot {
+        state,
+        cursor: decoded.cursor_snapshot([0; 3], [0; 3]),
+        palette: Arc::new([[0; 3]; 256]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spaceterm_protocol::protocol::Page;
+    use spaceterm_protocol::protocol::screen::{Cells, Cursor, Row, Run, ScreenUpdate, StyleRef};
+    use spaceterm_terminal_client::screen::ScreenDecoder;
+
+    /// A reading of a 10x4 screen with 5000 rows of history above it, in `modes`.
+    fn reading(modes: Modes) -> Reading {
+        reading_with(modes, Vec::new())
+    }
+
+    /// A reading as `reading` gives, its screen's top rows `rows`.
+    fn reading_with(modes: Modes, rows: Vec<Row>) -> Reading {
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        frame(&mut reading, 1, modes, rows);
+        reading
+    }
+
+    /// Gives `reading` a whole frame of history epoch `epoch`, as `reading_with` describes.
+    fn frame(reading: &mut Reading, epoch: u64, modes: Modes, rows: Vec<Row>) {
+        frame_with(reading, epoch, modes, rows, Cursor::default());
+    }
+
+    /// Gives `reading` a frame as `frame` does, with `cursor`, and returns its screen.
+    fn frame_with(
+        reading: &mut Reading,
+        epoch: u64,
+        modes: Modes,
+        rows: Vec<Row>,
+        cursor: Cursor,
+    ) -> Arc<ScreenSnapshot<Hyperlink>> {
+        let update = ScreenUpdate {
+            rows,
+            cursor,
+            history: History {
+                epoch,
+                oldest: 0,
+                total: 5000,
+            },
+            geometry: Some(Geometry {
+                columns: 10,
+                rows: 4,
+                cell_pixels: Some((8, 16)),
+            }),
+            modes: Some(modes),
+            colors: Some(Colors {
+                foreground: [0xff; 3],
+                background: [0; 3],
+                cursor: [0xff; 3],
+                cursor_text: [0; 3],
+                palette: vec![[0; 3]; 256],
+                foreground_overridden: false,
+                background_overridden: false,
+                cursor_overridden: false,
+                palette_overrides: [0; 4],
+            }),
+            generation: 7,
+            ..ScreenUpdate::default()
+        };
+        update.validate().unwrap();
+        let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
+        reading.frame(decoder.apply(1, None, update, |_| None).unwrap())
+    }
+
+    fn theme() -> PresentationStyle {
+        PresentationStyle {
+            light: false,
+            foreground: [0xff; 3],
+            background: [0; 3],
+            palette: [[0x80; 3]; 16],
+            cursor: [0xff; 3],
+            cursor_text: None,
+            bold_as_bright: false,
+        }
+    }
+
+    /// The lines a screen of `reading` carries, and the line at its view's top.
+    fn window(reading: &mut Reading) -> (std::ops::Range<u64>, u64, u64) {
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let first = screen.first;
+        let lines = first..first + screen.lines.len() as u64;
+        (lines, screen.place.top, screen.place.scroll)
+    }
+
+    #[test]
+    fn a_screen_carries_a_screen_of_lines_either_side_of_the_view_wherever_it_is() {
+        let mut reading = reading(Modes::default());
+        // Following, the screen's rows at 5000 and the history above them.
+        assert_eq!(window(&mut reading), (4996..5004, 5000, 0));
+
+        assert!(reading.scroll(3000, 1));
+        assert_eq!(window(&mut reading), (2996..3008, 3000, 1));
+        // Presenting leaves the view where it was.
+        assert_eq!(window(&mut reading), (2996..3008, 3000, 1));
+
+        // A view near the screen shows the screen's rows below it.
+        assert!(reading.scroll(4998, 2));
+        assert_eq!(window(&mut reading), (4994..5004, 4998, 2));
+
+        // From the screen's line on, the view follows the screen; typing returns it there too.
+        assert!(reading.scroll(9000, 3));
+        assert_eq!(window(&mut reading), (4996..5004, 5000, 3));
+        assert!(reading.scroll(10, 4));
+        assert!(reading.follow());
+        assert_eq!(window(&mut reading), (4996..5004, 5000, 4));
+    }
+
+    /// Screen row `index` showing `text`, wrapped onto the next row or not.
+    fn row(index: u16, text: &str, wrapped: bool) -> Row {
+        Row {
+            index,
+            wrapped,
+            runs: vec![Run {
+                style: StyleRef::Default,
+                link: None,
+                text: text.to_owned(),
+                cells: Cells::Narrow,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_touch_selects_desktops_word_or_wrapped_line_and_a_copy_joins_the_wrap() {
+        // Lines 5000 and 5001 are one logical line, wrapped at the screen's 10 columns.
+        let rows = vec![
+            row(0, "ls ~/a.txt", true),
+            row(1, " -l x/y", false),
+            row(2, "next", false),
+        ];
+        let mut reading = reading_with(Modes::default(), rows);
+        let (_, window) = reading.present(&theme()).unwrap();
+        let selection = |start: (u64, u16), end: (u64, u16)| TerminalSelection {
+            epoch: 1,
+            start_line: start.0,
+            start_column: start.1,
+            end_line: end.0,
+            end_column: end.1,
+        };
+
+        // A path is one word, as Desktop's boundaries leave `/` and `.` inside it.
+        assert_eq!(
+            window.select(5000, 5, 2),
+            Some(selection((5000, 3), (5000, 9)))
+        );
+        assert_eq!(
+            window.select(5001, 5, 2),
+            Some(selection((5001, 4), (5001, 6)))
+        );
+        // Three taps take the whole logical line, across the wrap.
+        assert_eq!(
+            window.select(5001, 1, 3),
+            Some(selection((5000, 0), (5001, 6)))
+        );
+        // History above the screen that has not come yet holds no word.
+        assert_eq!(window.select(4999, 0, 2), None);
+
+        let copy = reading.copy(selection((5000, 0), (5001, 6))).unwrap();
+        assert_eq!(&*copy.plain_text, "ls ~/a.txt -l x/y");
+    }
+
+    /// Answers every page `reading` asks for, line 4990 of history reading `foo 42` and every
+    /// other line `.`.
+    fn read_history(reading: &mut Reading) {
+        loop {
+            let requests = reading.requests();
+            if requests.is_empty() {
+                return;
+            }
+            for request in requests {
+                let rows = (0..request.rows)
+                    .map(|index| {
+                        let line = request.start + u64::from(index);
+                        row(index, if line == 4990 { "foo 42" } else { "." }, false)
+                    })
+                    .collect();
+                let page = Page {
+                    epoch: request.epoch,
+                    start: request.start,
+                    rows,
+                    styles: Vec::new(),
+                    links: Vec::new(),
+                };
+                reading.page(request, Some(page));
+            }
+        }
+    }
+
+    /// The lines of `screen` that show a match, with each match's columns and whether it is the
+    /// current one.
+    fn found(screen: &TerminalScreen) -> Vec<(u64, u16, u16, bool)> {
+        (screen.first..)
+            .zip(&screen.lines)
+            .flat_map(|(line, drawn)| {
+                drawn
+                    .found
+                    .iter()
+                    .map(move |span| (line, span.start, span.len, span.color & 0xff == 0xff))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn find_counts_matches_in_history_and_on_screen_and_a_step_shows_the_current_one() {
+        let mut reading = reading_with(Modes::default(), vec![row(0, "x 42 y", false)]);
+        reading.find(1, Some("42".to_owned()));
+        read_history(&mut reading);
+
+        // Nothing is current before a step, and only the lines a screen carries draw matches.
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let find = screen.find.unwrap();
+        assert_eq!((find.matches, find.current, find.steps), (2, None, 0));
+        assert_eq!(found(&screen), vec![(5000, 2, 2, false)]);
+
+        // Previous takes the newest match at or above the view's bottom: the screen's.
+        assert!(reading.find_step(FindStep::Previous));
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let find = screen.find.unwrap();
+        assert_eq!((find.current, find.steps), (Some(2), 1));
+        assert_eq!(
+            find.current_lines,
+            Some(FoundLines {
+                first: 5000,
+                last: 5000
+            })
+        );
+        assert_eq!(found(&screen), vec![(5000, 2, 2, true)]);
+
+        // The one before is in history: the view moves to it, and its line draws it current.
+        assert!(reading.find_step(FindStep::Previous));
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let find = screen.find.unwrap();
+        assert_eq!((find.current, screen.place.top), (Some(1), 4990));
+        assert_eq!(
+            find.current_lines,
+            Some(FoundLines {
+                first: 4990,
+                last: 4990
+            })
+        );
+        assert!(found(&screen).contains(&(4990, 4, 2, true)));
+
+        // A query set again under the number already applied changes nothing.
+        reading.find(1, Some("foo".to_owned()));
+        assert_eq!(
+            reading.present(&theme()).unwrap().0.find.unwrap().matches,
+            2
+        );
+
+        // Ended, Find draws nothing and steps nowhere.
+        reading.find(2, None);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!((screen.find, found(&screen)), (None, Vec::new()));
+        assert!(!reading.find_step(FindStep::Next));
+    }
+
+    #[test]
+    fn a_new_history_epoch_keeps_the_current_match_and_the_view_once_history_is_read_again() {
+        let rows = || vec![row(0, "x 42 y", false)];
+        let mut reading = reading_with(Modes::default(), rows());
+        reading.find(1, Some("42".to_owned()));
+        read_history(&mut reading);
+        assert!(reading.find_step(FindStep::Previous));
+        assert!(reading.find_step(FindStep::Previous));
+        assert_eq!(reading.present(&theme()).unwrap().0.place.top, 4990);
+
+        // The grid's height changed, as the keyboard changes it: the view stays meanwhile.
+        frame(&mut reading, 2, Modes::default(), rows());
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!(screen.place.top, 4990);
+        assert_eq!(screen.find.unwrap().current, None);
+
+        read_history(&mut reading);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let find = screen.find.unwrap();
+        assert_eq!((find.current, screen.place.top), (Some(1), 4990));
+        assert_eq!(
+            find.current_lines,
+            Some(FoundLines {
+                first: 4990,
+                last: 4990
+            })
+        );
+    }
+
+    #[test]
+    fn find_stays_open_when_the_terminal_claims_the_pane_again() {
+        let mut reading = reading_with(Modes::default(), vec![row(0, "x 42 y", false)]);
+        reading.find(1, Some("42".to_owned()));
+        reading.attach([1; 32]);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!(screen.find.map(|find| find.matches), Some(1));
+        assert!(reading.find_step(FindStep::Next));
+    }
+
+    #[test]
+    fn a_program_that_reports_the_mouse_takes_the_swipe_as_the_wheel_where_the_finger_is() {
+        let modes = Modes {
+            mouse_tracking: true,
+            ..Modes::default()
+        };
+        let mut reading = reading(modes);
+
+        let wheel = reading.swipe(250, SwipePhase::Began, (2.5, 1.0)).unwrap();
+        assert_eq!(
+            (
+                wheel.screen_generation,
+                wheel.vertical_steps,
+                wheel.x,
+                wheel.y
+            ),
+            (7, 100, 20.0, 16.0)
+        );
+        assert!(matches!(wheel.phase, WheelPhase::GestureStarted));
+        assert_eq!(
+            reading.present(&theme()).unwrap().0.place.swipes,
+            Swipes::Program
+        );
+    }
+
+    #[test]
+    fn the_alternate_screen_has_no_history_unless_the_program_scrolls_it() {
+        let alternate = Modes {
+            alternate_screen: true,
+            ..Modes::default()
+        };
+        let mut plain = reading(alternate);
+        assert!(plain.swipe(3, SwipePhase::Moved, (0.0, 0.0)).is_none());
+        let (screen, _) = plain.present(&theme()).unwrap();
+        assert_eq!(
+            (screen.first, screen.lines.len(), screen.place.oldest),
+            (5000, 4, 5000)
+        );
+        assert_eq!(screen.place.swipes, Swipes::Nothing);
+        let scrolled = Modes {
+            alternate_scroll: true,
+            ..alternate
+        };
+        assert!(
+            reading(scrolled)
+                .swipe(3, SwipePhase::Moved, (0.0, 0.0))
+                .is_some()
+        );
+    }
+
+    /// The press, motion or release `pointer` came to, where, in pixels, and of which screen.
+    fn reported(pointer: Option<Pointer>) -> Option<(&'static str, f32, f32, u64)> {
+        let pointer = pointer?;
+        assert!(matches!(pointer.button, Some(pane::PointerButton::Left)));
+        let phase = match pointer.phase {
+            pane::PointerPhase::Press => "press",
+            pane::PointerPhase::Motion => "motion",
+            pane::PointerPhase::Release => "release",
+        };
+        Some((phase, pointer.x, pointer.y, pointer.screen_generation))
+    }
+
+    #[test]
+    fn a_program_that_tracks_the_mouse_takes_a_tap_as_a_click_where_the_finger_is() {
+        let tracking = Modes {
+            mouse_tracking: true,
+            ..Modes::default()
+        };
+        let mut program = reading(tracking);
+        assert!(program.present(&theme()).unwrap().0.mouse_tracking);
+        assert_eq!(
+            reported(program.pointer(PointerPhase::Press, (2.5, 1.25))),
+            Some(("press", 20.0, 20.0, 7))
+        );
+        // Past the grid's edge, as at the margin beside it, it lands on the last cell.
+        assert_eq!(
+            reported(program.pointer(PointerPhase::Release, (12.0, -1.0))),
+            Some(("release", 79.0, 0.0, 7))
+        );
+
+        // A shell that does not track the mouse keeps taps for this device.
+        let mut shell = reading(Modes::default());
+        assert!(!shell.present(&theme()).unwrap().0.mouse_tracking);
+        assert!(shell.pointer(PointerPhase::Press, (2.5, 1.0)).is_none());
+        assert!(shell.pointer(PointerPhase::Release, (2.5, 1.0)).is_none());
+    }
+
+    #[test]
+    fn a_press_decides_where_its_whole_touch_goes() {
+        let tracking = Modes {
+            mouse_tracking: true,
+            ..Modes::default()
+        };
+        let mut reading = reading(tracking);
+        assert!(reading.pointer(PointerPhase::Press, (1.0, 1.0)).is_some());
+        // Motion within the cell last reported tells the program nothing new.
+        assert!(reading.pointer(PointerPhase::Motion, (1.9, 1.5)).is_none());
+        assert_eq!(
+            reported(reading.pointer(PointerPhase::Motion, (3.0, 2.0))),
+            Some(("motion", 24.0, 32.0, 7))
+        );
+        // The program stops tracking the mouse mid-drag: the button it saw go down comes up.
+        frame(&mut reading, 1, Modes::default(), Vec::new());
+        assert!(reading.pointer(PointerPhase::Motion, (4.0, 2.0)).is_some());
+        assert!(reading.pointer(PointerPhase::Release, (4.0, 2.0)).is_some());
+
+        // One pressed before the program tracked the mouse sends nothing as it goes on.
+        assert!(reading.pointer(PointerPhase::Press, (1.0, 1.0)).is_none());
+        frame(&mut reading, 1, tracking, Vec::new());
+        assert!(reading.pointer(PointerPhase::Motion, (3.0, 1.0)).is_none());
+        assert!(reading.pointer(PointerPhase::Release, (3.0, 1.0)).is_none());
+
+        // Another channel's Machine saw no press, so its release goes nowhere.
+        assert!(reading.pointer(PointerPhase::Press, (1.0, 1.0)).is_some());
+        reading.attach([1; 32]);
+        assert!(reading.pointer(PointerPhase::Release, (1.0, 1.0)).is_none());
+    }
+
+    /// The screen's top row showing `text` at a shell's prompt, the cursor after it.
+    fn prompt(reading: &mut Reading, text: &str) -> Arc<ScreenSnapshot<Hyperlink>> {
+        let cursor = Cursor {
+            position: Some(spaceterm_protocol::protocol::screen::CursorPosition {
+                column: text.len() as u16,
+                row: 0,
+                width: 1,
+            }),
+            visible: true,
+            blinking: false,
+            shape: 0,
+        };
+        let rows = vec![row(0, text, false)];
+        frame_with(reading, 1, Modes::default(), rows, cursor)
+    }
+
+    /// Line `line` of `screen` as drawn: its text, and the columns its underlines cover.
+    fn drawn(screen: &TerminalScreen, line: u64) -> (String, Vec<(u16, u16)>) {
+        let drawn = &screen.lines[usize::try_from(line - screen.first).unwrap()];
+        let text = drawn.text.iter().map(|run| run.text.as_str()).collect();
+        let underlines = drawn
+            .lines
+            .iter()
+            .filter(|line| line.kind == super::super::draw::LineKind::Underline)
+            .map(|line| (line.start, line.len))
+            .collect();
+        (text, underlines)
+    }
+
+    #[test]
+    fn a_prediction_draws_underlined_over_the_screen_and_never_reaches_what_is_copied() {
+        use spaceterm_protocol::pane::{
+            InteractiveInput, Key, Lease, LineMode, LineState, Request,
+        };
+        use spaceterm_terminal_client::prediction::Predictor;
+        use std::time::Duration;
+
+        let mut reading = reading(Modes::default());
+        let mut predictor: Predictor<ScreenSnapshot<Hyperlink>> = Predictor::default();
+        let editor = LineMode {
+            canonical: false,
+            echo: false,
+            signals: true,
+            shell_foreground: true,
+        };
+        predictor.line(LineState {
+            epoch: 1,
+            mode: editor,
+        });
+        let lease = Lease {
+            core: [0; 32],
+            session: [1; 32],
+            control: [2; 32],
+            connection: [3; 32],
+        };
+        let key = |text: &str| Request::Input {
+            lease,
+            generation: 1,
+            input: InteractiveInput::Key(Key {
+                physical: 0,
+                action: 0,
+                logical: "text-input".to_owned(),
+                text: Some(text.to_owned()),
+                unshifted: None,
+                modifiers: 0,
+                consumed: 0,
+                option_as_alt: true,
+            }),
+        };
+        // A round trip of 50 ms, over prediction's threshold.
+        let start = Instant::now();
+        let round_trip = Duration::from_millis(50);
+        let at = |step: u32| start + round_trip * step;
+        predictor.frame(&prompt(&mut reading, "$ "), 0, at(0));
+        // The first key measures the round trip, and the echo of the next confirms the prompt.
+        predictor.sent(&key("a"), Some(1), at(0));
+        predictor.frame(&prompt(&mut reading, "$ a"), 1, at(1));
+        predictor.sent(&key("b"), Some(2), at(1));
+        predictor.frame(&prompt(&mut reading, "$ ab"), 2, at(2));
+        assert!(!reading.predict(predictor.overlay()));
+        predictor.sent(&key("c"), Some(3), at(2));
+
+        assert!(reading.predict(predictor.overlay()));
+        let (screen, window) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&screen, 5000), ("$ abc".to_owned(), vec![(4, 1)]));
+        assert_eq!(screen.cursor.as_ref().map(|cursor| cursor.column), Some(5));
+        // A touch and a copy read the Machine's screen.
+        assert_eq!(window.select(5000, 4, 2), None);
+        let copy = reading.copy(TerminalSelection {
+            epoch: 1,
+            start_line: 5000,
+            start_column: 0,
+            end_line: 5000,
+            end_column: 9,
+        });
+        assert_eq!(
+            copy.map(|copy| copy.plain_text.to_string()),
+            Some("$ ab".to_owned())
+        );
+
+        // History shows unmarked, with the Machine's cursor.
+        assert!(reading.scroll(4999, 1));
+        let (scrolled, _) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&scrolled, 5000), ("$ ab".to_owned(), vec![]));
+        assert_eq!(
+            scrolled.cursor.as_ref().map(|cursor| cursor.column),
+            Some(4)
+        );
+
+        // Without predictions, as when the connection is lost, the screen is the Machine's.
+        assert!(reading.follow());
+        assert!(reading.predict(None));
+        let (frozen, _) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&frozen, 5000), ("$ ab".to_owned(), vec![]));
+        assert_eq!(frozen.cursor.as_ref().map(|cursor| cursor.column), Some(4));
+    }
+}

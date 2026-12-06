@@ -144,6 +144,29 @@ describe("moreMenu", () => {
     }
   });
 
+  it("pastes and finds in the live terminal on the page while its Terminal Session is live", () => {
+    const controls = (live: boolean, pasteable: boolean) => ({
+      live,
+      pasteable,
+      paste: vi.fn(),
+      find: vi.fn(),
+    });
+    const shown = session(tab("a"));
+    const ready = controls(true, true);
+    const menu = moreMenu(shown, ready);
+    menu.paste?.onPress?.();
+    menu.find?.onPress?.();
+
+    expect([ready.paste, ready.find].map((each) => each.mock.calls.length)).toEqual([1, 1]);
+    // Nothing to paste leaves Find; a terminal that is not live takes neither.
+    expect(moreMenu(shown, controls(true, false)).paste?.onPress).toBeUndefined();
+    expect(moreMenu(shown, controls(true, false)).find?.onPress).toBeDefined();
+    const idle = moreMenu(shown, controls(false, true));
+    expect([idle.paste?.onPress, idle.find?.onPress]).toEqual([undefined, undefined]);
+    // Without a live terminal on the page, the menu has neither.
+    expect([moreMenu(shown).paste, moreMenu(shown).find]).toEqual([null, null]);
+  });
+
   it("offers nothing while the Machine is not connected", () => {
     const view = { kind: "unreachable", machine, workspace, state: "reconnecting" } as const;
     const menu = moreMenu(session(tab("a", "b"), null, view));

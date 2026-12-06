@@ -6,43 +6,55 @@ import { StyleSheet, View } from "react-native";
 
 import type { Pane, PaneScreen as Screen } from "@/shared/machines/model";
 
-import { PaneKeys } from "./components/pane-keys";
+import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
-import { BarInset, HeaderInset } from "./frame-model";
+import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
 import type PaneScreenContract from "./pane-screen";
 import type { WorkspaceSession } from "./session";
-import { PANE_TEXT_SCALE, TILE_TEXT } from "./snapshot";
+import { PANE_TEXT_SCALE, pageCorner, TILE_TEXT } from "./snapshot";
 import { useTerminalColors } from "./terminal";
 
 /**
  * The Pane's last screen, larger, on the whole page in the terminal's background, with the text
- * between the bars. The zoom from a tile grows
- * the tile into this snapshot's top-left corner: see `zoomAlignment`.
+ * between the bars, and with `live` its live terminal over it. The snapshot shows until the
+ * terminal has a screen, and again once the Pane has no Terminal Session. The zoom from a tile
+ * grows the tile into this snapshot's top-left corner: see `zoomAlignment`.
  */
 export default function PaneScreen({
   session,
   pane,
   kept,
+  live = false,
   keys = false,
 }: {
   session: WorkspaceSession;
   pane: Pane;
   kept?: Screen;
+  live?: boolean;
   keys?: boolean;
 }) {
   const terminal = useTerminalColors();
   const inset = use(BarInset);
   const header = use(HeaderInset);
+  const corner = pageCorner(header, TILE_TEXT, PANE_TEXT_SCALE);
   return (
     // Opaque, so the zoom grows this screen alone out of the tile, not the canvas behind it.
     <View
       style={[
         styles.fill,
-        { paddingTop: header, paddingBottom: inset, backgroundColor: terminal.background },
+        {
+          paddingTop: corner.y,
+          paddingBottom: inset,
+          backgroundColor: terminal.background,
+        },
       ]}
     >
       {/* Another Pane's screen in its place comes in a host of its own, as on the canvas. */}
-      <Host key={pane.id} style={styles.snapshot} ignoreSafeArea="all">
+      <Host
+        key={`snapshot/${pane.id}`}
+        style={[styles.snapshot, { marginLeft: corner.x }]}
+        ignoreSafeArea="all"
+      >
         <ZStack
           modifiers={[frame({ maxWidth: FILL, maxHeight: FILL }), background(terminal.background)]}
         >
@@ -54,7 +66,14 @@ export default function PaneScreen({
           />
         </ZStack>
       </Host>
-      <PaneKeys pane={pane.id} active={keys} terminal={terminal} />
+      {live && (
+        <LiveTerminal
+          session={session}
+          paneId={pane.id}
+          active={keys}
+          onClosePane={closePaneAction(session, pane)}
+        />
+      )}
     </View>
   );
 }

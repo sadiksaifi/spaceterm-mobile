@@ -1,0 +1,1574 @@
+//! A Pane's live terminal: this device claims the Pane on its Machine's connection, draws the
+//! screens the Machine pushes, and sends what is typed. Any client may use any Pane, and the
+//! Terminal Session takes the size of the client that last focused it or typed in it.
+//!
+//! One thread per terminal claims the Pane, applies its frames and claims it again after the
+//! connection comes back. Until then the last screen stays, and typing goes nowhere, so nothing
+//! typed is replayed onto a later screen. A Pane whose shell ended stays without one until the
+//! person asks for a fresh one: selecting it, showing it again or reconnecting starts none.
+//!
+//! Over a slow connection, a key typed at the shell's prompt shows before the Machine echoes it,
+//! as on Desktop under ADR 0051: predictions draw over the Machine's screen, underlined, and go as
+//! its echo arrives or proves them wrong. A frozen screen shows only what the Machine sent.
+mod draw;
+mod links;
+mod reading;
+mod requests;
+
+pub use requests::ClipboardAccess;
+
+use reading::{
+    FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
+};
+use requests::{Action, Effects, Facts};
+
+use crate::keys::{Typed, Wire};
+use crate::record_file::{publish_private, read_private};
+use spaceterm_client::DirectConnections;
+use spaceterm_client::DirectRouteId;
+use spaceterm_client::attachments::Attachment;
+use spaceterm_client::connection::link::{
+    ChannelEvent, ChannelHandle, ChannelSink, CoreLink, Health, RequestError,
+};
+use spaceterm_client::hierarchy::Id;
+use spaceterm_client::pane::{
+    AttachmentClaim, FocusTarget, InteractiveInput, Lease, PaneSize, PasteConfirmation,
+    PasteOutcome, PresentationStyle, Request, SessionEnd, effects,
+};
+use spaceterm_client::protocol::{
+    ClaimReply, InputEvent, InputOutcome, Operation, Page, PaneEvent, Refusal, ReplyBody, Restored,
+    limits,
+};
+use spaceterm_protocol::pane::effects::Hyperlink;
+use spaceterm_terminal_client::prediction::Predictor;
+use spaceterm_terminal_client::screen::ScreenDecoder;
+use spaceterm_terminal_client::scrollback::PageRequest;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+
+/// How long a claim waits for the Machine's answer.
+const CLAIM_WAIT: Duration = Duration::from_secs(10);
+/// How long the terminal waits before it tries again a claim that got no answer, unless the
+/// Machine's connection changes first.
+const RETRY: Duration = Duration::from_secs(2);
+/// How long after a paste is sent its confirmation stays open. The Machine drops a paste nobody
+/// answers 30 seconds after it receives it, and says nothing; this ends the question first.
+const PASTE_ANSWERABLE: Duration = Duration::from_secs(29);
+/// How often scrolling through history, which the Machine does not see, makes this device the
+/// Active Client.
+const ACTIVATE_EVERY: Duration = Duration::from_secs(1);
+/// Taken to submit a claim. A claim of a Pane takes it from an earlier claim of the Pane on the
+/// same connection, so claims go one at a time: see `claim`.
+static CLAIMS: Mutex<()> = Mutex::new(());
+
+/// Told on a background thread when something changed; the platform reads it on its own.
+#[uniffi::export(with_foreign)]
+pub trait TerminalListener: Send + Sync {
+    /// A new screen to draw: read `PaneTerminal::screen`.
+    fn screen_changed(&self);
+    /// Read `PaneTerminal::state`.
+    fn state_changed(&self);
+    /// A paste waits for the person to confirm it, or the one that waited went: read
+    /// `PaneTerminal::paste_request`, then call `PaneTerminal::resolve_paste`.
+    fn paste_requested(&self);
+    /// Text for the pasteboard: what `PaneTerminal::copy` copied, as plain text and as HTML, or
+    /// what a program copied, as plain text.
+    fn copied(&self, text: String, html: Option<String>);
+    /// A program asks for the pasteboard's text: answer `PaneTerminal::clipboard_text` with `id`.
+    /// An answer after the second the Machine gives it goes nowhere.
+    fn clipboard_read(&self, id: u64);
+    /// A program rang the bell in the Pane on screen.
+    fn bell(&self);
+}
+
+/// A paste the Machine holds until the person confirms it, as it could run commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct PasteRequest {
+    /// Names this request to `PaneTerminal::resolve_paste`, which answers no other.
+    pub id: u64,
+    pub lines: u32,
+    pub bytes: u32,
+    /// It holds control characters or would end a bracketed paste, so it can change the
+    /// terminal's behavior as well as run commands.
+    pub risky: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum TerminalState {
+    /// Claiming the Pane, or waiting for its Machine's connection. A screen shown before stays,
+    /// and typing goes nowhere.
+    Connecting,
+    /// Showing the Pane's Terminal Session and sending what is typed.
+    Live,
+    /// The Pane's Terminal Session ended, for `cause` where the Machine says, and no shell starts
+    /// until `PaneTerminal::start`. It has no screen.
+    Ended { cause: Option<SessionEnded> },
+    /// The Pane's shell cannot start, as its directory is unavailable. `PaneTerminal::start`
+    /// checks the directory again. It has no screen.
+    DirectoryUnavailable,
+    /// The person asked for a fresh shell, which the Machine has yet to show. It has no screen.
+    Starting,
+    /// The Pane is gone. It has no screen.
+    Closed,
+}
+
+/// What ended a Pane's Terminal Session, in the bounded facts the Machine sends: never the shell's
+/// output or a signal's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SessionEnded {
+    /// The shell exited with a code other than 0. One that exits with 0 closes its Pane.
+    Exited { code: u32 },
+    /// A signal ended the shell.
+    Signaled,
+    /// End All Sessions ended it and cleared its output.
+    EndAllSessions,
+}
+
+impl From<SessionEnd> for SessionEnded {
+    fn from(end: SessionEnd) -> Self {
+        match end {
+            SessionEnd::Exited { code } => Self::Exited { code },
+            SessionEnd::Signaled => Self::Signaled,
+            SessionEnd::EndAllSessions => Self::EndAllSessions,
+        }
+    }
+}
+
+/// The terminal's grid and its cells' size in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalSize {
+    pub columns: u16,
+    pub rows: u16,
+    pub cell_width: u16,
+    pub cell_height: u16,
+}
+
+/// The Terminal Theme the terminal draws with, colors as `0xRRGGBB`. The Machine answers a
+/// program that asks for the terminal's colors with these.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalStyle {
+    pub foreground: u32,
+    pub background: u32,
+    pub cursor: u32,
+    /// The 16 ANSI colors: normal, then bright.
+    pub palette: Vec<u32>,
+}
+
+/// One Pane's live terminal. Calls come from the platform's main thread and never wait for the
+/// Machine.
+#[derive(uniffi::Object)]
+pub struct PaneTerminal {
+    shared: Arc<Shared>,
+}
+
+#[uniffi::export]
+impl PaneTerminal {
+    /// The screen to draw, `None` before the first and once the Pane has no Terminal Session.
+    pub fn screen(&self) -> Option<TerminalScreen> {
+        self.shared.lock().screen.clone()
+    }
+
+    pub fn state(&self) -> TerminalState {
+        self.shared.lock().state
+    }
+
+    /// Sends a key, typed text or paste while the terminal is live, and returns whether it was.
+    /// Otherwise it goes nowhere, and is never sent later.
+    pub fn send(&self, typed: Arc<Typed>) -> bool {
+        let mut view = self.shared.lock();
+        if view.state != TerminalState::Live {
+            return false;
+        }
+        // Typing makes this device the Active Client, which the Session then takes the size of.
+        view.sync_size();
+        let focus = view.focus;
+        let Some(channel) = view.channel.clone() else {
+            return false;
+        };
+        // A send the connection refuses is lost, as typing into a frozen screen is.
+        let sent = match typed.wire() {
+            // Once a batch is refused the rest stay, so no key goes after one that did not.
+            Wire::Keys(keys) => keys.chunks(limits::MAX_INPUT_EVENTS).all(|batch| {
+                let events: Vec<_> = batch.iter().cloned().map(InputEvent::Key).collect();
+                let at = Instant::now();
+                let sent = channel.input(focus, events.clone());
+                if let Ok(serial) = sent {
+                    view.sent(&events, serial, at);
+                }
+                sent.is_ok()
+            }),
+            Wire::Paste(text) if text.is_empty() || text.len() > limits::MAX_PASTE_BYTES => true,
+            Wire::Paste(text) => {
+                let at = Instant::now();
+                let pasted = channel.paste(focus, &text);
+                if let Ok(serial) = pasted {
+                    view.pastes.push((serial, at));
+                    view.sent(&[InputEvent::Paste { text, last: true }], serial, at);
+                }
+                pasted.is_ok()
+            }
+        };
+        if !sent {
+            view.forget_unsent();
+        }
+        drop(view);
+        // Typing returns the view to the screen, as in a local terminal.
+        self.shared.inbox.push(Event::Follow);
+        true
+    }
+
+    /// Starts a fresh shell in a Pane whose Terminal Session ended, or checks an unavailable
+    /// directory again and starts the shell there, as Start Session and Try Again do on Desktop.
+    /// Otherwise it does nothing: a start is only ever asked for.
+    pub fn start(&self) {
+        let started = {
+            let mut view = self.shared.lock();
+            let dormant = matches!(
+                view.state,
+                TerminalState::Ended { .. } | TerminalState::DirectoryUnavailable
+            );
+            if dormant {
+                view.state = TerminalState::Starting;
+            }
+            dormant
+        };
+        if started {
+            self.shared.listener.state_changed();
+            self.shared.inbox.push(Event::Start);
+        }
+    }
+
+    /// Claims the Pane again now, rather than at the next try, while the terminal is connecting.
+    /// It only looks: it never starts a shell.
+    pub fn retry(&self) {
+        if self.shared.lock().state == TerminalState::Connecting {
+            self.shared.inbox.push(Event::Changed);
+        }
+    }
+
+    /// A swipe of `rows` for the program that asked for the wheel, positive toward older rows,
+    /// with the finger at `column` and `row`, in cells from the grid's top-left.
+    pub fn swipe(&self, rows: i32, phase: SwipePhase, column: f32, row: f32) {
+        self.shared
+            .inbox
+            .push(Event::Swipe(rows, phase, (column, row)));
+    }
+
+    /// A touch at `column` and `row`, in cells from the grid's top-left, for the program while it
+    /// tracks the mouse: the finger coming down, moving or lifting, as the left button's press,
+    /// motion and release, as Desktop's pointer is. A touch pressed while the program did not
+    /// track the mouse sends nothing.
+    pub fn pointer(&self, phase: PointerPhase, column: f32, row: f32) {
+        self.shared.inbox.push(Event::Pointer(phase, (column, row)));
+    }
+
+    /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
+    /// double or triple click selects them on Desktop. `None` where the screen carries no text.
+    pub fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
+        let window = self.shared.lock().window.clone()?;
+        window.select(line, column, clicks)
+    }
+
+    /// The web address cell `column` of line `line` links to, as Open Link opens on Desktop: a
+    /// program's hyperlink or an address in the text. `None` where the screen carries no link.
+    pub fn link(&self, line: u64, column: u16) -> Option<String> {
+        let window = self.shared.lock().window.clone()?;
+        window.link(line, column)
+    }
+
+    /// Copies `selection` as Desktop does. What it copied comes to `TerminalListener::copied`,
+    /// once the Machine sent any rows of it this device had not cached.
+    pub fn copy(&self, selection: TerminalSelection) {
+        self.shared.lock().copy = Some(selection);
+        self.shared.inbox.push(Event::Copy);
+    }
+
+    /// Moves the view to start at line `line` of the screen's `place`, or to follow the screen
+    /// from the screen's line on. `serial` numbers the move: the screens after it tell the last
+    /// applied. Scrolling makes this device the Active Client. Of moves that come faster than the
+    /// worker, only the last is made.
+    pub fn scroll(&self, line: u64, serial: u64) {
+        self.shared.lock().scroll = Some((line, serial));
+        self.shared.inbox.push(Event::Scroll);
+    }
+
+    /// A touch on the terminal makes this device the Active Client, so the Session takes its
+    /// size, as a click on Desktop does.
+    pub fn touched(&self) {
+        self.shared.inbox.push(Event::Touched);
+    }
+
+    /// The terminal's new size. The Terminal Session takes it while this device is its Pane's
+    /// Active Client.
+    pub fn resize(&self, size: TerminalSize) {
+        let Some(size) = pane_size(size) else {
+            return;
+        };
+        let mut view = self.shared.lock();
+        view.size = size;
+        view.sync_size();
+    }
+
+    pub fn set_style(&self, style: TerminalStyle) {
+        let style = presentation(&style);
+        let mut view = self.shared.lock();
+        view.style = style.clone();
+        view.styles += 1;
+        if let Some(channel) = &view.channel
+            && let Ok(number) = channel.channel()
+        {
+            let _ = channel.request(Operation::Style {
+                channel: number,
+                style,
+            });
+        }
+        drop(view);
+        self.shared.inbox.push(Event::Restyled);
+    }
+
+    /// Whether the terminal shows. A hidden terminal receives no screens, and its Pane loses
+    /// focus, as a window that goes to the background does on Desktop: a program that asked hears
+    /// it. One shown again has focus again, and makes this device the Active Client, as bringing a
+    /// window forward does. A paste that waited for the person goes as focus leaves.
+    pub fn set_visible(&self, visible: bool) {
+        let mut view = self.shared.lock();
+        let shown = visible && !view.visible;
+        let hidden = !visible && view.visible;
+        view.visible = visible;
+        if shown {
+            // A terminal that waited to claim while hidden claims now.
+            self.shared.inbox.push(Event::Changed);
+        }
+        let Some(channel) = view.channel.clone() else {
+            return;
+        };
+        // Focus leaves before the screens stop, and comes back after they start.
+        if hidden {
+            view.focus(&channel, FocusTarget::Unfocused);
+        }
+        let _ = channel.view(visible, view.frame_rate);
+        if shown {
+            view.focus(&channel, FocusTarget::Terminal);
+            if let Ok(number) = channel.channel() {
+                let _ = channel.request(Operation::Activate { channel: number });
+            }
+        }
+        // The Machine cancels a waiting paste as focus changes.
+        let asked = (shown || hidden) && view.paste.take().is_some();
+        drop(view);
+        if asked && !self.shared.stopped() {
+            self.shared.listener.paste_requested();
+        }
+    }
+
+    /// The paste waiting for the person, if any.
+    pub fn paste_request(&self) -> Option<PasteRequest> {
+        self.shared
+            .lock()
+            .paste
+            .map(|Asked { id, paste, .. }| PasteRequest {
+                id,
+                lines: paste.line_count,
+                bytes: paste.byte_len,
+                risky: paste.control_bytes || paste.closing_fence,
+            })
+    }
+
+    /// Pastes the paste request `id` named, or drops it. A request that is no longer the one
+    /// waiting, as one whose channel was lost, is gone already.
+    pub fn resolve_paste(&self, id: u64, confirm: bool) {
+        let mut view = self.shared.lock();
+        if view.paste.is_none_or(|asked| asked.id != id) {
+            return;
+        }
+        let (Some(Asked { paste, expires, .. }), Some(channel)) =
+            (view.paste.take(), &view.channel)
+        else {
+            return;
+        };
+        if Instant::now() >= expires {
+            return;
+        }
+        let resolve = InputEvent::ResolvePaste {
+            id: paste.id,
+            confirm,
+        };
+        let channel = Arc::clone(channel);
+        let at = Instant::now();
+        match channel.input(view.focus, vec![resolve.clone()]) {
+            Ok(serial) => view.sent(&[resolve], serial, at),
+            Err(_) => view.forget_unsent(),
+        }
+    }
+
+    /// Opens Terminal Find on `query`, or changes its query, as Desktop's Find does: matching
+    /// letters in either case, through the history this device can hold and the screen. Each
+    /// screen after carries what it found. `None` ends Find. Find stays open across a reconnect.
+    pub fn find(&self, query: Option<String>) {
+        {
+            let mut view = self.shared.lock();
+            view.finds += 1;
+            view.find = query;
+        }
+        self.shared.inbox.push(Event::Find);
+    }
+
+    /// Selects the next or previous match of Terminal Find and moves the view to show it.
+    pub fn find_step(&self, step: FindStep) {
+        self.shared.inbox.push(Event::FindStep(step));
+    }
+
+    /// What programs may do with this device's clipboard, from their next request on.
+    pub fn set_clipboard(&self, access: ClipboardAccess) {
+        self.shared.lock().clipboard = access;
+    }
+
+    /// Answers the read `TerminalListener::clipboard_read` asked for as `id` with the pasteboard's
+    /// text, empty when it has none, or `None` where the person kept it from this app. A read
+    /// whose time ran out, or that the Pane's focus moved past, goes unanswered, as the Machine
+    /// has dropped it.
+    pub fn clipboard_text(&self, id: u64, text: Option<String>) {
+        let mut view = self.shared.lock();
+        let Some(read) = view.read.take_if(|read| read.id == id) else {
+            return;
+        };
+        let current = view.visible && view.focus == read.generation;
+        let (true, true, Some(channel)) = (current, Instant::now() < read.deadline, &view.channel)
+        else {
+            return;
+        };
+        let _ = channel.effect_done(read.generation, read.id, requests::read_completion(text));
+    }
+
+    /// Lets the Pane go: its channel is released and nothing more is told. Idempotent.
+    pub fn release(&self) {
+        self.shared.stop();
+    }
+}
+
+impl Drop for PaneTerminal {
+    fn drop(&mut self) {
+        self.shared.stop();
+    }
+}
+
+/// The Pane a terminal claims: on the Machine of `route`, in the Workspace `attachment` names.
+pub(crate) struct Target {
+    pub(crate) route: DirectRouteId,
+    pub(crate) attachment: Attachment,
+    pub(crate) pane: Id,
+}
+
+/// Opens a live terminal on `target`. `revisions` hears of each new Inventory. `display` is the
+/// fastest the device's display refreshes, in frames per second.
+pub(crate) fn open(
+    connections: DirectConnections,
+    Target {
+        route,
+        attachment,
+        pane,
+    }: Target,
+    size: TerminalSize,
+    style: TerminalStyle,
+    display: u32,
+    listener: Arc<dyn TerminalListener>,
+    revisions: async_channel::Receiver<()>,
+) -> Arc<PaneTerminal> {
+    let fallback = PaneSize {
+        columns: 80,
+        rows: 24,
+        cell_width: 8,
+        cell_height: 16,
+    };
+    let routes = connections.subscribe();
+    let shared = Arc::new(Shared {
+        connections,
+        route,
+        attachment,
+        pane,
+        listener,
+        inbox: Inbox::default(),
+        stopped: AtomicBool::new(false),
+        routes: routes.clone(),
+        revisions: revisions.clone(),
+        view: Mutex::new(View {
+            size: pane_size(size).unwrap_or(fallback),
+            style: presentation(&style),
+            styles: 0,
+            frame_rate: frame_rate(display),
+            visible: true,
+            focus: 0,
+            channel: None,
+            lease: None,
+            predictor: Predictor::default(),
+            link: None,
+            sent: None,
+            pastes: Vec::new(),
+            paste: None,
+            asks: 0,
+            screen: None,
+            state: TerminalState::Connecting,
+            scroll: None,
+            window: None,
+            copy: None,
+            find: None,
+            finds: 0,
+            clipboard: ClipboardAccess::default(),
+            read: None,
+        }),
+    });
+    // A change to the Machine's connection or Inventory wakes a terminal waiting for one.
+    for changes in [routes, revisions] {
+        let woken = Arc::clone(&shared);
+        let _ = std::thread::Builder::new()
+            .name("libspaceterm terminal changes".to_owned())
+            .spawn(move || {
+                while changes.recv_blocking().is_ok() {
+                    woken.inbox.push(Event::Changed);
+                }
+            });
+    }
+    let worker = Arc::clone(&shared);
+    let _ = std::thread::Builder::new()
+        .name("libspaceterm terminal".to_owned())
+        .spawn(move || run(&worker));
+    Arc::new(PaneTerminal { shared })
+}
+
+struct Shared {
+    connections: DirectConnections,
+    route: DirectRouteId,
+    attachment: Attachment,
+    pane: Id,
+    listener: Arc<dyn TerminalListener>,
+    inbox: Inbox,
+    stopped: AtomicBool,
+    routes: async_channel::Receiver<()>,
+    revisions: async_channel::Receiver<()>,
+    view: Mutex<View>,
+}
+
+/// What the platform's calls and the worker share.
+struct View {
+    size: PaneSize,
+    style: PresentationStyle,
+    /// Counts the platform's changes to `style`.
+    styles: u64,
+    /// The most screens a second the Machine sends: see `frame_rate`.
+    frame_rate: u8,
+    visible: bool,
+    /// The focus generation of `channel`, which every Input on it carries: one more with each
+    /// change of focus, as the Machine takes only a later one and discards input of an earlier one.
+    focus: u64,
+    /// The claimed channel while the terminal is live. Dropping it releases the Pane.
+    channel: Option<Arc<ChannelHandle>>,
+    /// The lease `channel` holds the Pane under.
+    lease: Option<Lease>,
+    /// Predicts what `channel`'s Machine will echo of what is typed, from what goes to it and what
+    /// comes back, in the order they do.
+    predictor: Predictor,
+    /// The connection `channel` is on, which keeps the input it could not send.
+    link: Option<CoreLink>,
+    /// The size `channel` was last sent.
+    sent: Option<PaneSize>,
+    /// The pastes `channel` sent that the Machine has not answered: their serial and when.
+    pastes: Vec<(u32, Instant)>,
+    /// The paste `channel`'s Machine holds for the person to confirm, numbered by `asks`.
+    paste: Option<Asked>,
+    asks: u64,
+    screen: Option<TerminalScreen>,
+    state: TerminalState,
+    /// The latest scroll the worker has yet to make: the line and its serial.
+    scroll: Option<(u64, u64)>,
+    /// The rows of `screen`'s lines.
+    window: Option<Window>,
+    /// The Selection to copy next.
+    copy: Option<TerminalSelection>,
+    /// The Terminal Find query while Find is open, and the count of the platform's changes to it.
+    find: Option<String>,
+    finds: u64,
+    clipboard: ClipboardAccess,
+    /// The pasteboard read the platform has yet to answer.
+    read: Option<Read>,
+}
+
+/// A program's read of the pasteboard, which the Machine drops at `deadline`.
+#[derive(Clone, Copy)]
+struct Read {
+    id: u64,
+    generation: u64,
+    deadline: Instant,
+}
+
+/// A paste the Machine holds for the person to confirm.
+#[derive(Clone, Copy)]
+struct Asked {
+    id: u64,
+    paste: PasteConfirmation,
+    /// When the Machine may have dropped it.
+    expires: Instant,
+}
+
+impl View {
+    /// Sends `size` to the channel unless it has it. A send the connection refuses goes again
+    /// with the next.
+    fn sync_size(&mut self) {
+        let Some(channel) = &self.channel else {
+            return;
+        };
+        if self.sent == Some(self.size) {
+            return;
+        }
+        let channel = Arc::clone(channel);
+        let resize = InputEvent::Resize(self.size);
+        let at = Instant::now();
+        match channel.input(self.focus, vec![resize.clone()]) {
+            Ok(serial) => {
+                self.sent = Some(self.size);
+                self.sent(&[resize], serial, at);
+            }
+            Err(_) => self.forget_unsent(),
+        }
+    }
+
+    /// Tells prediction that `events` went to the program as Input `serial`, which began sending
+    /// at `at`. A printable key typed at the shell's prompt may show before its echo; anything
+    /// else waits for the screen that shows what it did.
+    fn sent(&mut self, events: &[InputEvent], serial: u32, at: Instant) {
+        let Some(lease) = self.lease else {
+            return;
+        };
+        let generation = self.focus;
+        for event in events {
+            let input = match event {
+                // This device's own focus says nothing of what the program shows, as on Desktop.
+                InputEvent::Focus(_) => continue,
+                InputEvent::Resize(size) => {
+                    let resize = Request::Resize { lease, size: *size };
+                    self.predictor.sent(&resize, Some(serial), at);
+                    continue;
+                }
+                InputEvent::Key(key) => InteractiveInput::Key(key.clone()),
+                InputEvent::Pointer(pointer) => InteractiveInput::Pointer(*pointer),
+                InputEvent::Wheel(wheel) => InteractiveInput::Wheel(*wheel),
+                InputEvent::Paste { text, .. } => InteractiveInput::Paste { text: text.clone() },
+                InputEvent::ResolvePaste { id, confirm } => InteractiveInput::ResolvePaste {
+                    id: *id,
+                    confirm: *confirm,
+                },
+                InputEvent::CopyOrForward { modifiers } => InteractiveInput::CopyOrForward {
+                    modifiers: *modifiers,
+                },
+            };
+            let request = Request::Input {
+                lease,
+                generation,
+                input,
+            };
+            self.predictor.sent(&request, Some(serial), at);
+        }
+    }
+
+    /// Moves `channel`'s focus to `target`, in a generation of its own. Whether it was sent.
+    fn focus(&mut self, channel: &ChannelHandle, target: FocusTarget) -> bool {
+        self.focus += 1;
+        // Focus goes first in an Input, which then moves the channel to its generation.
+        let sent = channel
+            .input(self.focus, vec![InputEvent::Focus(target)])
+            .is_ok();
+        if !sent {
+            self.forget_unsent();
+        }
+        sent
+    }
+
+    /// Drops the input the connection could not send: it is never sent later.
+    fn forget_unsent(&self) {
+        if let (Some(link), Some(channel)) = (&self.link, &self.channel)
+            && let Ok(number) = channel.channel()
+        {
+            let _ = link.take_unsent_input(number);
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, View> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    fn stop(&self) {
+        if !self.stopped.swap(true, Ordering::AcqRel) {
+            self.connections.close_subscription(&self.routes);
+            self.revisions.close();
+            self.inbox.push(Event::Stop);
+        }
+    }
+
+    /// Moves to `state`, dropping the screen when the Pane has none, and tells the listener.
+    fn set_state(&self, state: TerminalState) {
+        let (changed, cleared) = {
+            let mut view = self.lock();
+            let changed = view.state != state;
+            view.state = state;
+            let clears = !matches!(state, TerminalState::Connecting | TerminalState::Live);
+            let cleared = clears && view.screen.take().is_some();
+            (changed, cleared)
+        };
+        if self.stopped() {
+            return;
+        }
+        if changed {
+            self.listener.state_changed();
+        }
+        if cleared {
+            self.listener.screen_changed();
+        }
+    }
+
+    /// Drops the channel, so the Machine frees the Pane's binding, with the input the connection
+    /// kept for it. A paste that waited for the person goes with it.
+    fn retire(&self) {
+        let (link, number, asked) = {
+            let mut view = self.lock();
+            let number = view
+                .channel
+                .as_ref()
+                .and_then(|channel| channel.channel().ok());
+            view.channel = None;
+            view.lease = None;
+            view.predictor = Predictor::default();
+            view.sent = None;
+            view.pastes.clear();
+            view.read = None;
+            (view.link.take(), number, view.paste.take().is_some())
+        };
+        if let (Some(link), Some(number)) = (link, number) {
+            let _ = link.take_unsent_input(number);
+            let _ = link.take_unconfirmed_input(number);
+        }
+        if asked && !self.stopped() {
+            self.listener.paste_requested();
+        }
+    }
+
+    fn live_link(&self) -> Option<CoreLink> {
+        self.connections.core(&self.route)?.work().live_link()
+    }
+}
+
+/// Events for the worker: its channel's, the platform's, a change to the connections, or the end.
+enum Event {
+    /// An event of the channel of claim `claim`.
+    Channel(u64, ChannelEvent),
+    /// The answer to a page of history claim `claim` asked for.
+    Page(u64, PageRequest, Option<Page>),
+    Swipe(i32, SwipePhase, (f32, f32)),
+    Pointer(PointerPhase, (f32, f32)),
+    /// The platform moved the view: see `View::scroll`.
+    Scroll,
+    /// The platform copies: see `View::copy`.
+    Copy,
+    /// Terminal Find's query changed: see `View::find`.
+    Find,
+    FindStep(FindStep),
+    Touched,
+    /// Something was typed: the view returns to the screen.
+    Follow,
+    /// The theme changed: the screen draws again in it.
+    Restyled,
+    /// A Machine's connection or Inventory changed, or the person asked to claim again now.
+    Changed,
+    /// The person asked for a fresh shell: see `PaneTerminal::start`.
+    Start,
+    Stop,
+}
+
+#[derive(Default)]
+struct Inbox {
+    events: Mutex<VecDeque<Event>>,
+    ready: Condvar,
+}
+
+impl Inbox {
+    fn push(&self, event: Event) {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(event);
+        self.ready.notify_all();
+    }
+
+    /// The next event, or `None` once `wait` passes.
+    fn next(&self, wait: Duration) -> Option<Event> {
+        let deadline = Instant::now() + wait;
+        let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(event) = events.pop_front() {
+                return Some(event);
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            events = self
+                .ready
+                .wait_timeout(events, remaining)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// Forwards one claim's channel events to the worker, marked with the claim. The connection
+/// holds it while the channel lasts, so it does not keep the terminal.
+struct Sink {
+    shared: Weak<Shared>,
+    claim: u64,
+}
+
+impl ChannelSink for Sink {
+    fn deliver(&self, event: ChannelEvent) {
+        if let Some(shared) = self.shared.upgrade() {
+            shared.inbox.push(Event::Channel(self.claim, event));
+        }
+    }
+}
+
+/// What a claim came to.
+enum Claimed {
+    /// The lease it attached under, the size the claim gave the Machine, and the count of the
+    /// style it gave.
+    Attached(ChannelHandle, Lease, PaneSize, u64),
+    /// The Pane has no running shell.
+    Restored(Box<Restored>),
+    /// The Machine refused to start the shell, as the Pane's directory is unavailable.
+    Unavailable,
+    Gone,
+    /// No answer, or the connection ended.
+    Unanswered,
+}
+
+/// What ended a live channel.
+enum Release {
+    /// The connection ended or the Session changed: claim again.
+    Reclaim,
+    /// The Pane closed, or the terminal stopped.
+    Done,
+}
+
+fn run(shared: &Arc<Shared>) {
+    claim_until_done(shared);
+    shared.retire();
+}
+
+fn claim_until_done(shared: &Arc<Shared>) {
+    let mut claims = 0;
+    // Kept across claims, so a reconnect to the same Session keeps the history read.
+    let mut reading = Reading::default();
+    // The person asked for a fresh shell, which the next claim that finds none starts.
+    let mut asked = false;
+    while !shared.stopped() {
+        // A claim makes this device the Active Client, which a hidden terminal must not become:
+        // the Session would take its size while another client is in use.
+        if !shared.lock().visible {
+            wait(shared, None);
+            continue;
+        }
+        let Some(link) = shared.live_link() else {
+            shared.set_state(TerminalState::Connecting);
+            asked = false;
+            wait(shared, None);
+            continue;
+        };
+        claims += 1;
+        let select = AttachmentClaim::Select { explicit: true };
+        let mut claimed = claim(shared, &link, claims, select);
+        // Selecting starts no shell, so a start goes as a claim of its own once the Machine has
+        // said the Pane has none and why.
+        if let Claimed::Restored(restored) = &claimed
+            && let Dormant::Start(start) = dormant(restored, asked)
+        {
+            claims += 1;
+            claimed = claim(shared, &link, claims, start);
+        }
+        asked = false;
+        match claimed {
+            // A terminal released while it claimed drops the channel it got.
+            Claimed::Attached(..) if shared.stopped() => return,
+            Claimed::Attached(channel, lease, size, styles) => {
+                reading.attach(lease.session);
+                let claimed = (lease, size, styles);
+                let release = live(shared, &link, channel, claims, claimed, &mut reading);
+                // A channel that ended releases its binding before the next claim takes one, and
+                // its predictions go with it: the screen left shows only what the Machine sent.
+                shared.retire();
+                if reading.predict(None) {
+                    show(shared, &mut reading);
+                }
+                if let Release::Done = release {
+                    return;
+                }
+            }
+            Claimed::Restored(restored) => {
+                shared.set_state(shown(&restored));
+                // Another client may start the Session, which a new Inventory shows.
+                asked = wait(shared, None) == Woken::Start;
+            }
+            Claimed::Unavailable => {
+                shared.set_state(TerminalState::DirectoryUnavailable);
+                asked = wait(shared, None) == Woken::Start;
+            }
+            Claimed::Gone => {
+                shared.set_state(TerminalState::Closed);
+                return;
+            }
+            // A start that got no answer may have run, so the next claim only looks.
+            Claimed::Unanswered => {
+                shared.set_state(TerminalState::Connecting);
+                wait(shared, Some(RETRY));
+            }
+        }
+    }
+}
+
+/// What the terminal does with a Pane the Machine found with no running shell.
+enum Dormant {
+    /// Claims it again with this, which starts a shell.
+    Start(AttachmentClaim),
+    /// Shows that it has none, and waits for the person or another client.
+    Wait,
+}
+
+/// Starts the shell of a Pane the Machine restored after it restarted, as on first use. One that
+/// ended in this run of the Machine, or whose directory is unavailable, starts only when `asked`.
+fn dormant(restored: &Restored, asked: bool) -> Dormant {
+    let start = AttachmentClaim::Start {
+        core: restored.core,
+    };
+    if restored.directory_unavailable {
+        return match (&restored.recovery, asked) {
+            // Try Again checks the same directory: it chooses no other.
+            (Some(target), true) => Dormant::Start(AttachmentClaim::Repair {
+                target: target.clone(),
+                replacement: None,
+            }),
+            (None, true) => Dormant::Start(start),
+            (_, false) => Dormant::Wait,
+        };
+    }
+    if restored.session_ended.is_none() || asked {
+        Dormant::Start(start)
+    } else {
+        Dormant::Wait
+    }
+}
+
+/// What a Pane with no running shell shows, as the claim that found it says. A start that came
+/// back with no shell shows it ended, with no cause the Machine did not give.
+fn shown(restored: &Restored) -> TerminalState {
+    if restored.directory_unavailable {
+        TerminalState::DirectoryUnavailable
+    } else {
+        TerminalState::Ended {
+            cause: restored.session_ended.map(SessionEnded::from),
+        }
+    }
+}
+
+/// What ended a `wait`.
+#[derive(PartialEq, Eq)]
+enum Woken {
+    /// The connections changed, the time passed, or the terminal stopped.
+    Changed,
+    /// The person asked for a fresh shell.
+    Start,
+}
+
+/// Waits for the connections to change, for a start, for `limit` when given, or for the end.
+/// Channel events of an earlier claim are dropped.
+fn wait(shared: &Shared, limit: Option<Duration>) -> Woken {
+    let deadline = limit.map(|limit| Instant::now() + limit);
+    loop {
+        let wait = deadline.map_or(Duration::from_secs(3600), |deadline| {
+            deadline.saturating_duration_since(Instant::now())
+        });
+        match shared.inbox.next(wait) {
+            Some(Event::Start) => return Woken::Start,
+            Some(Event::Changed | Event::Stop) => return Woken::Changed,
+            Some(_) => {}
+            None if deadline.is_some() => return Woken::Changed,
+            None => {}
+        }
+    }
+}
+
+fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentClaim) -> Claimed {
+    let sink = Arc::new(Sink {
+        shared: Arc::downgrade(shared),
+        claim: number,
+    });
+    let Ok(channel) = link.open_channel(sink) else {
+        return Claimed::Unanswered;
+    };
+    let (size, style, styles) = {
+        let view = shared.lock();
+        (view.size, view.style.clone(), view.styles)
+    };
+    // Submitted under the fence, and only while the terminal is not released: a terminal
+    // released before its claim went cannot take the Pane from the one opened after it.
+    let fence = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    if shared.stopped() {
+        return Claimed::Unanswered;
+    }
+    let Ok(reply) = channel.claim(shared.attachment, shared.pane, claim, size, Some(style)) else {
+        return Claimed::Unanswered;
+    };
+    drop(fence);
+    match reply.wait_for(CLAIM_WAIT) {
+        Some(Ok(ReplyBody::Claim(ClaimReply::Attached { lease }))) => {
+            Claimed::Attached(channel, lease, size, styles)
+        }
+        Some(Ok(ReplyBody::Claim(ClaimReply::Restored(restored)))) => Claimed::Restored(restored),
+        Some(Err(RequestError::Refused(Refusal::Missing))) => Claimed::Gone,
+        Some(Err(RequestError::Refused(Refusal::DirectoryUnavailable))) => Claimed::Unavailable,
+        _ => Claimed::Unanswered,
+    }
+}
+
+/// Shows the claimed channel's screens until it ends. `claimed` is the lease, and the size and the
+/// count of the style the claim gave the Machine; the platform may have changed either since.
+fn live(
+    shared: &Arc<Shared>,
+    link: &CoreLink,
+    channel: ChannelHandle,
+    claim: u64,
+    claimed: (Lease, PaneSize, u64),
+    reading: &mut Reading,
+) -> Release {
+    let (lease, size, styles) = claimed;
+    let channel = Arc::new(channel);
+    {
+        // Under the lock, so no change from the platform falls between what the channel was told
+        // and the channel being there to tell.
+        let mut view = shared.lock();
+        // There before anything is sent, so a send that fails leaves its input for `retire`.
+        view.channel = Some(Arc::clone(&channel));
+        view.link = Some(link.clone());
+        view.lease = Some(lease);
+        // Focus comes first: input outside the channel's focus generation is discarded.
+        let target = if view.visible {
+            FocusTarget::Terminal
+        } else {
+            FocusTarget::Unfocused
+        };
+        if channel.view(view.visible, view.frame_rate).is_err() || !view.focus(&channel, target) {
+            return Release::Reclaim;
+        }
+        if view.styles != styles
+            && let Ok(number) = channel.channel()
+        {
+            let _ = channel.request(Operation::Style {
+                channel: number,
+                style: view.style.clone(),
+            });
+        }
+        view.sent = Some(size);
+        view.sync_size();
+        // A query set while the channel was away applies now.
+        reading.find(view.finds, view.find.clone());
+    }
+    ask_pages(shared, &channel, claim, reading);
+    let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
+    let mut policy = Effects::default();
+    let mut activated: Option<Instant> = None;
+    // Scrolling through history and touches stay on this device, so they tell the Machine
+    // themselves, at most once a second.
+    let mut activate = || {
+        if activated.is_some_and(|at| at.elapsed() < ACTIVATE_EVERY) {
+            return;
+        }
+        activated = Some(Instant::now());
+        if let Ok(number) = channel.channel() {
+            let _ = channel.request(Operation::Activate { channel: number });
+        }
+    };
+    loop {
+        // A prediction whose echo is overdue goes, and a change shows without waiting for a frame.
+        let (overlay, due) = {
+            let mut view = shared.lock();
+            view.predictor.expire(Instant::now());
+            (view.predictor.overlay(), view.predictor.deadline())
+        };
+        if reading.predict(overlay) {
+            show(shared, reading);
+        }
+        let expires = [expire_paste(shared), due].into_iter().flatten().min();
+        let wait = expires.map_or(Duration::from_secs(3600), |expires| {
+            expires.saturating_duration_since(Instant::now())
+        });
+        let event = match shared.inbox.next(wait) {
+            Some(Event::Channel(number, event)) if number == claim => event,
+            Some(Event::Stop) => return Release::Done,
+            Some(Event::Page(number, request, page)) => {
+                if number == claim {
+                    reading.page(request, page);
+                    show(shared, reading);
+                    ask_pages(shared, &channel, claim, reading);
+                    if let Some(copy) = reading.copied() {
+                        copied(shared, &copy);
+                    }
+                }
+                continue;
+            }
+            Some(Event::Swipe(rows, phase, at)) => {
+                match reading.swipe(rows, phase, at) {
+                    Some(wheel) => input(shared, &channel, InputEvent::Wheel(wheel)),
+                    None => activate(),
+                }
+                continue;
+            }
+            Some(Event::Pointer(phase, at)) => {
+                if let Some(pointer) = reading.pointer(phase, at) {
+                    input(shared, &channel, InputEvent::Pointer(pointer));
+                }
+                continue;
+            }
+            Some(Event::Scroll) => {
+                activate();
+                let scroll = shared.lock().scroll.take();
+                if let Some((line, serial)) = scroll {
+                    // Shown even where the view stays, so the platform learns its move was made.
+                    reading.scroll(line, serial);
+                    show(shared, reading);
+                    ask_pages(shared, &channel, claim, reading);
+                }
+                continue;
+            }
+            Some(Event::Copy) => {
+                let selection = shared.lock().copy.take();
+                if let Some(selection) = selection {
+                    match reading.copy(selection) {
+                        Some(copy) => copied(shared, &copy),
+                        None => ask_pages(shared, &channel, claim, reading),
+                    }
+                }
+                continue;
+            }
+            Some(Event::Touched) => {
+                activate();
+                continue;
+            }
+            Some(Event::Find) => {
+                let (number, query) = {
+                    let view = shared.lock();
+                    (view.finds, view.find.clone())
+                };
+                reading.find(number, query);
+                show(shared, reading);
+                ask_pages(shared, &channel, claim, reading);
+                continue;
+            }
+            Some(Event::FindStep(step)) => {
+                if reading.find_step(step) {
+                    show(shared, reading);
+                    ask_pages(shared, &channel, claim, reading);
+                }
+                continue;
+            }
+            Some(Event::Follow) => {
+                if reading.follow() {
+                    show(shared, reading);
+                }
+                continue;
+            }
+            Some(Event::Restyled) => {
+                show(shared, reading);
+                continue;
+            }
+            // A connection that ended without telling the channel, as one the system cut while
+            // the app was in the background, is claimed again on the next.
+            Some(Event::Changed) => {
+                if matches!(link.health(), Health::Closed(_)) {
+                    shared.set_state(TerminalState::Connecting);
+                    return Release::Reclaim;
+                }
+                continue;
+            }
+            Some(Event::Start | Event::Channel(..)) | None => continue,
+        };
+        match event {
+            ChannelEvent::Frame(frame) => {
+                let number = frame.frame;
+                // The Machine builds its next frame on the one acknowledged, and sends none until
+                // then. A frame that does not apply, or an acknowledgement the connection cannot
+                // take, ends the channel, and the next claim starts from a whole screen.
+                let Ok(decoded) =
+                    decoder.apply(frame.frame, frame.base, frame.update, links::resolve)
+                else {
+                    return Release::Reclaim;
+                };
+                if channel.acknowledge(number).is_err() {
+                    return Release::Reclaim;
+                }
+                let screen = reading.frame(decoded);
+                // Each frame confirms the predictions it echoes and drops the rest it proves wrong.
+                let overlay = {
+                    let mut view = shared.lock();
+                    view.predictor.frame(&screen, frame.input, Instant::now());
+                    view.predictor.overlay()
+                };
+                reading.predict(overlay);
+                show(shared, reading);
+                ask_pages(shared, &channel, claim, reading);
+                // Typing waits for the channel's own screen: the last one may be of a Session the
+                // Machine has since replaced, as after it restarted.
+                shared.set_state(TerminalState::Live);
+            }
+            ChannelEvent::Pane(PaneEvent::Ended) => {
+                shared.set_state(TerminalState::Closed);
+                return Release::Done;
+            }
+            // A new claim says why the Session ended, and starts nothing.
+            ChannelEvent::Pane(event) if event.last() => return Release::Reclaim,
+            ChannelEvent::Pane(PaneEvent::Effect(request)) => {
+                effect(shared, &channel, &mut policy, &request);
+            }
+            // Predictions follow the shell's line editor, and none waits for input that never
+            // reaches the program.
+            ChannelEvent::Pane(PaneEvent::Line(line)) => shared.lock().predictor.line(line),
+            ChannelEvent::Pane(
+                PaneEvent::Input {
+                    serial,
+                    outcome: InputOutcome::Discarded(_),
+                }
+                | PaneEvent::InputRestarting { serial, .. },
+            ) => shared.lock().predictor.discarded(serial),
+            // A paste that could run commands waits for the person.
+            ChannelEvent::Pane(PaneEvent::Input {
+                serial,
+                outcome: InputOutcome::Paste(outcome),
+            }) => {
+                let PasteOutcome::ConfirmationRequired(paste) = outcome else {
+                    sent_paste(shared, serial);
+                    continue;
+                };
+                {
+                    let sent = sent_paste(shared, serial).unwrap_or_else(Instant::now);
+                    let mut view = shared.lock();
+                    view.asks += 1;
+                    view.paste = Some(Asked {
+                        id: view.asks,
+                        paste,
+                        expires: sent + PASTE_ANSWERABLE,
+                    });
+                }
+                if !shared.stopped() {
+                    shared.listener.paste_requested();
+                }
+            }
+            ChannelEvent::Pane(_) | ChannelEvent::Accessibility(_) => {}
+            ChannelEvent::Closed(_) => {
+                shared.set_state(TerminalState::Connecting);
+                return Release::Reclaim;
+            }
+        }
+    }
+}
+
+/// Sends `event` to the program in the channel's focus. One the connection refuses is lost.
+fn input(shared: &Shared, channel: &ChannelHandle, event: InputEvent) {
+    let mut view = shared.lock();
+    let at = Instant::now();
+    match channel.input(view.focus, vec![event.clone()]) {
+        Ok(serial) => view.sent(&[event], serial, at),
+        Err(_) => view.forget_unsent(),
+    }
+}
+
+/// Draws the view of `reading` in the current theme, and tells the platform.
+fn show(shared: &Shared, reading: &mut Reading) {
+    let theme = shared.lock().style.clone();
+    let Some((screen, window)) = reading.present(&theme) else {
+        return;
+    };
+    {
+        let mut view = shared.lock();
+        view.screen = Some(screen);
+        view.window = Some(window);
+    }
+    if !shared.stopped() {
+        shared.listener.screen_changed();
+    }
+}
+
+/// Gives the platform what a copy copied.
+fn copied(shared: &Shared, copy: &spaceterm_terminal_client::selection::SelectionCopy) {
+    if !shared.stopped() {
+        let html = copy.html.as_deref().map(str::to_owned);
+        shared.listener.copied(copy.plain_text.to_string(), html);
+    }
+}
+
+/// Asks the Machine for the pages of history the view needs. Each answer comes back to the
+/// worker as `Event::Page`.
+fn ask_pages(shared: &Arc<Shared>, channel: &ChannelHandle, claim: u64, reading: &mut Reading) {
+    let requests = reading.requests();
+    if requests.is_empty() {
+        return;
+    }
+    let Ok(number) = channel.channel() else {
+        return reading.unsent(&requests);
+    };
+    let mut unsent = Vec::new();
+    for request in requests {
+        let operation = Operation::ScrollbackPage {
+            channel: number,
+            epoch: request.epoch,
+            start: request.start,
+            rows: request.rows,
+        };
+        let Ok(reply) = channel.request(operation) else {
+            unsent.push(request);
+            continue;
+        };
+        let shared = Arc::downgrade(shared);
+        let waited = std::thread::Builder::new()
+            .name("libspaceterm page".to_owned())
+            .spawn(move || {
+                let page = match reply.wait() {
+                    Ok(ReplyBody::Page(page)) => Some(page),
+                    _ => None,
+                };
+                if let Some(shared) = shared.upgrade() {
+                    shared.inbox.push(Event::Page(claim, request, page));
+                }
+            });
+        if waited.is_err() {
+            unsent.push(request);
+        }
+    }
+    if !unsent.is_empty() {
+        reading.unsent(&unsent);
+    }
+}
+
+/// When the paste of `serial` was sent, which the Machine has answered, as it has every one before.
+fn sent_paste(shared: &Shared, serial: u32) -> Option<Instant> {
+    let mut view = shared.lock();
+    let sent = view
+        .pastes
+        .iter()
+        .find(|(sent, _)| *sent == serial)
+        .map(|(_, at)| *at);
+    view.pastes.retain(|(sent, _)| *sent > serial);
+    sent
+}
+
+/// Drops the waiting paste once the Machine may have, and tells the platform. Returns when the
+/// paste still waiting expires.
+fn expire_paste(shared: &Shared) -> Option<Instant> {
+    {
+        let mut view = shared.lock();
+        let expires = view.paste.as_ref()?.expires;
+        if Instant::now() < expires {
+            return Some(expires);
+        }
+        view.paste = None;
+    }
+    if !shared.stopped() {
+        shared.listener.paste_requested();
+    }
+    None
+}
+
+/// Carries out a program's request, or answers that this device does not: see `Effects`.
+fn effect(
+    shared: &Shared,
+    channel: &ChannelHandle,
+    policy: &mut Effects,
+    request: &effects::Request,
+) {
+    let action = {
+        let mut view = shared.lock();
+        let facts = Facts {
+            focus: view.focus,
+            visible: view.visible,
+            access: view.clipboard,
+        };
+        let action = policy.decide(request, facts, Instant::now());
+        if let Action::Read(deadline) = action {
+            view.read = Some(Read {
+                id: request.id,
+                generation: request.generation,
+                deadline,
+            });
+        }
+        action
+    };
+    let done = |completion| {
+        let _ = channel.effect_done(request.generation, request.id, completion);
+    };
+    match action {
+        Action::Complete(completion) => done(completion),
+        _ if shared.stopped() => done(effects::Completion::Denied),
+        Action::Write(text) => {
+            shared.listener.copied(text, None);
+            done(effects::Completion::Written);
+        }
+        Action::Read(_) => shared.listener.clipboard_read(request.id),
+        Action::Bell => shared.listener.bell(),
+        Action::Ignore => {}
+    }
+}
+
+/// The file in which this device keeps the last attachment generation it used.
+const GENERATION_FILE: &str = "attachment-generation";
+
+/// The attachment generation of every terminal this run opens: the clock `now`, or one past the
+/// last run's when the clock went back since. A Machine refuses a generation lower than one it
+/// has seen from this device. It is kept in `directory` before it is used.
+pub(crate) fn attachment_generation(directory: &std::path::Path, now: u64) -> u64 {
+    let last = read_private(&directory.join(GENERATION_FILE))
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| text.trim().parse::<u64>().ok());
+    let generation = last
+        .map_or(now, |last| now.max(last.saturating_add(1)))
+        .max(1);
+    let _ = publish_private(
+        directory,
+        GENERATION_FILE,
+        generation.to_string().as_bytes(),
+    );
+    generation
+}
+
+/// The frame rate the terminal asks for on a display that refreshes `display` times a second: the
+/// fastest a client may ask for that the display shows, as Desktop asks for its fastest display's.
+fn frame_rate(display: u32) -> u8 {
+    limits::FRAME_RATES
+        .into_iter()
+        .filter(|rate| u32::from(*rate) <= display)
+        .max()
+        .unwrap_or(limits::FRAME_RATES[0])
+}
+
+/// `size` within the grid budget, or `None` when it has no room for a terminal.
+fn pane_size(size: TerminalSize) -> Option<PaneSize> {
+    PaneSize {
+        columns: size.columns.min(spaceterm_client::pane::MAX_COLUMNS),
+        rows: size.rows.min(spaceterm_client::pane::MAX_ROWS),
+        cell_width: size.cell_width.clamp(1, 256),
+        cell_height: size.cell_height.clamp(1, 256),
+    }
+    .validate()
+    .ok()
+}
+
+fn presentation(style: &TerminalStyle) -> PresentationStyle {
+    let rgb = |color: u32| {
+        let [_, r, g, b] = color.to_be_bytes();
+        [r, g, b]
+    };
+    let mut palette = [[0; 3]; 16];
+    for (slot, color) in palette.iter_mut().zip(&style.palette) {
+        *slot = rgb(*color);
+    }
+    let [r, g, b] = rgb(style.background).map(f32::from);
+    PresentationStyle {
+        // A program that asks whether the terminal is light or dark reads the background's.
+        light: 0.2126 * r + 0.7152 * g + 0.0722 * b > 127.5,
+        foreground: rgb(style.foreground),
+        background: rgb(style.background),
+        palette,
+        cursor: rgb(style.cursor),
+        cursor_text: None,
+        bold_as_bright: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record_file::hex;
+
+    fn directory() -> std::path::PathBuf {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let dir = std::env::temp_dir().join(format!("spaceterm-generation-{}", hex(&nonce)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn restored(session_ended: Option<SessionEnd>, unavailable: bool) -> Restored {
+        Restored {
+            fresh: false,
+            session_ended,
+            recovery: unavailable.then(|| spaceterm_client::pane::directories::Target {
+                boot: [1; 32],
+                pane: [2; 32],
+                original: "/gone".into(),
+            }),
+            directory_unavailable: unavailable,
+            core: [7; 32],
+            workspace: [0; 32],
+            tab: [0; 32],
+            pane: [2; 32],
+        }
+    }
+
+    #[test]
+    fn a_shell_that_ended_starts_again_only_when_asked() {
+        let ended = restored(Some(SessionEnd::Exited { code: 3 }), false);
+        assert!(matches!(dormant(&ended, false), Dormant::Wait));
+        assert!(matches!(
+            dormant(&ended, true),
+            Dormant::Start(AttachmentClaim::Start { core }) if core == [7; 32]
+        ));
+        assert_eq!(
+            shown(&ended),
+            TerminalState::Ended {
+                cause: Some(SessionEnded::Exited { code: 3 })
+            }
+        );
+    }
+
+    #[test]
+    fn a_shell_the_machine_restored_after_it_restarted_starts_on_first_use() {
+        assert!(matches!(
+            dormant(&restored(None, false), false),
+            Dormant::Start(AttachmentClaim::Start { core }) if core == [7; 32]
+        ));
+    }
+
+    #[test]
+    fn try_again_checks_the_same_unavailable_directory() {
+        let unavailable = restored(None, true);
+        assert!(matches!(dormant(&unavailable, false), Dormant::Wait));
+        assert!(matches!(
+            dormant(&unavailable, true),
+            Dormant::Start(AttachmentClaim::Repair {
+                replacement: None,
+                ..
+            })
+        ));
+        // The directory is what keeps the shell from starting, whatever ended the last one.
+        let both = restored(Some(SessionEnd::Signaled), true);
+        assert_eq!(shown(&both), TerminalState::DirectoryUnavailable);
+    }
+
+    #[test]
+    fn each_run_attaches_after_the_last_even_when_the_clock_went_back() {
+        let dir = directory();
+        assert_eq!(attachment_generation(&dir, 500), 500);
+        // The clock went back before the next run.
+        assert_eq!(attachment_generation(&dir, 100), 501);
+        assert_eq!(attachment_generation(&dir, 900), 900);
+        assert_eq!(attachment_generation(&dir, 0), 901);
+    }
+}

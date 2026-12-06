@@ -9,7 +9,9 @@ public class PillBarModule: Module {
       Events("onSelect", "onReselect", "onLeading", "onTrailing")
 
       Prop("pills") { (view: PillBarView, pills: [Pill]?) in
-        view.content.items = (pills ?? []).map { PillBar.Item(key: $0.key, name: $0.name) }
+        view.content.items = (pills ?? []).map {
+          PillBar.Item(key: $0.key, name: $0.name, progress: $0.progress?.mark, status: $0.status)
+        }
       }
 
       Prop("row") { (view: PillBarView, row: String?) in

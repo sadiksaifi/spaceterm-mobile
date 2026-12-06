@@ -65,6 +65,8 @@ export default function CanvasScreen({
   keys = false,
 }: {
   session: WorkspaceSession;
+  /** Android has no live terminal yet. */
+  live?: boolean;
   keys?: boolean;
 }) {
   const { tab, only } = session;

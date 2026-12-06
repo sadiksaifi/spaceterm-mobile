@@ -75,7 +75,7 @@ describe("Zoom Out", () => {
 const shape = {
   size: { width: 400, height: 800 },
   tile: { x: 16, y: 120, width: 200, height: 300 },
-  anchor: 100,
+  anchor: { x: -5, y: 100 },
   scale: 1.5,
 };
 
@@ -92,7 +92,7 @@ describe("a Pane screen shrinking into its tile", () => {
     expect(frame.radius).toBe(TILE_CORNER);
     // The page's point at the anchor lands on the tile's top-left corner.
     expect(frame.picture.scale).toBeCloseTo(1 / 1.5);
-    expect(frame.picture.x).toBeCloseTo(16);
+    expect(frame.picture.x - 5 * frame.picture.scale).toBeCloseTo(16);
     expect(frame.picture.y + 100 * frame.picture.scale).toBeCloseTo(120);
     // The part that lands on the tile is the tile's size, `scale` times larger.
     expect(300 * frame.picture.scale).toBeCloseTo(200);

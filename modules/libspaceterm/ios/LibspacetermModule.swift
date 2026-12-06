@@ -14,6 +14,9 @@ private let shared: Machines = {
   )
 }()
 
+/// The one `Machines`, for the native views that use it directly, such as a Pane's terminal.
+public var sharedMachines: Machines { shared }
+
 /// Workspace edits run concurrently; libspaceterm runs one per Machine at a time.
 private let edits = DispatchQueue(
   label: "libspaceterm.edits", qos: .userInitiated, attributes: .concurrent)
@@ -415,8 +418,20 @@ private func pane(_ pane: PaneSummary) -> [String: Any] {
     "source": pane.source as Any? ?? NSNull(),
     "side": side(pane.side),
     "running": pane.running,
+    "progress": progress(pane.progress),
     "seen": pane.seen,
   ]
+}
+
+/// The work a Pane's program reports, null for none.
+private func progress(_ progress: PaneProgress) -> Any {
+  switch progress {
+  case .none: return NSNull()
+  case .busy(let percent): return ["kind": "busy", "percent": Int(percent)]
+  case .indeterminate: return ["kind": "indeterminate"]
+  case .error(let percent): return ["kind": "error", "percent": Int(percent)]
+  case .paused(let percent): return ["kind": "paused", "percent": Int(percent)]
+  }
 }
 
 private func side(_ side: PaneSide) -> String {

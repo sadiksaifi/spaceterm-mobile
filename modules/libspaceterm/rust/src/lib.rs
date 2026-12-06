@@ -9,6 +9,7 @@ mod keys;
 mod previews;
 mod record_file;
 mod tabs;
+mod terminal;
 mod workspaces;
 mod worktrees;
 
@@ -34,6 +35,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tabs::read_confirmation;
+use terminal::{PaneTerminal, TerminalListener, TerminalSize, TerminalStyle};
 use workspaces::{Seen, WorkspaceSummary, summaries};
 use worktrees::{
     NewWorktreeBranch, WorktreeContext, WorktreeCreation, WorktreeRemoval, WorktreeRemovalCheck,
@@ -172,6 +174,9 @@ pub struct Machines {
     device_name: String,
     inventories: Arc<Inventories>,
     edits: Arc<Edits>,
+    /// The attachment generation of every terminal this process opens, after any an earlier run
+    /// used, as each Machine requires.
+    attachment_generation: u64,
 }
 
 /// One listener's view of changes to the paired Machines, their Workspaces, and joins.
@@ -205,6 +210,13 @@ impl Machines {
     /// this device. Open one per process: two would write the same file.
     #[uniffi::constructor]
     pub fn new(directory: String, device_name: String, secrets: Arc<dyn SecretStore>) -> Arc<Self> {
+        // A connection wakes its I/O thread through a socket pair whose reading end goes with the
+        // connection, so a wake after it ended writes to a closed socket. A Rust program ignores
+        // the signal that raises; an app does not unless told, and would end at once.
+        // SAFETY: setting a signal's disposition to ignore touches no memory of this program.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        }
         let directory = PathBuf::from(directory);
         let records = Arc::new(PrivateRecordFile::new(directory.clone()));
         if !records.exists() {
@@ -221,7 +233,7 @@ impl Machines {
             Arc::new(|| None),
             None,
         );
-        let edits = Arc::new(Edits::new(directory));
+        let edits = Arc::new(Edits::new(directory.clone()));
         let forgotten = Arc::clone(&edits);
         let saved = Arc::clone(&records);
         // libspaceterm reports a removal even when saving it failed. A pairing still saved keeps
@@ -240,6 +252,12 @@ impl Machines {
             device_name,
             inventories: Arc::new(Inventories::new()),
             edits,
+            attachment_generation: terminal::attachment_generation(
+                &directory,
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)),
+            ),
         })
     }
 
@@ -675,6 +693,46 @@ impl Machines {
             })
             .flat_map(previews::screens)
             .collect()
+    }
+
+    /// Opens a live terminal on a Pane of a paired Machine, drawn at `size` with `style` on a
+    /// display that refreshes at most `max_frames_per_second` times a second. It claims the Pane
+    /// once the Machine is connected, and claims it again after the connection comes back, until
+    /// `PaneTerminal::close`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_terminal(
+        &self,
+        machine_id: String,
+        workspace_id: String,
+        pane_id: String,
+        size: TerminalSize,
+        style: TerminalStyle,
+        max_frames_per_second: u32,
+        listener: Arc<dyn TerminalListener>,
+    ) -> Result<Arc<PaneTerminal>, MachinesError> {
+        let route = self.known(&machine_id)?;
+        let (Some(workspace), Some(pane)) = (decode(&workspace_id), decode(&pane_id)) else {
+            return Err(MachinesError::UnknownMachine);
+        };
+        let target = terminal::Target {
+            route,
+            attachment: spaceterm_client::attachments::Attachment {
+                workspace,
+                generation: self.attachment_generation,
+            },
+            pane,
+        };
+        self.inventories.follow(&self.connections);
+        let (_, revisions) = self.inventories.listen();
+        Ok(terminal::open(
+            self.connections.clone(),
+            target,
+            size,
+            style,
+            max_frames_per_second,
+            listener,
+            revisions,
+        ))
     }
 
     /// What New Worktree needs from the Machine for the repository whose Main Worktree is `root`.

@@ -28,13 +28,19 @@ import { useColors } from "@/shared/theme/colors";
 
 import { CANVAS } from "./canvas";
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
-import { PaneKeys } from "./components/pane-keys";
+import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { useTileDrawn, useZoomTarget } from "./content-slide";
-import { BarInset, HeaderInset } from "./frame-model";
+import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
-import { PANE_TEXT_SCALE, TILE_TEXT, type SnapshotText } from "./snapshot";
+import {
+  PANE_TEXT_SCALE,
+  pageCorner,
+  SNAPSHOT_TEXT,
+  TILE_TEXT,
+  type SnapshotText,
+} from "./snapshot";
 import { useTerminalColors } from "./terminal";
 import { text } from "./text";
 import { TILE_CORNER } from "./zoom-out";
@@ -45,16 +51,18 @@ const CLOSE_SIZE = 30;
 const CLOSE_INSET = 8;
 /** Longer than the system's zoom out, which reports its end late. */
 const ZOOM_OUT = 600;
+/** How many times larger than a Home card's a Tab of one Pane draws its text. */
+const ONLY_SCALE = 1.6;
 
 /**
  * Where a tile of `width` by `height` lands on the Pane screen when the zoom has grown it: at the
- * top-left corner of the Pane screen's snapshot, below the `header`, `PANE_TEXT_SCALE` times
- * larger, so the tile's text meets the Pane screen's and one snapshot shows on the way.
+ * top-left corner of the Pane screen's snapshot, at `pageCorner` under the `header`,
+ * `PANE_TEXT_SCALE` times larger, so the tile's text meets the Pane screen's and one snapshot
+ * shows on the way.
  */
 function zoomAlignment(width: number, height: number, header: number) {
   return {
-    x: 0,
-    y: header,
+    ...pageCorner(header, TILE_TEXT, PANE_TEXT_SCALE),
     width: width * PANE_TEXT_SCALE,
     height: height * PANE_TEXT_SCALE,
   };
@@ -63,13 +71,16 @@ function zoomAlignment(width: number, height: number, header: number) {
 /**
  * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars, or a
  * Tab of several as the canvas of their tiles. The frame covers both with the Machine's state
- * while it is not connected. A Tab of one Pane takes its keys here, as its Pane's screen would.
+ * while it is not connected. With `live`, a Tab of one Pane shows its live terminal over its
+ * snapshot and takes its keys here, as its Pane's screen would.
  */
 export default function CanvasScreen({
   session,
+  live = false,
   keys = false,
 }: {
   session: WorkspaceSession;
+  live?: boolean;
   keys?: boolean;
 }) {
   const { tab, only } = session;
@@ -79,16 +90,30 @@ export default function CanvasScreen({
   const zooming = useZooming(session);
   if (tab === null) return <View style={styles.fill} />;
   if (only !== null) {
+    const corner = pageCorner(header, SNAPSHOT_TEXT, ONLY_SCALE);
     // The whole page, in the terminal's background, with the text between the bars.
     return (
       <View
         style={[
           styles.fill,
-          { paddingTop: header, paddingBottom: inset, backgroundColor: terminal.background },
+          {
+            paddingTop: corner.y,
+            paddingBottom: inset,
+            backgroundColor: terminal.background,
+          },
         ]}
       >
-        <Snapshot session={session} paneId={only.id} scale={1.6} framed={false} />
-        <PaneKeys pane={only.id} active={keys} terminal={terminal} />
+        <View style={[styles.fill, { marginLeft: corner.x }]}>
+          <Snapshot session={session} paneId={only.id} scale={ONLY_SCALE} framed={false} />
+        </View>
+        {live && (
+          <LiveTerminal
+            session={session}
+            paneId={only.id}
+            active={keys}
+            onClosePane={closePaneAction(session, only)}
+          />
+        )}
       </View>
     );
   }

@@ -20,6 +20,8 @@ const app = ({ config }: ConfigContext): ExpoConfig => ({
     icon: "./assets/brand/apple/SpaceTerm.icon",
     infoPlist: {
       NSLocalNetworkUsageDescription: "SpaceTerm connects to your Machines on the local network.",
+      // Lets scrolling and the terminal's animations run at up to 120 Hz on ProMotion iPhones.
+      CADisableMinimumFrameDurationOnPhone: true,
     },
   },
   android: {
@@ -45,6 +47,18 @@ const app = ({ config }: ConfigContext): ExpoConfig => ({
         cameraPermission: "SpaceTerm uses the camera to scan the pairing QR code.",
         microphonePermission: false,
         recordAudioAndroid: false,
+      },
+    ],
+    [
+      "expo-font",
+      {
+        // The font SpaceTerm Desktop draws its terminal in, for the terminal and its snapshots.
+        // Android keeps the system's monospaced font.
+        ios: {
+          fonts: ["Regular", "Bold", "Italic", "BoldItalic"].map(
+            (face) => `./assets/fonts/jetbrains-mono/JetBrainsMonoNerdFont-${face}.ttf`,
+          ),
+        },
       },
     ],
     [

@@ -54,5 +54,5 @@ export default function CanvasRoute() {
   if (pane !== null) return <PaneScreen session={session} pane={pane} />;
   // Under a state of the Machine's, such as a dropped connection, the keys have nowhere to go.
   const keys = focused && !session.swiping && session.view.kind === "tabs";
-  return <CanvasScreen session={session} keys={keys} />;
+  return <CanvasScreen session={session} live={focused} keys={keys} />;
 }

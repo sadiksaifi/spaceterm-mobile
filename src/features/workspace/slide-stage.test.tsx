@@ -503,7 +503,7 @@ describe("a zoom out", () => {
     await renderStage();
     const covered: boolean[] = [];
     await act(async () =>
-      shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, (picture) => {
+      shown.slide!.zoomOut("p1", { anchor: { x: 0, y: 100 }, scale: 1.5 }, (picture) => {
         covered.push(picture);
         mockNative.push("leave");
       }),
@@ -534,7 +534,9 @@ describe("a zoom out's word that its picture moves", () => {
   it("comes as the picture starts to leave, not as the Pane screen goes", async () => {
     await renderStage();
     const moved = jest.fn();
-    await act(async () => shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, () => {}, moved));
+    await act(async () =>
+      shown.slide!.zoomOut("p1", { anchor: { x: 0, y: 100 }, scale: 1.5 }, () => {}, moved),
+    );
     await runNative();
     await canvasShows();
     await frames();
@@ -557,7 +559,12 @@ describe("a zoom out's word that its picture moves", () => {
     const moved = jest.fn();
     const covered: boolean[] = [];
     await act(async () =>
-      shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, (each) => covered.push(each), moved),
+      shown.slide!.zoomOut(
+        "p1",
+        { anchor: { x: 0, y: 100 }, scale: 1.5 },
+        (each) => covered.push(each),
+        moved,
+      ),
     );
     await runNative();
     expect(covered).toEqual([false]);
@@ -568,7 +575,9 @@ describe("a zoom out's word that its picture moves", () => {
   it("comes as a Tab switch takes the stage from it", async () => {
     await renderStage();
     const moved = jest.fn();
-    await act(async () => shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, () => {}, moved));
+    await act(async () =>
+      shown.slide!.zoomOut("p1", { anchor: { x: 0, y: 100 }, scale: 1.5 }, () => {}, moved),
+    );
     await runNative();
     expect(moved).not.toHaveBeenCalled();
 
@@ -579,7 +588,7 @@ describe("a zoom out's word that its picture moves", () => {
 
 describe("a zoom out and a Tab switch", () => {
   const zoomOut = () =>
-    act(async () => shown.slide!.zoomOut("p1", { anchor: 100, scale: 1.5 }, () => {}));
+    act(async () => shown.slide!.zoomOut("p1", { anchor: { x: 0, y: 100 }, scale: 1.5 }, () => {}));
   const frame = () => act(async () => jest.advanceTimersByTime(16));
 
   it("starts without the canvas's say once it has waited long enough", async () => {

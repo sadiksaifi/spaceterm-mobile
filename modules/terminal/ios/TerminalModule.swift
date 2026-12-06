@@ -13,9 +13,10 @@ public class TerminalModule: Module {
       Prop("colors") { (view: TerminalView, colors: TerminalColors) in view.style = colors.style }
       Prop("fontSize") { (view: TerminalView, size: Double) in view.fontSize = CGFloat(size) }
       Prop("inset") { (view: TerminalView, inset: TerminalInset) in
+        view.gap = CGFloat(inset.vertical)
         view.inset = UIEdgeInsets(
           top: CGFloat(inset.top + inset.vertical), left: CGFloat(inset.horizontal),
-          bottom: CGFloat(inset.bottom), right: CGFloat(inset.horizontal))
+          bottom: CGFloat(inset.bottom + inset.vertical), right: CGFloat(inset.horizontal))
       }
       Prop("active") { (view: TerminalView, active: Bool) in view.input.active = active }
       Prop("keyboardLabel") { (view: TerminalView, label: String) in

@@ -19,8 +19,8 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   fontSize: number;
   /**
    * Where the grid lies, in points: `top` and `bottom` are what the bars over the view cover, and
-   * the grid starts `horizontal` and `vertical` in from the room they leave. The lines run on
-   * under the bars.
+   * the grid lies `horizontal` and `vertical` in from the room they leave, and `vertical` clear of
+   * the keyboard. The lines run on under the bars.
    */
   inset: { horizontal: number; vertical: number; top: number; bottom: number };
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. */

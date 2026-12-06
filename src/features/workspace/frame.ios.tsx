@@ -149,7 +149,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         {/* A provider here measures this view's safe area, which takes in the header. It stays
             out of the slide: a view moving under the header has its safe area change as it goes. */}
         <SafeAreaProvider style={styles.fill}>
-          <Insets status={insets.top} bar={bottom + BAR_HEIGHT}>
+          <Insets status={insets.top} bar={bottom + RAISE + BAR_HEIGHT}>
             {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
             <SlideStage page={terminal.background} under={under}>
               <View

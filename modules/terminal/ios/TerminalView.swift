@@ -30,7 +30,11 @@ final class TerminalView: ExpoView {
       scroll.layout()
     }
   }
-  /** The room the bars leave, with the space around the grid: where the grid lies. */
+  /** The space between the grid and the bars or the keyboard. */
+  var gap: CGFloat = 0 {
+    didSet { if gap != oldValue { setNeedsLayout() } }
+  }
+  /** The room the bars leave, with `gap` around the grid: where the grid lies. */
   var inset = UIEdgeInsets.zero {
     didSet {
       guard inset != oldValue else { return }
@@ -162,7 +166,7 @@ final class TerminalView: ExpoView {
     // on every resize. The rows shown stay clear of it, as of the bar.
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
     var shown = inset
-    shown.bottom = max(inset.bottom, keyboard)
+    shown.bottom = max(inset.bottom, keyboard > 0 ? keyboard + gap : 0)
     scroll.inset = shown
     scroll.layout()
   }

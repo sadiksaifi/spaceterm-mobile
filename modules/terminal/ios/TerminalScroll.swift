@@ -325,8 +325,13 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
 final class Scroller: UIScrollView {
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
     if recognizer === panGestureRecognizer, !isDecelerating {
+      // A pan that begins before the finger moves caught a glide as the touch landed, though the
+      // glide may have ended just then: it drags on whichever way the finger goes.
       let velocity = panGestureRecognizer.velocity(in: self)
-      guard abs(velocity.y) > abs(velocity.x) else { return false }
+      let moved = panGestureRecognizer.translation(in: self)
+      guard velocity == .zero && moved == .zero || abs(velocity.y) > abs(velocity.x) else {
+        return false
+      }
     }
     return super.gestureRecognizerShouldBegin(recognizer)
   }

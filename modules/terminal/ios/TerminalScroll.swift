@@ -19,6 +19,10 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   var onTop: ((Double) -> Void)?
   /** Told the line the view starts at now and the move's serial, for the terminal. */
   var onLine: ((UInt64, UInt64) -> Void)?
+  /** Told when the content's size or its top line changed. */
+  var onContent: ((UInt64) -> Void)?
+  /** Told when the person's move, and any glide after it, ends. */
+  var onRest: (() -> Void)?
   var rowHeight: CGFloat = 1
   var inset = UIEdgeInsets.zero
 
@@ -105,11 +109,15 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   }
 
   func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-    if !decelerate { settle() }
+    if !decelerate {
+      settle()
+      onRest?()
+    }
   }
 
   func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
     settle()
+    onRest?()
   }
 
   // MARK: Where the view is
@@ -194,6 +202,14 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     if view.contentSize != size { view.contentSize = size }
     if view.contentInset.top != gone { view.contentInset.top = gone }
     placing = false
+    onContent?(base)
+  }
+
+  /** Scrolls by `points`, positive toward newer lines, as a drag near an edge does. */
+  func nudge(by points: CGFloat) {
+    let before = view.contentOffset.y
+    move(to: before + points)
+    if view.contentOffset.y != before { request() }
   }
 
   /** Moves the view to `offset`, within the content. */

@@ -2,6 +2,7 @@ import ExpoModulesCore
 import KeyRow
 import Libspaceterm
 import UIKit
+import UniformTypeIdentifiers
 
 /**
  * A Pane's live terminal. It claims the Pane while it is on screen, draws each screen the Machine
@@ -42,9 +43,12 @@ final class TerminalView: ExpoView {
   private let canvas = TerminalCanvas()
   private let scroll = TerminalScroll()
   private let swipe = TerminalSwipe()
-  /** The last touch stopped a glide, so it raises no keyboard, as a tap on a gliding list
-   * opens nothing. */
-  private var stoppedGlide = false
+  private let selection = TextSelection()
+  /**
+   * The last touch stopped a glide or came with a Selection, so it raises no keyboard, as a tap
+   * on a gliding list opens nothing and a tap away from selected text only clears it.
+   */
+  private var tapTaken = false
   private var terminal: PaneTerminal?
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened: [String] = []
@@ -84,10 +88,32 @@ final class TerminalView: ExpoView {
     scroll.onTop = { [weak self] top in self?.canvas.scroll(to: top) }
     scroll.onLine = { [weak self] line, serial in self?.terminal?.scroll(line: line, serial: serial) }
     scroll.attach(to: self)
+    // In the scroll view's content, so a Selection moves with the lines.
+    scroller.addSubview(selection.text)
+    scroll.onContent = { [weak self] base in self?.placeText(base: base) }
+    scroll.onRest = { [weak self] in self?.selection.rest() }
+    selection.select = { [weak self] line, column, clicks in
+      self?.terminal?.select(line: line, column: column, clicks: clicks)
+    }
+    selection.onAutoscroll = { [weak self] points in self?.scroll.nudge(by: points) }
+    // Below the bars that float over the lines, where a drag scrolls near the edges.
+    selection.visible = { [weak self] in
+      guard let self else { return .zero }
+      return scroll.view.frame.inset(
+        by: UIEdgeInsets(top: inset.top, left: 0, bottom: inset.bottom, right: 0))
+    }
+    selection.attach(to: self)
+    // A drag that starts on a Selection's handle moves it, not the lines.
+    scroller.panGestureRecognizer.require(toFail: selection.handlePan)
+    swipe.waits(for: selection.handlePan)
     input.frame = bounds
     input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    input.onTyped = { [weak self] typed in self?.terminal?.send(typed: typed) }
-    input.takesTap = { [weak self] in !(self?.stoppedGlide ?? false) }
+    input.onTyped = { [weak self] typed in
+      self?.selection.clear()
+      self?.terminal?.send(typed: typed)
+    }
+    input.takesTap = { [weak self] in !(self?.tapTaken ?? false) }
+    input.waits(for: selection.doubleTap)
     addSubview(input)
     swipe.rowHeight = { [weak self] in self?.canvas.metrics.height ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
@@ -97,7 +123,7 @@ final class TerminalView: ExpoView {
     }
     swipe.onTouch = { [weak self] in
       guard let self else { return }
-      stoppedGlide = scroll.stop()
+      tapTaken = scroll.stop() || selection.active
       terminal?.touched()
     }
     swipe.attach(to: self)
@@ -163,6 +189,7 @@ final class TerminalView: ExpoView {
     opened = []
     canvas.show(nil)
     scroll.show(nil)
+    selection.show(nil)
     // Its paste went with its channel.
     pasteAlert?.dismiss(animated: false)
   }
@@ -171,8 +198,37 @@ final class TerminalView: ExpoView {
   fileprivate func refresh() {
     let screen = terminal?.screen()
     canvas.show(screen)
+    selection.show(screen)
     scroll.show(screen)
     swipe.takesSwipes = screen?.place.swipes == .program
+  }
+
+  /** Lays the Selection's text over the lines, from the content's top line `base`. */
+  private func placeText(base: UInt64) {
+    let text = selection.text
+    text.base = base
+    text.cell = CGSize(width: canvas.metrics.width, height: canvas.metrics.height)
+    text.inset = inset
+    text.frame = CGRect(origin: .zero, size: scroll.view.contentSize)
+    text.refresh()
+  }
+
+  // Copy copies the Selection, from the edit menu or Command-C.
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    if action == #selector(copy(_:)) { return selection.copied != nil }
+    return super.canPerformAction(action, withSender: sender)
+  }
+
+  override func copy(_ sender: Any?) {
+    guard let copied = selection.copied else { return }
+    terminal?.copy(selection: copied)
+  }
+
+  /** Puts what the terminal copied on the pasteboard, as text and as HTML. */
+  fileprivate func pasteboard(text: String, html: String?) {
+    var item: [String: Any] = [UTType.plainText.identifier: text]
+    if let html { item[UTType.html.identifier] = html }
+    UIPasteboard.general.setItems([item])
   }
 
   /**
@@ -227,6 +283,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func pasteRequested() {
     DispatchQueue.main.async { [weak self] in self?.view?.askToPaste() }
+  }
+
+  func copied(text: String, html: String?) {
+    DispatchQueue.main.async { [weak self] in self?.view?.pasteboard(text: text, html: html) }
   }
 
   private func schedule() {

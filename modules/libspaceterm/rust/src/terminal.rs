@@ -8,7 +8,7 @@
 mod draw;
 mod reading;
 
-use reading::{Reading, SwipePhase, TerminalScreen};
+use reading::{Reading, SwipePhase, TerminalScreen, TerminalSelection, Window};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
@@ -64,6 +64,8 @@ pub trait TerminalListener: Send + Sync {
     /// A paste waits for the person to confirm it, or the one that waited went: read
     /// `PaneTerminal::paste_request`, then call `PaneTerminal::resolve_paste`.
     fn paste_requested(&self);
+    /// What `PaneTerminal::copy` copied, as plain text and as HTML, for the pasteboard.
+    fn copied(&self, text: String, html: Option<String>);
 }
 
 /// A paste the Machine holds until the person confirms it, as it could run commands.
@@ -170,6 +172,20 @@ impl PaneTerminal {
         self.shared
             .inbox
             .push(Event::Swipe(rows, phase, (column, row)));
+    }
+
+    /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
+    /// double or triple click selects them on Desktop. `None` where the screen carries no text.
+    pub fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
+        let window = self.shared.lock().window.clone()?;
+        window.select(line, column, clicks)
+    }
+
+    /// Copies `selection` as Desktop does. What it copied comes to `TerminalListener::copied`,
+    /// once the Machine sent any rows of it this device had not cached.
+    pub fn copy(&self, selection: TerminalSelection) {
+        self.shared.lock().copy = Some(selection);
+        self.shared.inbox.push(Event::Copy);
     }
 
     /// Moves the view to start at line `line` of the screen's `place`, or to follow the screen
@@ -333,6 +349,8 @@ pub(crate) fn open(
             screen: None,
             state: TerminalState::Connecting,
             scroll: None,
+            window: None,
+            copy: None,
         }),
     });
     // A change to the Machine's connection or Inventory wakes a terminal waiting for one.
@@ -388,6 +406,10 @@ struct View {
     state: TerminalState,
     /// The latest scroll the worker has yet to make: the line and its serial.
     scroll: Option<(u64, u64)>,
+    /// The rows of `screen`'s lines.
+    window: Option<Window>,
+    /// The Selection to copy next.
+    copy: Option<TerminalSelection>,
 }
 
 /// A paste the Machine holds for the person to confirm.
@@ -504,6 +526,8 @@ enum Event {
     Swipe(i32, SwipePhase, (f32, f32)),
     /// The platform moved the view: see `View::scroll`.
     Scroll,
+    /// The platform copies: see `View::copy`.
+    Copy,
     Touched,
     /// Something was typed: the view returns to the screen.
     Follow,
@@ -765,6 +789,9 @@ fn live(
                     reading.page(request, page);
                     show(shared, reading);
                     ask_pages(shared, &channel, claim, reading);
+                    if let Some(copy) = reading.copied() {
+                        copied(shared, &copy);
+                    }
                 }
                 continue;
             }
@@ -790,6 +817,16 @@ fn live(
                     reading.scroll(line, serial);
                     show(shared, reading);
                     ask_pages(shared, &channel, claim, reading);
+                }
+                continue;
+            }
+            Some(Event::Copy) => {
+                let selection = shared.lock().copy.take();
+                if let Some(selection) = selection {
+                    match reading.copy(selection) {
+                        Some(copy) => copied(shared, &copy),
+                        None => ask_pages(shared, &channel, claim, reading),
+                    }
                 }
                 continue;
             }
@@ -871,12 +908,24 @@ fn live(
 /// Draws the view of `reading` in the current theme, and tells the platform.
 fn show(shared: &Shared, reading: &mut Reading) {
     let theme = shared.lock().style.clone();
-    let Some(screen) = reading.present(&theme) else {
+    let Some((screen, window)) = reading.present(&theme) else {
         return;
     };
-    shared.lock().screen = Some(screen);
+    {
+        let mut view = shared.lock();
+        view.screen = Some(screen);
+        view.window = Some(window);
+    }
     if !shared.stopped() {
         shared.listener.screen_changed();
+    }
+}
+
+/// Gives the platform what a copy copied.
+fn copied(shared: &Shared, copy: &spaceterm_terminal_client::selection::SelectionCopy) {
+    if !shared.stopped() {
+        let html = copy.html.as_deref().map(str::to_owned);
+        shared.listener.copied(copy.plain_text.to_string(), html);
     }
 }
 

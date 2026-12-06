@@ -10,9 +10,16 @@ use spaceterm_protocol::pane::{PresentationStyle, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
 use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
 use spaceterm_terminal_client::screen::DecodedScreen;
-use spaceterm_terminal_client::scrollback::{self, PageRequest, Scrollback};
-use spaceterm_terminal_client::snapshot::{PresentationGeneration, ScreenSnapshot, ScreenState};
+use spaceterm_terminal_client::scrollback::{
+    self, CopyOutcome, Grid, PageRequest, PointerEvent, Scrollback,
+};
+use spaceterm_terminal_client::selection::{SelectionCopy, SelectionCopyOptions};
+use spaceterm_terminal_client::snapshot::{
+    CursorSnapshot, HistorySnapshot, PresentationGeneration, RowSnapshot, ScreenSizeSnapshot,
+    ScreenSnapshot, ScreenState,
+};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The most wheel steps one message carries: the Machine refuses more.
 const MAX_WHEEL_STEPS: i32 = 100;
@@ -46,6 +53,83 @@ pub struct TerminalPlace {
     /// The last scroll applied, as `PaneTerminal::scroll` numbered it.
     pub scroll: u64,
     pub swipes: Swipes,
+}
+
+/// Cells from `start` through `end`, both included, as line and column. Lines count within
+/// `epoch`, as a screen's do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalSelection {
+    pub epoch: u64,
+    pub start_line: u64,
+    pub start_column: u16,
+    pub end_line: u64,
+    pub end_column: u16,
+}
+
+/// The rows of the lines a screen carries, which a touch selects among.
+#[derive(Clone)]
+pub(crate) struct Window {
+    epoch: u64,
+    first: u64,
+    columns: u16,
+    rows: Arc<[RowSnapshot<Hyperlink>]>,
+    wrapped: Arc<[bool]>,
+    cursor: CursorSnapshot,
+}
+
+impl Window {
+    /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
+    /// double or triple click selects them on Desktop: by Desktop's own rules, over these rows.
+    pub(crate) fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
+        let row = usize::try_from(line.checked_sub(self.first)?).ok()?;
+        if row >= self.rows.len() || column >= self.columns {
+            return None;
+        }
+        let rows = u16::try_from(self.rows.len()).ok()?;
+        let state = ScreenState {
+            rows: Arc::clone(&self.rows),
+            row_soft_wrapped: Arc::clone(&self.wrapped),
+            size: ScreenSizeSnapshot {
+                cols: self.columns,
+                rows,
+            },
+            history: HistorySnapshot {
+                epoch: self.epoch,
+                oldest: self.first,
+                total: self.first,
+            },
+            ..ScreenState::default()
+        };
+        let mut scrollback: Scrollback<ScreenSnapshot<Hyperlink>> = Scrollback::default();
+        scrollback.screen(Arc::new(ScreenSnapshot {
+            state,
+            cursor: self.cursor,
+            palette: Arc::new([[0; 3]; 256]),
+        }));
+        let grid = Grid {
+            columns: self.columns,
+            rows,
+            cell_width: 1.0,
+            cell_height: 1.0,
+        };
+        let press = PointerEvent::Press {
+            x: f32::from(column) + 0.5,
+            y: row as f32 + 0.5,
+        };
+        let now = Instant::now();
+        for _ in 0..clicks.clamp(2, 3) {
+            scrollback.pointer(press, grid, now);
+            scrollback.pointer(PointerEvent::Release, grid, now);
+        }
+        let selected = scrollback.accessibility_view().selection?;
+        Some(TerminalSelection {
+            epoch: selected.epoch,
+            start_line: selected.start.0,
+            start_column: selected.start.1,
+            end_line: selected.end.0,
+            end_column: selected.end.1,
+        })
+    }
 }
 
 /// What a vertical swipe on the terminal moves.
@@ -98,6 +182,8 @@ pub(crate) struct Reading {
     presented: PresentationGeneration,
     /// The last scroll applied.
     scrolled: u64,
+    /// A copy waits for rows of its Selection.
+    copying: bool,
 }
 
 impl Reading {
@@ -163,6 +249,49 @@ impl Reading {
         self.scrollback.scroll_to(line.saturating_sub(oldest))
     }
 
+    /// Copies `selection` as Desktop does, wrapped rows joined. `None` while some of its rows are
+    /// not cached: they are asked for, and `copied` completes the copy once they come.
+    pub(crate) fn copy(&mut self, selection: TerminalSelection) -> Option<SelectionCopy> {
+        let selected = scrollback::EpochSelection {
+            epoch: selection.epoch,
+            start: (selection.start_line, selection.start_column),
+            end: (selection.end_line, selection.end_column),
+        };
+        self.copying = false;
+        if !self.scrollback.select(Some(selected)) && !self.scrollback.selection_present() {
+            return None;
+        }
+        self.copied_now()
+    }
+
+    /// The copy that waited for rows, once they are all cached.
+    pub(crate) fn copied(&mut self) -> Option<SelectionCopy> {
+        if !self.copying || !self.scrollback.copy_ready() {
+            return None;
+        }
+        self.copied_now()
+    }
+
+    fn copied_now(&mut self) -> Option<SelectionCopy> {
+        match self.scrollback.copy(SelectionCopyOptions::default()) {
+            CopyOutcome::Ready(copy) => {
+                // The platform shows the Selection; this one only copies.
+                self.scrollback.select(None);
+                self.copying = false;
+                Some(copy)
+            }
+            CopyOutcome::Pending => {
+                self.copying = true;
+                None
+            }
+            CopyOutcome::Nothing => {
+                self.scrollback.select(None);
+                self.copying = false;
+                None
+            }
+        }
+    }
+
     /// Returns the view to the screen, as typing does. Whether it moved.
     pub(crate) fn follow(&mut self) -> bool {
         self.scrollback.input()
@@ -189,11 +318,16 @@ impl Reading {
         self.scrollback.page(request, decoded);
     }
 
-    /// The lines to draw in `theme`: the view's, and a screen's worth above and below it.
-    pub(crate) fn present(&mut self, theme: &PresentationStyle) -> Option<TerminalScreen> {
+    /// The lines to draw in `theme`: the view's, and a screen's worth above and below it, with
+    /// their rows.
+    pub(crate) fn present(
+        &mut self,
+        theme: &PresentationStyle,
+    ) -> Option<(TerminalScreen, Window)> {
         let frame = self.frame.as_ref()?;
         let painter = Painter::new(&frame.colors, frame.modes.reversed, theme);
-        let (columns, rows) = (frame.geometry.columns, frame.geometry.rows);
+        let columns = frame.geometry.columns;
+        let height = u64::from(frame.geometry.rows);
         let history = frame.history;
         let swipes = swipes(frame.modes);
         // The alternate screen has no history.
@@ -205,34 +339,52 @@ impl Reading {
         let screen = Arc::clone(self.screen.as_ref()?);
         let view = self.shown(None)?;
         let top = history.total.saturating_sub(view.behind);
-        let height = u64::from(rows);
         let first = top.saturating_sub(height).max(oldest);
         let end = top.saturating_add(height * 2).min(history.total + height);
-        let mut lines = Vec::new();
+        let mut rows: Vec<(RowSnapshot<Hyperlink>, bool)> = Vec::new();
+        let mut take = |shown: &Shown, skip: u64, count: u64| {
+            let state = &shown.screen.state;
+            let skip = usize::try_from(skip).unwrap_or(usize::MAX);
+            let count = usize::try_from(count).unwrap_or(usize::MAX);
+            let wrapped = |index: usize| state.row_soft_wrapped.get(index).copied();
+            rows.extend(
+                state
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .skip(skip)
+                    .take(count)
+                    .map(|(index, row)| (Arc::clone(row), wrapped(index).unwrap_or(false))),
+            );
+        };
         if first < top {
             let above = self.shown(Some(first - oldest))?;
-            let count = usize::try_from(top - first).unwrap_or(usize::MAX);
-            let rows = above.screen.state.rows.iter().take(count);
-            lines.extend(rows.map(|row| painter.line(row)));
+            take(&above, 0, top - first);
         }
-        lines.extend(view.screen.state.rows.iter().map(|row| painter.line(row)));
+        take(&view, 0, height);
         let below = top + height;
         if below < end {
             // From a line on the screen, the view shows the screen's rows.
             let shown = self.shown(Some(below - oldest))?;
             let start = history.total.saturating_sub(shown.behind);
-            let skip = usize::try_from(below - start).unwrap_or(usize::MAX);
-            let count = usize::try_from(end - below).unwrap_or(usize::MAX);
-            let rows = shown.screen.state.rows.iter().skip(skip).take(count);
-            lines.extend(rows.map(|row| painter.line(row)));
+            take(&shown, below - start, end - below);
         }
+        let lines = rows.iter().map(|(row, _)| painter.line(row)).collect();
         if first < top || below < end {
             // Back to the view.
             self.scrollback.scroll_to(top - oldest);
         }
-        Some(TerminalScreen {
+        let window = Window {
+            epoch: history.epoch,
+            first,
             columns,
-            rows,
+            wrapped: rows.iter().map(|(_, wrapped)| *wrapped).collect(),
+            rows: rows.into_iter().map(|(row, _)| row).collect(),
+            cursor: screen.cursor,
+        };
+        let screen = TerminalScreen {
+            columns,
+            rows: height as u16,
             background: painter.background(),
             first,
             lines,
@@ -245,7 +397,8 @@ impl Reading {
                 scroll: self.scrolled,
                 swipes,
             },
-        })
+        };
+        Some((screen, window))
     }
 
     /// The rows the view shows `offset` rows below the oldest line, or where it is.
@@ -293,12 +446,18 @@ pub(crate) fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spaceterm_protocol::protocol::screen::{Cursor, ScreenUpdate};
+    use spaceterm_protocol::protocol::screen::{Cells, Cursor, Row, Run, ScreenUpdate, StyleRef};
     use spaceterm_terminal_client::screen::ScreenDecoder;
 
     /// A reading of a 10x4 screen with 5000 rows of history above it, in `modes`.
     fn reading(modes: Modes) -> Reading {
+        reading_with(modes, Vec::new())
+    }
+
+    /// A reading as `reading` gives, its screen's top rows `rows`.
+    fn reading_with(modes: Modes, rows: Vec<Row>) -> Reading {
         let update = ScreenUpdate {
+            rows,
             cursor: Cursor::default(),
             history: History {
                 epoch: 1,
@@ -347,7 +506,7 @@ mod tests {
 
     /// The lines a screen of `reading` carries, and the line at its view's top.
     fn window(reading: &mut Reading) -> (std::ops::Range<u64>, u64, u64) {
-        let screen = reading.present(&theme()).unwrap();
+        let (screen, _) = reading.present(&theme()).unwrap();
         let first = screen.first;
         let lines = first..first + screen.lines.len() as u64;
         (lines, screen.place.top, screen.place.scroll)
@@ -376,6 +535,59 @@ mod tests {
         assert_eq!(window(&mut reading), (4996..5004, 5000, 4));
     }
 
+    /// Screen row `index` showing `text`, wrapped onto the next row or not.
+    fn row(index: u16, text: &str, wrapped: bool) -> Row {
+        Row {
+            index,
+            wrapped,
+            runs: vec![Run {
+                style: StyleRef::Default,
+                link: None,
+                text: text.to_owned(),
+                cells: Cells::Narrow,
+            }],
+        }
+    }
+
+    #[test]
+    fn a_touch_selects_desktops_word_or_wrapped_line_and_a_copy_joins_the_wrap() {
+        // Lines 5000 and 5001 are one logical line, wrapped at the screen's 10 columns.
+        let rows = vec![
+            row(0, "ls ~/a.txt", true),
+            row(1, " -l x/y", false),
+            row(2, "next", false),
+        ];
+        let mut reading = reading_with(Modes::default(), rows);
+        let (_, window) = reading.present(&theme()).unwrap();
+        let selection = |start: (u64, u16), end: (u64, u16)| TerminalSelection {
+            epoch: 1,
+            start_line: start.0,
+            start_column: start.1,
+            end_line: end.0,
+            end_column: end.1,
+        };
+
+        // A path is one word, as Desktop's boundaries leave `/` and `.` inside it.
+        assert_eq!(
+            window.select(5000, 5, 2),
+            Some(selection((5000, 3), (5000, 9)))
+        );
+        assert_eq!(
+            window.select(5001, 5, 2),
+            Some(selection((5001, 4), (5001, 6)))
+        );
+        // Three taps take the whole logical line, across the wrap.
+        assert_eq!(
+            window.select(5001, 1, 3),
+            Some(selection((5000, 0), (5001, 6)))
+        );
+        // History above the screen that has not come yet holds no word.
+        assert_eq!(window.select(4999, 0, 2), None);
+
+        let copy = reading.copy(selection((5000, 0), (5001, 6))).unwrap();
+        assert_eq!(&*copy.plain_text, "ls ~/a.txt -l x/y");
+    }
+
     #[test]
     fn a_program_that_reports_the_mouse_takes_the_swipe_as_the_wheel_where_the_finger_is() {
         let modes = Modes {
@@ -396,7 +608,7 @@ mod tests {
         );
         assert!(matches!(wheel.phase, WheelPhase::GestureStarted));
         assert_eq!(
-            reading.present(&theme()).unwrap().place.swipes,
+            reading.present(&theme()).unwrap().0.place.swipes,
             Swipes::Program
         );
     }
@@ -409,7 +621,7 @@ mod tests {
         };
         let mut plain = reading(alternate);
         assert!(plain.swipe(3, SwipePhase::Moved, (0.0, 0.0)).is_none());
-        let screen = plain.present(&theme()).unwrap();
+        let (screen, _) = plain.present(&theme()).unwrap();
         assert_eq!(
             (screen.first, screen.lines.len(), screen.place.oldest),
             (5000, 4, 5000)

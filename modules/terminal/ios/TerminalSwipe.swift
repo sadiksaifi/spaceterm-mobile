@@ -40,6 +40,11 @@ final class TerminalSwipe: NSObject, UIGestureRecognizerDelegate {
   private var velocity: CGFloat = 0
   private var location = CGPoint.zero
 
+  /** Lets `other` take a touch first: a swipe begins only once it failed. */
+  func waits(for other: UIGestureRecognizer) {
+    pan.require(toFail: other)
+  }
+
   /** Takes swipes on `view`. */
   func attach(to view: UIView) {
     view.addGestureRecognizer(pan)

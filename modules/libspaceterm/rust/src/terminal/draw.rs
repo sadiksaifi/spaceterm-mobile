@@ -253,16 +253,12 @@ fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>) -> TerminalLine {
             italic: cell.italic,
         });
     }
-    let mut backgrounds: Vec<CellSpan> = plan
+    // The platform draws the Selection, as its own text selection.
+    let backgrounds = plan
         .backgrounds
         .iter()
         .map(|background| span(background.start, background.len, background.color))
         .collect();
-    backgrounds.extend(
-        plan.selections
-            .iter()
-            .map(|selection| span(selection.start, selection.len, selection.color)),
-    );
     TerminalLine {
         backgrounds,
         text,

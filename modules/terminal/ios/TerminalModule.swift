@@ -14,8 +14,9 @@ public class TerminalModule: Module {
       Prop("fontSize") { (view: TerminalView, size: Double) in view.fontSize = CGFloat(size) }
       Prop("inset") { (view: TerminalView, inset: TerminalInset) in
         view.gap = CGFloat(inset.vertical)
+        view.header = CGFloat(inset.top)
         view.inset = UIEdgeInsets(
-          top: CGFloat(inset.top + inset.vertical), left: CGFloat(inset.horizontal),
+          top: CGFloat(inset.top + inset.lead), left: CGFloat(inset.horizontal),
           bottom: CGFloat(inset.bottom + inset.vertical), right: CGFloat(inset.horizontal))
       }
       Prop("active") { (view: TerminalView, active: Bool) in view.input.active = active }
@@ -58,6 +59,7 @@ struct TerminalInset: Record {
   @Field var vertical: Double = 0
   @Field var top: Double = 0
   @Field var bottom: Double = 0
+  @Field var lead: Double = 0
 }
 
 /** `#rrggbb` as `0xRRGGBB`; black when it is not one. */

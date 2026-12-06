@@ -53,8 +53,19 @@ final class TerminalCanvas: UIView {
   var inset = UIEdgeInsets.zero {
     didSet { relayout() }
   }
+  /**
+   * Where the lines show whole from: they fade out above it, over `fadeHeight`, into the header
+   * that ends there. The system's scroll edge effect would reach past it, over the first line.
+   */
+  var fade: CGFloat = 0 {
+    didSet { if fade != oldValue { setNeedsLayout() } }
+  }
   /** Told when the grid that fits may have changed. */
   var onGrid: (() -> Void)?
+  /** Holds the lines, so they fade and the background stays whole behind them. */
+  private let fading = CALayer()
+  private let fadeMask = CAGradientLayer()
+  private static let fadeHeight: CGFloat = 48
 
   private(set) var screen: TerminalScreen?
   /** The layer of each line drawn, and layers no line uses now. */
@@ -68,6 +79,10 @@ final class TerminalCanvas: UIView {
     isOpaque = false
     clipsToBounds = true
     isUserInteractionEnabled = false
+    // Eased, so the lines thin out gently and are gone under the header's controls.
+    fadeMask.colors = [0, 0.08, 0.3, 0.65, 1].map { UIColor(white: 0, alpha: $0).cgColor }
+    fading.mask = fadeMask
+    layer.addSublayer(fading)
   }
 
   required init?(coder: NSCoder) {
@@ -91,7 +106,22 @@ final class TerminalCanvas: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     placeRows()
+    placeFade()
     onGrid?()
+  }
+
+  private func placeFade() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    fading.frame = bounds
+    fadeMask.frame = fading.bounds
+    let height = max(bounds.height, 1)
+    let start = max(0, fade - Self.fadeHeight) / height
+    let end = max(0, fade) / height
+    fadeMask.locations = (0..<5).map { step in
+      NSNumber(value: Double(start + (end - start) * CGFloat(step) / 4))
+    }
+    CATransaction.commit()
   }
 
   /** The cell under `point`, in cells from the screen's top-left, fractions included. */
@@ -146,7 +176,7 @@ final class TerminalCanvas: UIView {
         continue
       }
       let row = spare.popLast() ?? RowLayer(canvas: self)
-      if row.superlayer == nil { layer.addSublayer(row) }
+      if row.superlayer == nil { fading.addSublayer(row) }
       row.line = line
       row.isHidden = false
       row.contentsScale = scale

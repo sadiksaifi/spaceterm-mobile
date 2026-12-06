@@ -19,10 +19,11 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   fontSize: number;
   /**
    * Where the grid lies, in points: `top` and `bottom` are what the bars over the view cover, and
-   * the grid lies `horizontal` and `vertical` in from the room they leave, and `vertical` clear of
-   * the keyboard. The lines run on under the bars.
+   * the grid lies `lead` below the header, `vertical` above the bar and clear of the keyboard, and
+   * `horizontal` in from the sides. The lines run on under the bars, and fade out above the
+   * header's lower edge.
    */
-  inset: { horizontal: number; vertical: number; top: number; bottom: number };
+  inset: { horizontal: number; vertical: number; top: number; bottom: number; lead: number };
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
   active: boolean;
   /** What VoiceOver says for raising the keyboard. */

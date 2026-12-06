@@ -34,6 +34,11 @@ final class TerminalView: ExpoView {
   var gap: CGFloat = 0 {
     didSet { if gap != oldValue { setNeedsLayout() } }
   }
+  /** Where the header ends: the lines fade out above it. */
+  var header: CGFloat {
+    get { canvas.fade }
+    set { canvas.fade = newValue }
+  }
   /** The room the bars leave, with `gap` around the grid: where the grid lies. */
   var inset = UIEdgeInsets.zero {
     didSet {

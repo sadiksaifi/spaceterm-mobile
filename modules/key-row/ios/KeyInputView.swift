@@ -71,7 +71,7 @@ public final class KeyInputView: UIView, UITextInput {
 
   // VoiceOver's activation raises the keyboard as a tap does.
   public override func accessibilityActivate() -> Bool {
-    guard active, !isFirstResponder else { return false }
+    guard active, !isFirstResponder || row.window == nil else { return false }
     raise()
     return true
   }
@@ -86,7 +86,13 @@ public final class KeyInputView: UIView, UITextInput {
   }
 
   private func raise() {
-    guard active, !isFirstResponder else { return }
+    guard active else { return }
+    // The keyboard the system took down while this view kept the keys, as a tap on the
+    // keyboard's dictation button can, comes back.
+    if isFirstResponder {
+      if row.window == nil { reloadInputViews() }
+      return
+    }
     tapping = true
     defer { tapping = false }
     _ = becomeFirstResponder()

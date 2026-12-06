@@ -174,8 +174,8 @@ pub struct Machines {
     device_name: String,
     inventories: Arc<Inventories>,
     edits: Arc<Edits>,
-    /// The attachment generation of every terminal this process opens: the clock when it started,
-    /// so it follows the one an earlier run used, as each Machine requires.
+    /// The attachment generation of every terminal this process opens, after any an earlier run
+    /// used, as each Machine requires.
     attachment_generation: u64,
 }
 
@@ -226,7 +226,7 @@ impl Machines {
             Arc::new(|| None),
             None,
         );
-        let edits = Arc::new(Edits::new(directory));
+        let edits = Arc::new(Edits::new(directory.clone()));
         let forgotten = Arc::clone(&edits);
         let saved = Arc::clone(&records);
         // libspaceterm reports a removal even when saving it failed. A pairing still saved keeps
@@ -245,10 +245,12 @@ impl Machines {
             device_name,
             inventories: Arc::new(Inventories::new()),
             edits,
-            attachment_generation: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(1, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX))
-                .max(1),
+            attachment_generation: terminal::attachment_generation(
+                &directory,
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)),
+            ),
         })
     }
 

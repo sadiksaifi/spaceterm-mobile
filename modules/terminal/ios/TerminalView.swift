@@ -32,6 +32,8 @@ final class TerminalView: ExpoView {
   private var opened: [String] = []
   private lazy var events = TerminalEvents(view: self)
   private weak var pasteAlert: UIAlertController?
+  /** The paste request `pasteAlert` asks about. */
+  private var pasteAsked: UInt64?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -98,28 +100,36 @@ final class TerminalView: ExpoView {
     canvas.show(terminal?.screen())
   }
 
-  /** Asks before the paste the Machine holds goes to the terminal, which then drops or sends it. */
+  /**
+   * Asks before the paste the Machine holds goes to the terminal, which then drops or sends it.
+   * An alert for a paste that no longer waits goes away: its answer would be for no paste.
+   */
   fileprivate func askToPaste() {
-    guard let terminal, let request = terminal.pasteRequest(), pasteAlert == nil else { return }
+    let request = terminal?.pasteRequest()
+    if let pasteAlert, pasteAsked != request?.id {
+      pasteAlert.dismiss(animated: true)
+      self.pasteAlert = nil
+    }
+    guard let terminal, let request, pasteAlert == nil else { return }
     guard let text = pasteText, window != nil,
       let presenter = appContext?.utilities?.currentViewController()
     else {
-      return terminal.resolvePaste(confirm: false)
+      return terminal.resolvePaste(id: request.id, confirm: false)
     }
     let alert = UIAlertController(
       title: text.title, message: request.risky ? text.risky : text.lines, preferredStyle: .alert)
-    // The terminal the paste was for, which the view may have let go of since.
-    alert.addAction(
-      UIAlertAction(title: text.cancel, style: .cancel) { [weak terminal] _ in
-        terminal?.resolvePaste(confirm: false)
-      })
-    let paste = UIAlertAction(title: text.confirm, style: .default) { [weak terminal] _ in
-      terminal?.resolvePaste(confirm: true)
+    // The terminal the paste was for, which the view may have let go of since. It answers only
+    // the request this alert shows.
+    let answer = { [weak terminal] (confirm: Bool) in
+      terminal?.resolvePaste(id: request.id, confirm: confirm)
     }
+    alert.addAction(UIAlertAction(title: text.cancel, style: .cancel) { _ in answer(false) })
+    let paste = UIAlertAction(title: text.confirm, style: .default) { _ in answer(true) }
     alert.addAction(paste)
     alert.preferredAction = paste
     presenter.present(alert, animated: true)
     pasteAlert = alert
+    pasteAsked = request.id
   }
 }
 

@@ -10,6 +10,7 @@ mod draw;
 use draw::TerminalScreen;
 
 use crate::keys::{Typed, Wire};
+use crate::record_file::{publish_private, read_private};
 use spaceterm_client::DirectConnections;
 use spaceterm_client::DirectRouteId;
 use spaceterm_client::attachments::Attachment;
@@ -41,6 +42,9 @@ const RETRY: Duration = Duration::from_secs(2);
 const FOCUS: u64 = 1;
 /// The frame rate the terminal asks for: the lowest a client may.
 const FRAME_RATE: u8 = limits::FRAME_RATES[0];
+/// Taken to submit a claim. A claim of a Pane takes it from an earlier claim of the Pane on the
+/// same connection, so claims go one at a time: see `claim`.
+static CLAIMS: Mutex<()> = Mutex::new(());
 
 /// Told on a background thread when something changed; the platform reads it on its own.
 #[uniffi::export(with_foreign)]
@@ -49,14 +53,16 @@ pub trait TerminalListener: Send + Sync {
     fn screen_changed(&self);
     /// Read `PaneTerminal::state`.
     fn state_changed(&self);
-    /// A paste waits for the person to confirm it: read `PaneTerminal::paste_request`, then call
-    /// `PaneTerminal::resolve_paste`.
+    /// A paste waits for the person to confirm it, or the one that waited went: read
+    /// `PaneTerminal::paste_request`, then call `PaneTerminal::resolve_paste`.
     fn paste_requested(&self);
 }
 
 /// A paste the Machine holds until the person confirms it, as it could run commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct PasteRequest {
+    /// Names this request to `PaneTerminal::resolve_paste`, which answers no other.
+    pub id: u64,
     pub lines: u32,
     pub bytes: u32,
     /// It holds control characters or would end a bracketed paste, so it can change the
@@ -117,26 +123,27 @@ impl PaneTerminal {
 
     /// Sends a key, typed text or paste while the terminal is live. Otherwise it goes nowhere.
     pub fn send(&self, typed: Arc<Typed>) {
-        let view = self.shared.lock();
-        let Some(channel) = view
-            .channel
-            .as_ref()
-            .filter(|_| view.state == TerminalState::Live)
-        else {
+        let mut view = self.shared.lock();
+        if view.state != TerminalState::Live {
+            return;
+        }
+        // Typing makes this device the Active Client, which the Session then takes the size of.
+        view.sync_size();
+        let Some(channel) = &view.channel else {
             return;
         };
         // A send the connection refuses is lost, as typing into a frozen screen is.
-        match typed.wire() {
-            Wire::Keys(keys) => {
-                for batch in keys.chunks(limits::MAX_INPUT_EVENTS) {
-                    let events = batch.iter().cloned().map(InputEvent::Key).collect();
-                    let _ = channel.input(FOCUS, events);
-                }
-            }
-            Wire::Paste(text) if text.is_empty() || text.len() > limits::MAX_PASTE_BYTES => {}
-            Wire::Paste(text) => {
-                let _ = channel.paste(FOCUS, &text);
-            }
+        let sent = match typed.wire() {
+            // Once a batch is refused the rest stay, so no key goes after one that did not.
+            Wire::Keys(keys) => keys.chunks(limits::MAX_INPUT_EVENTS).all(|batch| {
+                let events = batch.iter().cloned().map(InputEvent::Key).collect();
+                channel.input(FOCUS, events).is_ok()
+            }),
+            Wire::Paste(text) if text.is_empty() || text.len() > limits::MAX_PASTE_BYTES => true,
+            Wire::Paste(text) => channel.paste(FOCUS, &text).is_ok(),
+        };
+        if !sent {
+            view.forget_unsent();
         }
     }
 
@@ -147,13 +154,8 @@ impl PaneTerminal {
             return;
         };
         let mut view = self.shared.lock();
-        if view.size == size {
-            return;
-        }
         view.size = size;
-        if let Some(channel) = &view.channel {
-            let _ = channel.input(FOCUS, vec![InputEvent::Resize(size)]);
-        }
+        view.sync_size();
     }
 
     pub fn set_style(&self, style: TerminalStyle) {
@@ -182,24 +184,31 @@ impl PaneTerminal {
 
     /// The paste waiting for the person, if any.
     pub fn paste_request(&self) -> Option<PasteRequest> {
-        self.shared.lock().paste.map(|paste| PasteRequest {
+        self.shared.lock().paste.map(|(id, paste)| PasteRequest {
+            id,
             lines: paste.line_count,
             bytes: paste.byte_len,
             risky: paste.control_bytes || paste.closing_fence,
         })
     }
 
-    /// Pastes the waiting paste, or drops it. A paste of a channel since lost is gone already.
-    pub fn resolve_paste(&self, confirm: bool) {
+    /// Pastes the paste request `id` named, or drops it. A request that is no longer the one
+    /// waiting, as one whose channel was lost, is gone already.
+    pub fn resolve_paste(&self, id: u64, confirm: bool) {
         let mut view = self.shared.lock();
-        let (Some(paste), Some(channel)) = (view.paste.take(), &view.channel) else {
+        if view.paste.is_none_or(|(waiting, _)| waiting != id) {
+            return;
+        }
+        let (Some((_, paste)), Some(channel)) = (view.paste.take(), &view.channel) else {
             return;
         };
         let resolve = InputEvent::ResolvePaste {
             id: paste.id,
             confirm,
         };
-        let _ = channel.input(FOCUS, vec![resolve]);
+        if channel.input(FOCUS, vec![resolve]).is_err() {
+            view.forget_unsent();
+        }
     }
 
     /// Lets the Pane go: its channel is released and nothing more is told. Idempotent.
@@ -257,7 +266,10 @@ pub(crate) fn open(
             styles: 0,
             visible: true,
             channel: None,
+            link: None,
+            sent: None,
             paste: None,
+            asks: 0,
             screen: None,
             state: TerminalState::Connecting,
         }),
@@ -302,10 +314,45 @@ struct View {
     visible: bool,
     /// The claimed channel while the terminal is live. Dropping it releases the Pane.
     channel: Option<Arc<ChannelHandle>>,
-    /// The paste `channel`'s Machine holds for the person to confirm.
-    paste: Option<PasteConfirmation>,
+    /// The connection `channel` is on, which keeps the input it could not send.
+    link: Option<CoreLink>,
+    /// The size `channel` was last sent.
+    sent: Option<PaneSize>,
+    /// The paste `channel`'s Machine holds for the person to confirm, numbered by `asks`.
+    paste: Option<(u64, PasteConfirmation)>,
+    asks: u64,
     screen: Option<TerminalScreen>,
     state: TerminalState,
+}
+
+impl View {
+    /// Sends `size` to the channel unless it has it. A send the connection refuses goes again
+    /// with the next.
+    fn sync_size(&mut self) {
+        let Some(channel) = &self.channel else {
+            return;
+        };
+        if self.sent == Some(self.size) {
+            return;
+        }
+        if channel
+            .input(FOCUS, vec![InputEvent::Resize(self.size)])
+            .is_ok()
+        {
+            self.sent = Some(self.size);
+        } else {
+            self.forget_unsent();
+        }
+    }
+
+    /// Drops the input the connection could not send: it is never sent later.
+    fn forget_unsent(&self) {
+        if let (Some(link), Some(channel)) = (&self.link, &self.channel)
+            && let Ok(number) = channel.channel()
+        {
+            let _ = link.take_unsent_input(number);
+        }
+    }
 }
 
 impl Shared {
@@ -331,10 +378,6 @@ impl Shared {
             let mut view = self.lock();
             let changed = view.state != state;
             view.state = state;
-            if state != TerminalState::Live {
-                view.channel = None;
-                view.paste = None;
-            }
             let clears = matches!(state, TerminalState::Ended | TerminalState::Closed);
             let cleared = clears && view.screen.take().is_some();
             (changed, cleared)
@@ -347,6 +390,28 @@ impl Shared {
         }
         if cleared {
             self.listener.screen_changed();
+        }
+    }
+
+    /// Drops the channel, so the Machine frees the Pane's binding, with the input the connection
+    /// kept for it. A paste that waited for the person goes with it.
+    fn retire(&self) {
+        let (link, number, asked) = {
+            let mut view = self.lock();
+            let number = view
+                .channel
+                .as_ref()
+                .and_then(|channel| channel.channel().ok());
+            view.channel = None;
+            view.sent = None;
+            (view.link.take(), number, view.paste.take().is_some())
+        };
+        if let (Some(link), Some(number)) = (link, number) {
+            let _ = link.take_unsent_input(number);
+            let _ = link.take_unconfirmed_input(number);
+        }
+        if asked && !self.stopped() {
+            self.listener.paste_requested();
         }
     }
 
@@ -433,10 +498,7 @@ enum Release {
 
 fn run(shared: &Arc<Shared>) {
     claim_until_done(shared);
-    // The terminal ends with no channel, so the Machine frees the Pane's binding.
-    let mut view = shared.lock();
-    view.channel = None;
-    view.paste = None;
+    shared.retire();
 }
 
 fn claim_until_done(shared: &Arc<Shared>) {
@@ -472,12 +534,9 @@ fn claim_until_done(shared: &Arc<Shared>) {
             // A terminal released while it claimed drops the channel it got.
             Claimed::Attached(..) if shared.stopped() => return,
             Claimed::Attached(channel, size, styles) => {
-                let release = live(shared, channel, claims, (size, styles));
+                let release = live(shared, &link, channel, claims, (size, styles));
                 // A channel that ended releases its binding before the next claim takes one.
-                let mut view = shared.lock();
-                view.channel = None;
-                view.paste = None;
-                drop(view);
+                shared.retire();
                 if let Release::Done = release {
                     return;
                 }
@@ -528,9 +587,16 @@ fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentCl
         let view = shared.lock();
         (view.size, view.style.clone(), view.styles)
     };
+    // Submitted under the fence, and only while the terminal is not released: a terminal
+    // released before its claim went cannot take the Pane from the one opened after it.
+    let fence = CLAIMS.lock().unwrap_or_else(|e| e.into_inner());
+    if shared.stopped() {
+        return Claimed::Unanswered;
+    }
     let Ok(reply) = channel.claim(shared.attachment, shared.pane, claim, size, Some(style)) else {
         return Claimed::Unanswered;
     };
+    drop(fence);
     match reply.wait_for(CLAIM_WAIT) {
         Some(Ok(ReplyBody::Claim(ClaimReply::Attached { .. }))) => {
             Claimed::Attached(channel, size, styles)
@@ -545,6 +611,7 @@ fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentCl
 /// style the claim gave the Machine; the platform may have changed either since.
 fn live(
     shared: &Arc<Shared>,
+    link: &CoreLink,
     channel: ChannelHandle,
     claim: u64,
     claimed: (PaneSize, u64),
@@ -562,9 +629,6 @@ fn live(
         {
             return Release::Reclaim;
         }
-        if view.size != claimed.0 {
-            let _ = channel.input(FOCUS, vec![InputEvent::Resize(view.size)]);
-        }
         if view.styles != claimed.1
             && let Ok(number) = channel.channel()
         {
@@ -574,6 +638,9 @@ fn live(
             });
         }
         view.channel = Some(Arc::clone(&channel));
+        view.link = Some(link.clone());
+        view.sent = Some(claimed.0);
+        view.sync_size();
     }
     shared.set_state(TerminalState::Live);
     let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
@@ -615,7 +682,11 @@ fn live(
                 outcome: InputOutcome::Paste(PasteOutcome::ConfirmationRequired(paste)),
                 ..
             }) => {
-                shared.lock().paste = Some(paste);
+                {
+                    let mut view = shared.lock();
+                    view.asks += 1;
+                    view.paste = Some((view.asks, paste));
+                }
                 if !shared.stopped() {
                     shared.listener.paste_requested();
                 }
@@ -640,6 +711,29 @@ fn deny(channel: &ChannelHandle, request: &effects::Request) {
     ) {
         let _ = channel.effect_done(request.generation, request.id, effects::Completion::Denied);
     }
+}
+
+/// The file in which this device keeps the last attachment generation it used.
+const GENERATION_FILE: &str = "attachment-generation";
+
+/// The attachment generation of every terminal this run opens: the clock `now`, or one past the
+/// last run's when the clock went back since. A Machine refuses a generation lower than one it
+/// has seen from this device. It is kept in `directory` before it is used.
+pub(crate) fn attachment_generation(directory: &std::path::Path, now: u64) -> u64 {
+    let last = read_private(&directory.join(GENERATION_FILE))
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| text.trim().parse::<u64>().ok());
+    let generation = last
+        .map_or(now, |last| now.max(last.saturating_add(1)))
+        .max(1);
+    let _ = publish_private(
+        directory,
+        GENERATION_FILE,
+        generation.to_string().as_bytes(),
+    );
+    generation
 }
 
 /// `size` within the grid budget, or `None` when it has no room for a terminal.
@@ -673,5 +767,29 @@ fn presentation(style: &TerminalStyle) -> PresentationStyle {
         cursor: rgb(style.cursor),
         cursor_text: None,
         bold_as_bright: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record_file::hex;
+
+    fn directory() -> std::path::PathBuf {
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let dir = std::env::temp_dir().join(format!("spaceterm-generation-{}", hex(&nonce)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn each_run_attaches_after_the_last_even_when_the_clock_went_back() {
+        let dir = directory();
+        assert_eq!(attachment_generation(&dir, 500), 500);
+        // The clock went back before the next run.
+        assert_eq!(attachment_generation(&dir, 100), 501);
+        assert_eq!(attachment_generation(&dir, 900), 900);
+        assert_eq!(attachment_generation(&dir, 0), 901);
     }
 }

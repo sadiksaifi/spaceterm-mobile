@@ -23,6 +23,8 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   var onContent: ((UInt64) -> Void)?
   /** Told when the person's move, and any glide after it, ends. */
   var onRest: (() -> Void)?
+  /** Told when the person starts moving the view. */
+  var onDrag: (() -> Void)?
   /** A row's height. A new one keeps the same line at the view's top. */
   var rowHeight: CGFloat = 1 {
     didSet {
@@ -158,6 +160,10 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     if !placing, moving { request() }
   }
 
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    onDrag?()
+  }
+
   func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
     if !decelerate {
       settle()
@@ -268,6 +274,26 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     if view.contentInset.top != gone { view.contentInset.top = gone }
     placing = false
     onContent?(base)
+  }
+
+  /** Whether lines `first` through `last` all show between the insets. */
+  func shows(first: UInt64, last: UInt64) -> Bool {
+    Double(first) >= top.rounded(.down) && Double(last) + 1 <= top + Double(fits)
+  }
+
+  /**
+   * Moves the view the least that shows lines `first` through `last`, or as many of them as fit
+   * from `first`, as a Find step shows its match. The person's own move goes on undisturbed.
+   */
+  func reveal(first: UInt64, last: UInt64) {
+    guard let place = screen?.place, place.swipes == .history, !moving,
+      !shows(first: first, last: last)
+    else { return }
+    let start = Double(first)
+    let target = start < top ? start : min(start, Double(last) + 1 - Double(fits))
+    sliding = nil
+    move(to: offset(of: target))
+    request()
   }
 
   /** Scrolls by `points`, positive toward newer lines, as a drag near an edge does. */

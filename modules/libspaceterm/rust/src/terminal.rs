@@ -9,7 +9,7 @@
 mod draw;
 mod reading;
 
-use reading::{Reading, SwipePhase, TerminalScreen, TerminalSelection, Window};
+use reading::{FindStep, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
@@ -346,6 +346,23 @@ impl PaneTerminal {
         }
     }
 
+    /// Opens Terminal Find on `query`, or changes its query, as Desktop's Find does: matching
+    /// letters in either case, through the history this device can hold and the screen. Each
+    /// screen after carries what it found. `None` ends Find. Find stays open across a reconnect.
+    pub fn find(&self, query: Option<String>) {
+        {
+            let mut view = self.shared.lock();
+            view.finds += 1;
+            view.find = query;
+        }
+        self.shared.inbox.push(Event::Find);
+    }
+
+    /// Selects the next or previous match of Terminal Find and moves the view to show it.
+    pub fn find_step(&self, step: FindStep) {
+        self.shared.inbox.push(Event::FindStep(step));
+    }
+
     /// Lets the Pane go: its channel is released and nothing more is told. Idempotent.
     pub fn release(&self) {
         self.shared.stop();
@@ -411,6 +428,8 @@ pub(crate) fn open(
             scroll: None,
             window: None,
             copy: None,
+            find: None,
+            finds: 0,
         }),
     });
     // A change to the Machine's connection or Inventory wakes a terminal waiting for one.
@@ -470,6 +489,9 @@ struct View {
     window: Option<Window>,
     /// The Selection to copy next.
     copy: Option<TerminalSelection>,
+    /// The Terminal Find query while Find is open, and the count of the platform's changes to it.
+    find: Option<String>,
+    finds: u64,
 }
 
 /// A paste the Machine holds for the person to confirm.
@@ -588,6 +610,9 @@ enum Event {
     Scroll,
     /// The platform copies: see `View::copy`.
     Copy,
+    /// Terminal Find's query changed: see `View::find`.
+    Find,
+    FindStep(FindStep),
     Touched,
     /// Something was typed: the view returns to the screen.
     Follow,
@@ -880,7 +905,10 @@ fn live(
         }
         view.sent = Some(claimed.0);
         view.sync_size();
+        // A query set while the channel was away applies now.
+        reading.find(view.finds, view.find.clone());
     }
+    ask_pages(shared, &channel, claim, reading);
     let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
     let mut activated: Option<Instant> = None;
     // Scrolling through history and touches stay on this device, so they tell the Machine
@@ -950,6 +978,23 @@ fn live(
             }
             Some(Event::Touched) => {
                 activate();
+                continue;
+            }
+            Some(Event::Find) => {
+                let (number, query) = {
+                    let view = shared.lock();
+                    (view.finds, view.find.clone())
+                };
+                reading.find(number, query);
+                show(shared, reading);
+                ask_pages(shared, &channel, claim, reading);
+                continue;
+            }
+            Some(Event::FindStep(step)) => {
+                if reading.find_step(step) {
+                    show(shared, reading);
+                    ask_pages(shared, &channel, claim, reading);
+                }
                 continue;
             }
             Some(Event::Follow) => {

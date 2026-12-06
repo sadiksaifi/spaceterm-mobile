@@ -36,6 +36,13 @@ export type TerminalHandle = {
   start(): Promise<void>;
   /** Claims the Pane again now while connecting. It never starts a shell. */
   retry(): Promise<void>;
+  /**
+   * Pastes the pasteboard's text as Command-V does, asking first for a paste that could run
+   * commands. Reading the pasteboard may ask the person to allow it.
+   */
+  paste(): Promise<void>;
+  /** Opens Terminal Find over the terminal, with the keyboard up for its query. */
+  find(): Promise<void>;
 };
 
 export type TerminalProps = Pick<ViewProps, "style"> & {
@@ -65,6 +72,8 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
   /** Something typed went nowhere, as the terminal was not live. */
   onUnsent?: () => void;
+  /** Whether the pasteboard has text to paste, once shown and each time that changes. */
+  onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
   ref?: Ref<TerminalHandle>;
 };
 

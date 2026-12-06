@@ -46,10 +46,20 @@ final class TerminalView: ExpoView {
     }
   }
   var pasteText: PasteText?
+  /** Whether a tap raises the keyboard. While false, the keyboard goes down, Find's too. */
+  var active = true {
+    didSet {
+      input.active = active
+      if !active { _ = findBar.field.resignFirstResponder() }
+    }
+  }
   /** Where the Pane's Terminal Session is, each time that changes: see `stateEvent`. */
   let onState = EventDispatcher()
   /** Something typed went nowhere, as the terminal was not live. */
   let onUnsent = EventDispatcher()
+  /** Whether the pasteboard has text to paste, from the first time the view shows, each time
+   * that changes. */
+  let onPasteboard = EventDispatcher()
 
   let input = KeyInputView()
   private let canvas = TerminalCanvas()
@@ -76,6 +86,15 @@ final class TerminalView: ExpoView {
   private var pasteAsked: UInt64?
   /** The state `onState` last told. */
   private var told: TerminalState?
+  /** What `onPasteboard` last told. */
+  private var toldPasteboard: Bool?
+  private let findBar = TerminalFindBar()
+  /** Keeps Find's bar above the bar under the lines while the keyboard is down. */
+  private var findAboveBar: NSLayoutConstraint?
+  /** The Find steps whose match the view has shown. */
+  private var findSteps: UInt64 = 0
+  /** The space between Find's bar and the keyboard or the bar under it. */
+  private static let findGap: CGFloat = 8
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -117,6 +136,8 @@ final class TerminalView: ExpoView {
     scroller.addSubview(selection.text)
     scroll.onContent = { [weak self] base in self?.placeText(base: base) }
     scroll.onRest = { [weak self] in self?.selection.rest() }
+    // Moving the lines takes down the keyboard Find's query has, as in a find on a page.
+    scroll.onDrag = { [weak self] in _ = self?.findBar.field.resignFirstResponder() }
     selection.select = { [weak self] line, column, clicks in
       self?.terminal?.select(line: line, column: column, clicks: clicks)
     }
@@ -142,6 +163,26 @@ final class TerminalView: ExpoView {
     }
     input.takesTap = { [weak self] in !(self?.tapTaken ?? false) }
     addSubview(input)
+    // Over the lines and the view that takes their taps, above the keyboard as the key row is,
+    // and above the bar under the lines while the keyboard is down.
+    findBar.translatesAutoresizingMaskIntoConstraints = false
+    findBar.isHidden = true
+    addSubview(findBar)
+    let aboveBar = findBar.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
+    let low = findBar.bottomAnchor.constraint(equalTo: bottomAnchor)
+    low.priority = .defaultLow
+    NSLayoutConstraint.activate([
+      findBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.findGap),
+      findBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.findGap),
+      findBar.heightAnchor.constraint(equalToConstant: TerminalFindBar.height),
+      findBar.bottomAnchor.constraint(
+        lessThanOrEqualTo: keyboardLayoutGuide.topAnchor, constant: -Self.findGap),
+      aboveBar, low,
+    ])
+    findAboveBar = aboveBar
+    findBar.onQuery = { [weak self] query in self?.terminal?.find(query: query) }
+    findBar.onStep = { [weak self] step in self?.terminal?.findStep(step: step) }
+    findBar.onClose = { [weak self] in self?.closeFind() }
     swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
       guard let self else { return }
@@ -162,6 +203,21 @@ final class TerminalView: ExpoView {
     center.addObserver(
       self, selector: #selector(appShown), name: UIApplication.willEnterForegroundNotification,
       object: nil)
+    // This app's own copies tell at once; another app's, once this app is active again.
+    center.addObserver(
+      self, selector: #selector(tellPasteboard), name: UIPasteboard.changedNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(tellPasteboard), name: UIApplication.didBecomeActiveNotification,
+      object: nil)
+  }
+
+  /** Tells whether the pasteboard has text, without reading it, when that changed. */
+  @objc private func tellPasteboard() {
+    let text = UIPasteboard.general.hasStrings
+    guard window != nil, text != toldPasteboard else { return }
+    toldPasteboard = text
+    onPasteboard(["text": text])
   }
 
   /** The app in the background shows nothing, so the terminal takes no screens. */
@@ -182,7 +238,15 @@ final class TerminalView: ExpoView {
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
     var shown = inset
     shown.bottom = max(inset.bottom, keyboard > 0 ? keyboard + gap : 0)
+    // Find's bar takes the room above the bar or the keyboard, and the grid ends above it.
+    let bar = inset.bottom - gap
+    findAboveBar?.constant = -(bar + Self.findGap)
+    if !findBar.isHidden {
+      shown.bottom = max(bar, keyboard) + Self.findGap + TerminalFindBar.height + gap
+    }
     let moved = shown.bottom != scroll.inset.bottom
+    let match = canvas.screen?.find?.currentLines
+    let matchShown = match.map { scroll.shows(first: $0.first, last: $0.last) } ?? false
     // The lines go with the keyboard frame by frame, rather than as the scroll view's bounds.
     UIView.performWithoutAnimation {
       if canvas.inset != shown { canvas.inset = shown }
@@ -190,6 +254,8 @@ final class TerminalView: ExpoView {
       scroll.rowHeight = canvas.rowHeight
       scroll.inset = shown
       scroll.layout()
+      // The current match stays in view as the room for the lines changes.
+      if let match, matchShown { scroll.reveal(first: match.first, last: match.last) }
     }
     // A keyboard that slides in or out takes the lines with it, as it does a text view's.
     if moved, keyboardEdge.layer.animationKeys()?.isEmpty == false {
@@ -226,6 +292,7 @@ final class TerminalView: ExpoView {
       close()
     } else {
       connect()
+      tellPasteboard()
     }
   }
 
@@ -260,7 +327,38 @@ final class TerminalView: ExpoView {
     terminal?.retry()
   }
 
+  /**
+   * Opens Terminal Find with its query in hand and the keyboard up for it, or takes the keyboard
+   * back to an open one's query, all of it selected, as Desktop does.
+   */
+  func openFind() {
+    guard terminal != nil, window != nil else { return }
+    if findBar.isHidden {
+      findBar.reset()
+      findBar.isHidden = false
+      terminal?.find(query: "")
+      setNeedsLayout()
+    }
+    selection.clear()
+    _ = findBar.field.becomeFirstResponder()
+    findBar.field.selectAll(nil)
+  }
+
+  /** Ends Terminal Find. The keyboard its query had goes back to the terminal. */
+  private func closeFind(keyboard: Bool = true) {
+    guard !findBar.isHidden else { return }
+    let typing = findBar.field.isFirstResponder
+    terminal?.find(query: nil)
+    _ = findBar.field.resignFirstResponder()
+    findBar.isHidden = true
+    findBar.reset()
+    setNeedsLayout()
+    if typing, keyboard { input.showKeyboard() }
+  }
+
   private func close() {
+    closeFind(keyboard: false)
+    findSteps = 0
     stopKeyboardSlide()
     swipe.stop()
     terminal?.release()
@@ -281,9 +379,20 @@ final class TerminalView: ExpoView {
     selection.show(screen)
     scroll.show(screen)
     swipe.takesSwipes = screen?.place.swipes == .program
+    findBar.show(screen?.find)
+    // A step shows the match it selected.
+    if let find = screen?.find, find.steps != findSteps {
+      findSteps = find.steps
+      if let lines = find.currentLines { scroll.reveal(first: lines.first, last: lines.last) }
+    }
     if let state = terminal?.state(), state != told {
       told = state
       onState(stateEvent(state))
+      // A Pane with no shell has no lines to find in.
+      switch state {
+      case .live, .connecting: break
+      default: closeFind(keyboard: false)
+      }
     }
   }
 

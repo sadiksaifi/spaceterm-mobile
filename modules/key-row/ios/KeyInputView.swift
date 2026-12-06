@@ -65,6 +65,11 @@ public final class KeyInputView: UIView, UIKeyInput {
     if takesTap() { raise() }
   }
 
+  /** Raises the keyboard as a tap does, as when the terminal takes it back from another view. */
+  public func showKeyboard() {
+    raise()
+  }
+
   private func raise() {
     guard active, !isFirstResponder else { return }
     tapping = true

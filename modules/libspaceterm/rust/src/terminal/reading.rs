@@ -9,6 +9,8 @@ use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::pane::{PresentationStyle, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
 use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
+use spaceterm_terminal_client::find::{FindDirection, FindQueryGeneration};
+use spaceterm_terminal_client::render::FindHighlight;
 use spaceterm_terminal_client::screen::DecodedScreen;
 use spaceterm_terminal_client::scrollback::{
     self, CopyOutcome, Grid, PageRequest, PointerEvent, Scrollback,
@@ -37,6 +39,34 @@ pub struct TerminalScreen {
     pub lines: Vec<TerminalLine>,
     pub cursor: Option<TerminalCursor>,
     pub place: TerminalPlace,
+    /// Terminal Find's results while it is open. Its matches show in `lines`.
+    pub find: Option<TerminalFind>,
+}
+
+/// What Terminal Find found, as Desktop finds it: in the history this device has read and the
+/// screen, more as pages of history arrive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalFind {
+    pub matches: u64,
+    /// The current match's place among them, from 1. `None` until a step selects one.
+    pub current: Option<u64>,
+    /// The lines the current match covers, both included, when the screen carries them.
+    pub current_lines: Option<FoundLines>,
+    /// Counts the steps made: one more shows the match a step selected.
+    pub steps: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct FoundLines {
+    pub first: u64,
+    pub last: u64,
+}
+
+/// Which way a Find step goes: toward newer lines, or toward older ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FindStep {
+    Next,
+    Previous,
 }
 
 /// Where the view is among the Session's lines, and what a swipe moves.
@@ -184,6 +214,31 @@ pub(crate) struct Reading {
     scrolled: u64,
     /// A copy waits for rows of its Selection.
     copying: bool,
+    /// The Terminal Find query while Find is open, numbered as the platform numbered it.
+    find: Option<(FindQueryGeneration, String)>,
+    /// The number of the last query the platform set or ended.
+    finds: u64,
+    /// The Find steps made.
+    steps: u64,
+    /// The current match as last presented, and the one to select again once the history read
+    /// anew after the epoch changed holds as many matches.
+    current: Option<Current>,
+    restore: Option<Current>,
+}
+
+/// The current match of a query, kept across a change of history epoch. A grid that changes
+/// height starts a new epoch, as the keyboard does, which loses the current match and the view;
+/// lines keep their numbers, so both come back where they were.
+#[derive(Clone, Copy)]
+struct Current {
+    generation: FindQueryGeneration,
+    /// The match's first line, and the matches before it that start on that line.
+    line: u64,
+    before: usize,
+    /// The query's matches when it was current.
+    matches: usize,
+    /// The view's top, `None` while it followed the screen.
+    top: Option<u64>,
 }
 
 impl Reading {
@@ -192,13 +247,68 @@ impl Reading {
     pub(crate) fn attach(&mut self, session: [u8; 32]) {
         self.scrollback.retain();
         self.scrollback.attach(session);
+        // Retaining ends Find, which stays open across a reconnect.
+        if let Some((generation, query)) = &self.find {
+            self.scrollback.set_find_query(*generation, query.clone());
+        }
+    }
+
+    /// Opens Terminal Find on `query`, or with `None` ends it, unless query `number` is the one
+    /// set last. While Find is open, every page of history this device can hold is asked for.
+    pub(crate) fn find(&mut self, number: u64, query: Option<String>) {
+        if number == self.finds {
+            return;
+        }
+        self.finds = number;
+        let generation = FindQueryGeneration::from_counter(number);
+        self.find = None;
+        self.restore = None;
+        match query {
+            // A query past the limit ends Find.
+            Some(query) if self.scrollback.set_find_query(generation, query.clone()) => {
+                self.find = Some((generation, query));
+            }
+            Some(_) => {}
+            None => {
+                self.scrollback.end_find(generation);
+            }
+        }
+    }
+
+    /// Selects the next or previous match, as Desktop does, and moves the view to show it.
+    /// Whether there was one.
+    pub(crate) fn find_step(&mut self, step: FindStep) -> bool {
+        let Some((generation, _)) = self.find else {
+            return false;
+        };
+        let direction = match step {
+            FindStep::Next => FindDirection::Next,
+            FindStep::Previous => FindDirection::Previous,
+        };
+        self.restore = None;
+        let stepped = self.scrollback.navigate_find(generation, direction);
+        if stepped {
+            self.steps += 1;
+        }
+        stepped
     }
 
     /// Takes a newly decoded frame.
     pub(crate) fn frame(&mut self, decoded: &DecodedScreen<Hyperlink>) {
         self.presented = self.presented.next();
         let screen = Arc::new(snapshot(decoded, self.presented));
+        let epoch = self.frame.as_ref().map(|frame| frame.history.epoch);
         self.scrollback.screen(Arc::clone(&screen));
+        // A new epoch sends the view back to the screen and drops the current match.
+        if epoch.is_some_and(|epoch| epoch != decoded.history.epoch)
+            && let Some(current) = self.current.take()
+        {
+            if let Some(top) = current.top {
+                self.scrollback
+                    .scroll_to(top.saturating_sub(decoded.history.oldest));
+            }
+            self.restore = Some(current);
+        }
         self.screen = Some(screen);
         self.frame = Some(Frame {
             colors: decoded.colors.clone(),
@@ -324,6 +434,7 @@ impl Reading {
         &mut self,
         theme: &PresentationStyle,
     ) -> Option<(TerminalScreen, Window)> {
+        self.restore_current();
         let frame = self.frame.as_ref()?;
         let painter = Painter::new(&frame.colors, frame.modes.reversed, theme);
         let columns = frame.geometry.columns;
@@ -342,8 +453,33 @@ impl Reading {
         let first = top.saturating_sub(height).max(oldest);
         let end = top.saturating_add(height * 2).min(history.total + height);
         let mut rows: Vec<(RowSnapshot<Hyperlink>, bool)> = Vec::new();
-        let mut take = |shown: &Shown, skip: u64, count: u64| {
+        let generation = self.find.as_ref().map(|(generation, _)| *generation);
+        // The matches in the rows taken, by line, as each view starting at `from` placed them.
+        let mut found: Vec<(u64, FindHighlight)> = Vec::new();
+        let mut take = |shown: &Shown, from: u64, skip: u64, count: u64| {
             let state = &shown.screen.state;
+            if let Some(find) = state
+                .find
+                .as_ref()
+                .filter(|find| Some(find.generation) == generation)
+            {
+                let taken = from + skip..from + skip + count;
+                found.extend(
+                    find.visible_spans
+                        .iter()
+                        .map(|span| (from + u64::from(span.row), span))
+                        .filter(|(line, _)| taken.contains(line))
+                        .map(|(line, span)| {
+                            let highlight = FindHighlight {
+                                row: 0,
+                                start_column: span.start_column,
+                                end_column: span.end_column,
+                                current: span.current,
+                            };
+                            (line, highlight)
+                        }),
+                );
+            }
             let skip = usize::try_from(skip).unwrap_or(usize::MAX);
             let count = usize::try_from(count).unwrap_or(usize::MAX);
             let wrapped = |index: usize| state.row_soft_wrapped.get(index).copied();
@@ -359,17 +495,68 @@ impl Reading {
         };
         if first < top {
             let above = self.shown(Some(first - oldest))?;
-            take(&above, 0, top - first);
+            take(&above, first, 0, top - first);
         }
-        take(&view, 0, height);
+        take(&view, top, 0, height);
         let below = top + height;
         if below < end {
             // From a line on the screen, the view shows the screen's rows.
             let shown = self.shown(Some(below - oldest))?;
             let start = history.total.saturating_sub(shown.behind);
-            take(&shown, below - start, end - below);
+            take(&shown, start, below - start, end - below);
         }
-        let lines = rows.iter().map(|(row, _)| painter.line(row)).collect();
+        let mut highlights: Vec<FindHighlight> = Vec::new();
+        let lines = (first..)
+            .zip(&rows)
+            .map(|(line, (row, _))| {
+                highlights.clear();
+                highlights.extend(
+                    found
+                        .iter()
+                        .filter(|(at, _)| *at == line)
+                        .map(|(_, highlight)| *highlight),
+                );
+                painter.line(row, &highlights)
+            })
+            .collect();
+        let current = found.iter().filter(|(_, highlight)| highlight.current);
+        let current_lines = current
+            .clone()
+            .map(|(line, _)| *line)
+            .min()
+            .zip(current.map(|(line, _)| *line).max())
+            .map(|(first, last)| FoundLines { first, last });
+        let snapshot = view
+            .screen
+            .state
+            .find
+            .as_ref()
+            .filter(|find| Some(find.generation) == generation);
+        self.current = generation
+            .zip(snapshot)
+            .filter(|(_, find)| find.current_match.is_some())
+            .and_then(|(generation, find)| {
+                let (line, at) = found.iter().find(|(_, highlight)| highlight.current)?;
+                let before = found
+                    .iter()
+                    .filter(|(on, highlight)| {
+                        on == line && highlight.start_column < at.start_column
+                    })
+                    .count();
+                Some(Current {
+                    generation,
+                    line: *line,
+                    before,
+                    matches: find.total_matches,
+                    top: (top < history.total).then_some(top),
+                })
+            });
+        let find = snapshot.map(|find| TerminalFind {
+            matches: find.total_matches as u64,
+            current: find.current_match.map(|index| index as u64),
+            current_lines,
+            steps: self.steps,
+        });
         if first < top || below < end {
             // Back to the view.
             self.scrollback.scroll_to(top - oldest);
@@ -397,8 +584,46 @@ impl Reading {
                 scroll: self.scrolled,
                 swipes,
             },
+            find,
         };
         Some((screen, window))
+    }
+
+    /// Selects again the match that was current before the epoch changed, once the history read
+    /// anew holds as many matches, and leaves the view where it is.
+    fn restore_current(&mut self) {
+        let (Some(restore), Some((generation, _)), Some(frame)) =
+            (self.restore, &self.find, &self.frame)
+        else {
+            return;
+        };
+        let (generation, oldest, total) = (*generation, frame.history.oldest, frame.history.total);
+        if restore.generation != generation {
+            self.restore = None;
+            return;
+        }
+        let Some(view) = self.shown(None) else {
+            return;
+        };
+        let read = view
+            .screen
+            .state
+            .find
+            .as_ref()
+            .map(|find| find.total_matches);
+        if read.is_none_or(|read| read < restore.matches) {
+            return;
+        }
+        self.restore = None;
+        let top = total.saturating_sub(view.behind);
+        // From a view starting on its line, the next match is the first that ends there or after.
+        self.scrollback
+            .scroll_to(restore.line.saturating_sub(oldest));
+        for _ in 0..=restore.before {
+            self.scrollback
+                .navigate_find(generation, FindDirection::Next);
+        }
+        self.scrollback.scroll_to(top.saturating_sub(oldest));
     }
 
     /// The rows the view shows `offset` rows below the oldest line, or where it is.
@@ -446,6 +671,7 @@ pub(crate) fn snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spaceterm_protocol::protocol::Page;
     use spaceterm_protocol::protocol::screen::{Cells, Cursor, Row, Run, ScreenUpdate, StyleRef};
     use spaceterm_terminal_client::screen::ScreenDecoder;
 
@@ -456,11 +682,19 @@ mod tests {
 
     /// A reading as `reading` gives, its screen's top rows `rows`.
     fn reading_with(modes: Modes, rows: Vec<Row>) -> Reading {
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        frame(&mut reading, 1, modes, rows);
+        reading
+    }
+
+    /// Gives `reading` a whole frame of history epoch `epoch`, as `reading_with` describes.
+    fn frame(reading: &mut Reading, epoch: u64, modes: Modes, rows: Vec<Row>) {
         let update = ScreenUpdate {
             rows,
             cursor: Cursor::default(),
             history: History {
-                epoch: 1,
+                epoch,
                 oldest: 0,
                 total: 5000,
             },
@@ -486,10 +720,7 @@ mod tests {
         };
         update.validate().unwrap();
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
-        let mut reading = Reading::default();
-        reading.attach([1; 32]);
         reading.frame(decoder.apply(1, None, update, |_| None).unwrap());
-        reading
     }
 
     fn theme() -> PresentationStyle {
@@ -586,6 +817,140 @@ mod tests {
 
         let copy = reading.copy(selection((5000, 0), (5001, 6))).unwrap();
         assert_eq!(&*copy.plain_text, "ls ~/a.txt -l x/y");
+    }
+
+    /// Answers every page `reading` asks for, line 4990 of history reading `foo 42` and every
+    /// other line `.`.
+    fn read_history(reading: &mut Reading) {
+        loop {
+            let requests = reading.requests();
+            if requests.is_empty() {
+                return;
+            }
+            for request in requests {
+                let rows = (0..request.rows)
+                    .map(|index| {
+                        let line = request.start + u64::from(index);
+                        row(index, if line == 4990 { "foo 42" } else { "." }, false)
+                    })
+                    .collect();
+                let page = Page {
+                    epoch: request.epoch,
+                    start: request.start,
+                    rows,
+                    styles: Vec::new(),
+                    links: Vec::new(),
+                };
+                reading.page(request, Some(page));
+            }
+        }
+    }
+
+    /// The lines of `screen` that show a match, with each match's columns and whether it is the
+    /// current one.
+    fn found(screen: &TerminalScreen) -> Vec<(u64, u16, u16, bool)> {
+        (screen.first..)
+            .zip(&screen.lines)
+            .flat_map(|(line, drawn)| {
+                drawn
+                    .found
+                    .iter()
+                    .map(move |span| (line, span.start, span.len, span.color & 0xff == 0xff))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn find_counts_matches_in_history_and_on_screen_and_a_step_shows_the_current_one() {
+        let mut reading = reading_with(Modes::default(), vec![row(0, "x 42 y", false)]);
+        reading.find(1, Some("42".to_owned()));
+        read_history(&mut reading);
+
+        // Nothing is current before a step, and only the lines a screen carries draw matches.
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let find = screen.find.unwrap();
+        assert_eq!((find.matches, find.current, find.steps), (2, None, 0));
+        assert_eq!(found(&screen), vec![(5000, 2, 2, false)]);
+
+        // Previous takes the newest match at or above the view's bottom: the screen's.
+        assert!(reading.find_step(FindStep::Previous));
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let find = screen.find.unwrap();
+        assert_eq!((find.current, find.steps), (Some(2), 1));
+        assert_eq!(
+            find.current_lines,
+            Some(FoundLines {
+                first: 5000,
+                last: 5000
+            })
+        );
+        assert_eq!(found(&screen), vec![(5000, 2, 2, true)]);
+
+        // The one before is in history: the view moves to it, and its line draws it current.
+        assert!(reading.find_step(FindStep::Previous));
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let find = screen.find.unwrap();
+        assert_eq!((find.current, screen.place.top), (Some(1), 4990));
+        assert_eq!(
+            find.current_lines,
+            Some(FoundLines {
+                first: 4990,
+                last: 4990
+            })
+        );
+        assert!(found(&screen).contains(&(4990, 4, 2, true)));
+
+        // A query set again under the number already applied changes nothing.
+        reading.find(1, Some("foo".to_owned()));
+        assert_eq!(
+            reading.present(&theme()).unwrap().0.find.unwrap().matches,
+            2
+        );
+
+        // Ended, Find draws nothing and steps nowhere.
+        reading.find(2, None);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!((screen.find, found(&screen)), (None, Vec::new()));
+        assert!(!reading.find_step(FindStep::Next));
+    }
+
+    #[test]
+    fn a_new_history_epoch_keeps_the_current_match_and_the_view_once_history_is_read_again() {
+        let rows = || vec![row(0, "x 42 y", false)];
+        let mut reading = reading_with(Modes::default(), rows());
+        reading.find(1, Some("42".to_owned()));
+        read_history(&mut reading);
+        assert!(reading.find_step(FindStep::Previous));
+        assert!(reading.find_step(FindStep::Previous));
+        assert_eq!(reading.present(&theme()).unwrap().0.place.top, 4990);
+
+        // The grid's height changed, as the keyboard changes it: the view stays meanwhile.
+        frame(&mut reading, 2, Modes::default(), rows());
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!(screen.place.top, 4990);
+        assert_eq!(screen.find.unwrap().current, None);
+
+        read_history(&mut reading);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        let find = screen.find.unwrap();
+        assert_eq!((find.current, screen.place.top), (Some(1), 4990));
+        assert_eq!(
+            find.current_lines,
+            Some(FoundLines {
+                first: 4990,
+                last: 4990
+            })
+        );
+    }
+
+    #[test]
+    fn find_stays_open_when_the_terminal_claims_the_pane_again() {
+        let mut reading = reading_with(Modes::default(), vec![row(0, "x 42 y", false)]);
+        reading.find(1, Some("42".to_owned()));
+        reading.attach([1; 32]);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!(screen.find.map(|find| find.matches), Some(1));
+        assert!(reading.find_step(FindStep::Next));
     }
 
     #[test]

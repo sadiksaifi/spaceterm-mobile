@@ -278,6 +278,11 @@ final class TerminalCanvas: UIView {
       context.setFillColor(cgColor(background.color))
       context.fill(rect)
     }
+    // Find's matches stay in their cells.
+    for found in line.found {
+      context.setFillColor(cgColor(found.color))
+      context.fill(span(found.start, found.len))
+    }
     let thickness = max(1, (cell.height / 16).rounded())
     let baseline = self.baseline
     let drawLines = { (kinds: Set<LineKind>) in

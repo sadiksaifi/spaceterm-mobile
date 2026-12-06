@@ -19,16 +19,19 @@ public class TerminalModule: Module {
           top: CGFloat(inset.top + inset.lead), left: CGFloat(inset.horizontal),
           bottom: CGFloat(inset.bottom + inset.vertical), right: CGFloat(inset.horizontal))
       }
-      Prop("active") { (view: TerminalView, active: Bool) in view.input.active = active }
+      Prop("active") { (view: TerminalView, active: Bool) in view.active = active }
       Prop("keyboardLabel") { (view: TerminalView, label: String) in
         view.input.accessibilityLabel = label
       }
       Prop("pasteText") { (view: TerminalView, text: PasteText) in view.pasteText = text }
 
-      Events("onState", "onUnsent")
+      Events("onState", "onUnsent", "onPasteboard")
 
       AsyncFunction("start") { (view: TerminalView) in view.start() }
       AsyncFunction("retry") { (view: TerminalView) in view.retry() }
+      // They read the pasteboard and move the keyboard, which only the main thread may.
+      AsyncFunction("paste") { (view: TerminalView) in view.paste(nil) }.runOnQueue(.main)
+      AsyncFunction("find") { (view: TerminalView) in view.openFind() }.runOnQueue(.main)
 
       OnViewDidUpdateProps { (view: TerminalView) in view.connect() }
     }

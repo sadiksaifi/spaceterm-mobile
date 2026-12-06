@@ -27,6 +27,21 @@ export function headerInset(status: number, own: number, lastBar: number) {
   return own > status ? { inset: own, bar: own - status } : { inset: status + lastBar, bar: null };
 }
 
+/** What the header's More menu does to a Pane's live terminal. */
+export type TerminalControls = {
+  /** Whether it shows a live Terminal Session, which takes what is typed. */
+  live: boolean;
+  /** Whether the pasteboard has text to paste. */
+  pasteable: boolean;
+  paste: () => void;
+  find: () => void;
+};
+
+/** Tells the header of the live terminal of a Pane, `null` once it goes. */
+export const LiveTerminals = createContext<
+  (paneId: string, controls: TerminalControls | null) => void
+>(() => {});
+
 /** The header's two lines. */
 export type HeaderText = { title: string; subtitle: string | null };
 
@@ -65,6 +80,9 @@ export function headerText({
 
 /** The header's More menu. */
 export type MoreMenu = {
+  /** Paste and Find, for the live terminal on the whole page only. */
+  paste: Control | null;
+  find: Control | null;
   splitRight: Control;
   splitDown: Control;
   /** On a Pane screen of a Tab with another Pane only. */
@@ -92,21 +110,25 @@ export function closePaneAction(
 /**
  * Split Right and Split Down split the Pane on screen, while it can be split. On a canvas of
  * several Panes they ask for the Pane to split first. Every action needs the Machine, and none
- * acts on a Tab or Pane whose close is under way.
+ * acts on a Tab or Pane whose close is under way. Paste and Find act on `terminal`, the live
+ * terminal on the whole page, while its Terminal Session is live; Paste needs text to paste too.
  */
-export function moreMenu({
-  view,
-  tab,
-  only,
-  zoomed,
-  commands,
-  canSplit,
-  split,
-  pickSplit,
-}: Pick<
-  WorkspaceSession,
-  "view" | "tab" | "only" | "zoomed" | "commands" | "canSplit" | "split" | "pickSplit"
->): MoreMenu {
+export function moreMenu(
+  {
+    view,
+    tab,
+    only,
+    zoomed,
+    commands,
+    canSplit,
+    split,
+    pickSplit,
+  }: Pick<
+    WorkspaceSession,
+    "view" | "tab" | "only" | "zoomed" | "commands" | "canSplit" | "split" | "pickSplit"
+  >,
+  terminal: TerminalControls | null = null,
+): MoreMenu {
   const usable = view.kind === "tabs" && tab !== null && !commands.closing(tab.id);
   const source = zoomed ?? only;
   const splitTo = (side: "right" | "down"): Control => ({
@@ -120,6 +142,10 @@ export function moreMenu({
           : undefined,
   });
   return {
+    paste: terminal && {
+      onPress: terminal.live && terminal.pasteable ? terminal.paste : undefined,
+    },
+    find: terminal && { onPress: terminal.live ? terminal.find : undefined },
     splitRight: splitTo("right"),
     splitDown: splitTo("down"),
     closePane:

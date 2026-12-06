@@ -5,18 +5,20 @@ use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::protocol::screen::Colors as SessionColors;
 use spaceterm_terminal_client::render::{
     self, Cell, CellStyle, Color, ColorSource, Colors, DecorationKind, DecorationSpan,
-    HighlightColors, Underline,
+    FindHighlight, HighlightColors, Underline,
 };
 use spaceterm_terminal_client::snapshot::{
     CellSemanticSnapshot, CellSnapshot, CursorShapeSnapshot, ScreenSnapshot, TerminalColor,
     TerminalUnderlineSnapshot,
 };
 
-/// One row. Draw its backgrounds, then its underlines and overlines, then its text, then its
-/// strikethroughs.
+/// One row. Draw its backgrounds, then its Find matches, then its underlines and overlines, then
+/// its text, then its strikethroughs.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TerminalLine {
     pub backgrounds: Vec<CellSpan>,
+    /// Over the backgrounds, the current match last. Unlike a background, a match colors no margin.
+    pub found: Vec<CellSpan>,
     pub text: Vec<TextRun>,
     pub lines: Vec<CellLine>,
 }
@@ -81,6 +83,14 @@ pub struct TerminalCursor {
     pub italic: bool,
 }
 
+/// The color of a Find match, whatever the theme, as the mockups draw it.
+const FOUND: Color = Color {
+    r: 0xe0,
+    g: 0xb4,
+    b: 0x5a,
+    a: 0xff,
+};
+
 /// Draws rows in `theme`, this device's Terminal Theme. `session` is the Session's colors, those of
 /// the client that set its theme last, so a color only shows from them where a program chose it.
 /// `reversed` is the program's reverse video.
@@ -139,6 +149,8 @@ impl Painter {
             background: self.foreground,
             foreground: Some(self.background),
         };
+        // A match is tinted under its text; the current one is solid, its text dark on it.
+        let found = |a: u8| Color { a, ..FOUND };
         Colors {
             foreground: self.foreground,
             background: self.background,
@@ -151,8 +163,19 @@ impl Painter {
             dim_foreground: half(self.foreground),
             dim: std::array::from_fn(|index| half(self.palette[index])),
             selection: highlight,
-            find_match: highlight,
-            active_match: highlight,
+            find_match: HighlightColors {
+                background: found(82),
+                foreground: None,
+            },
+            active_match: HighlightColors {
+                background: found(255),
+                foreground: Some(Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                }),
+            },
         }
     }
 
@@ -161,8 +184,13 @@ impl Painter {
         pack(self.colors().effective_background())
     }
 
-    pub(crate) fn line(&self, row: &[CellSnapshot<Hyperlink>]) -> TerminalLine {
-        line(row, &self.colors())
+    /// `row` with the Find matches in it, `found`, whose `row` is 0.
+    pub(crate) fn line(
+        &self,
+        row: &[CellSnapshot<Hyperlink>],
+        found: &[FindHighlight],
+    ) -> TerminalLine {
+        line(row, &self.colors(), found)
     }
 
     /// The cursor of `screen`, whose top row is line `top`.
@@ -175,8 +203,12 @@ impl Painter {
     }
 }
 
-fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>) -> TerminalLine {
-    let plan = render::plan_row(row.iter().map(cell), colors, 0, &[]);
+fn line(
+    row: &[CellSnapshot<Hyperlink>],
+    colors: &Colors<'_>,
+    found: &[FindHighlight],
+) -> TerminalLine {
+    let plan = render::plan_row(row.iter().map(cell), colors, 0, found);
     let span = |start: usize, len: usize, color: Color| CellSpan {
         start: column(start),
         len: column(len),
@@ -260,8 +292,13 @@ fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>) -> TerminalLine {
         .iter()
         .map(|background| span(background.start, background.len, background.color))
         .collect();
+    let found = render::find_backgrounds(0, found, colors.find_match, colors.active_match)
+        .iter()
+        .map(|background| span(background.start, background.len, background.color))
+        .collect();
     TerminalLine {
         backgrounds,
+        found,
         text,
         lines,
     }
@@ -448,7 +485,7 @@ mod tests {
                 .state
                 .rows
                 .iter()
-                .map(|row| painter.line(row))
+                .map(|row| painter.line(row, &[]))
                 .collect(),
             cursor: painter.cursor(&snapshot, 0),
         }
@@ -501,6 +538,7 @@ mod tests {
                     len: 2,
                     color: BLUE,
                 }],
+                found: vec![],
                 text: vec![text(0, "ab", WHITE, false), text(2, "cd", RED, true)],
                 lines: vec![],
             }

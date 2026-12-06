@@ -2,7 +2,7 @@ import { Host } from "@expo/ui";
 import { VStack } from "@expo/ui/swift-ui";
 import { frame } from "@expo/ui/swift-ui/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Animated, Keyboard, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -16,7 +16,15 @@ import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
 import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, HeaderInset, headerInset, headerText, moreMenu } from "./frame-model";
+import {
+  BarInset,
+  HeaderInset,
+  headerInset,
+  headerText,
+  LiveTerminals,
+  moreMenu,
+  type TerminalControls,
+} from "./frame-model";
 import { useWorkspace } from "./session";
 import { SlideStage } from "./slide-stage";
 import { useTerminalColors } from "./terminal";
@@ -50,7 +58,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
   const connected = session.view.kind === "tabs";
   const header = headerText(session);
-  const menu = moreMenu(session);
+  const [terminals, register] = useLiveTerminals();
+  const page = session.zoomed ?? session.only;
+  const menu = moreMenu(session, page === null ? null : (terminals.get(page.id) ?? null));
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
   const barShown = useBarShown();
@@ -106,6 +116,24 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           />
         ) : (
           <Stack.Toolbar.Menu icon="ellipsis" accessibilityLabel={text.more}>
+            {menu.paste !== null && menu.find !== null && (
+              <Stack.Toolbar.Menu inline>
+                <Stack.Toolbar.MenuAction
+                  icon="doc.on.clipboard"
+                  disabled={!menu.paste.onPress}
+                  onPress={menu.paste.onPress}
+                >
+                  {text.paste}
+                </Stack.Toolbar.MenuAction>
+                <Stack.Toolbar.MenuAction
+                  icon="doc.text.magnifyingglass"
+                  disabled={!menu.find.onPress}
+                  onPress={menu.find.onPress}
+                >
+                  {text.find}
+                </Stack.Toolbar.MenuAction>
+              </Stack.Toolbar.Menu>
+            )}
             <Stack.Toolbar.Menu inline>
               <Stack.Toolbar.MenuAction
                 icon="rectangle.split.2x1"
@@ -158,7 +186,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                 accessibilityElementsHidden={covered}
                 importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
               >
-                {children}
+                <LiveTerminals value={register}>{children}</LiveTerminals>
               </View>
               {/* The Machine's state covers the canvas and a Pane screen alike, which stay under
                   it. It is part of what the stage moves, so a switch to another Workspace slides
@@ -231,6 +259,22 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
 }
 
 const FILL = Number.POSITIVE_INFINITY;
+
+/** The live terminals the routes show, by Pane, as they tell the header through `LiveTerminals`. */
+function useLiveTerminals() {
+  const [terminals, setTerminals] = useState<ReadonlyMap<string, TerminalControls>>(
+    () => new Map(),
+  );
+  const register = useCallback((paneId: string, controls: TerminalControls | null) => {
+    setTerminals((last) => {
+      const next = new Map(last);
+      if (controls === null) next.delete(paneId);
+      else next.set(paneId, controls);
+      return next;
+    });
+  }, []);
+  return [terminals, register] as const;
+}
 
 /** How long the bar takes to come back once the keyboard has gone. */
 const BAR_RETURNS_MS = 180;

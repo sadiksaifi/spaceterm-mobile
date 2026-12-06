@@ -49,23 +49,25 @@ export default function PaneScreen({
         },
       ]}
     >
-      {/* Another Pane's screen in its place comes in a host of its own, as on the canvas. */}
-      <Host
-        key={`snapshot/${pane.id}`}
-        style={[styles.snapshot, { marginLeft: corner.x }]}
-        ignoreSafeArea="all"
-      >
-        <ZStack
-          modifiers={[frame({ maxWidth: FILL, maxHeight: FILL }), background(terminal.background)]}
-        >
-          <PaneSnapshot
-            screen={session.screens[pane.id] ?? kept}
-            terminal={terminal}
-            scale={PANE_TEXT_SCALE}
-            text={TILE_TEXT}
-          />
-        </ZStack>
-      </Host>
+      {/* VoiceOver reads the live terminal's own lines, not the snapshot under it. */}
+      <View style={[styles.fill, { marginLeft: corner.x }]} accessibilityElementsHidden={live}>
+        {/* Another Pane's screen in its place comes in a host of its own, as on the canvas. */}
+        <Host key={`snapshot/${pane.id}`} style={styles.fill} ignoreSafeArea="all">
+          <ZStack
+            modifiers={[
+              frame({ maxWidth: FILL, maxHeight: FILL }),
+              background(terminal.background),
+            ]}
+          >
+            <PaneSnapshot
+              screen={session.screens[pane.id] ?? kept}
+              terminal={terminal}
+              scale={PANE_TEXT_SCALE}
+              text={TILE_TEXT}
+            />
+          </ZStack>
+        </Host>
+      </View>
       {live && (
         <LiveTerminal
           session={session}
@@ -82,7 +84,6 @@ const FILL = Number.POSITIVE_INFINITY;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  snapshot: { flex: 1 },
 });
 
 PaneScreen satisfies typeof PaneScreenContract;

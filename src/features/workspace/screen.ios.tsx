@@ -103,7 +103,8 @@ export default function CanvasScreen({
           },
         ]}
       >
-        <View style={[styles.fill, { marginLeft: corner.x }]}>
+        {/* VoiceOver reads the live terminal's own lines, not the snapshot under it. */}
+        <View style={[styles.fill, { marginLeft: corner.x }]} accessibilityElementsHidden={live}>
           <Snapshot session={session} paneId={only.id} scale={ONLY_SCALE} framed={false} />
         </View>
         {live && (

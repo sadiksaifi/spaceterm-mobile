@@ -53,11 +53,21 @@ final class TerminalView: ExpoView {
   var clipboard = ClipboardAccess(writes: true, reads: false) {
     didSet { if clipboard != oldValue { terminal?.setClipboard(access: clipboard) } }
   }
-  /** Whether a tap raises the keyboard. While false, the keyboard goes down, Find's too. */
+  /**
+   * Whether a tap raises the keyboard. While false, the keyboard goes down, Find's too, and comes
+   * back to what had it once true again, as after a dropped connection comes back.
+   */
   var active = true {
     didSet {
-      input.active = active
-      if !active { _ = findBar.field.resignFirstResponder() }
+      guard active != oldValue else { return }
+      if !active {
+        if let held = heldKeyboard() { keyboardHeld = held }
+        input.active = false
+        _ = findBar.field.resignFirstResponder()
+      } else {
+        input.active = true
+        restoreKeyboard()
+      }
     }
   }
   /** Where the Pane's Terminal Session is, each time that changes: see `stateEvent`. */
@@ -114,6 +124,14 @@ final class TerminalView: ExpoView {
   private static let findGap: CGFloat = 8
   /** Whether the app is in front, where the terminal's text and cursor may blink. */
   private var appActive = UIApplication.shared.applicationState == .active
+  /**
+   * What had the keyboard as `active` went false, or as the view left the screen, to have it
+   * again once the view takes it on screen. A state of the Machine's that covers the Pane takes
+   * the view off the screen for a moment as it comes and goes.
+   */
+  private var keyboardHeld: KeyboardHolder?
+  /** What let the keyboard go in this turn of the main loop. */
+  private var keyboardLeft: KeyboardHolder?
   /** VoiceOver's element for each line it reads, kept while the line shows, so its focus stays. */
   private var lineElements: [UInt64: TerminalLineElement] = [:]
   /** New output that waits to be read aloud with whatever more comes soon after. */
@@ -191,7 +209,11 @@ final class TerminalView: ExpoView {
       if !terminal.send(typed: typed) { onUnsent([:]) }
       canvas.restartBlink()
     }
-    input.onFocus = { [weak self] _ in self?.syncBlink() }
+    input.onFocus = { [weak self] focused in
+      guard let self else { return }
+      if !focused { keyboardLeaves(.terminal) }
+      syncBlink()
+    }
     input.onComposing = { [weak self] composing in self?.canvas.composing = composing }
     input.cursorRect = { [weak self] in self?.cursorRect() ?? .zero }
     input.takesTap = { [weak self] in !(self?.tapTaken ?? false) }
@@ -237,6 +259,9 @@ final class TerminalView: ExpoView {
     swipe.attach(to: self)
     let center = NotificationCenter.default
     center.addObserver(
+      self, selector: #selector(findKeyboardLeft), name: UITextField.textDidEndEditingNotification,
+      object: findBar.field)
+    center.addObserver(
       self, selector: #selector(appHidden), name: UIApplication.didEnterBackgroundNotification,
       object: nil)
     center.addObserver(
@@ -276,6 +301,43 @@ final class TerminalView: ExpoView {
   @objc private func appActivated() {
     appActive = true
     syncBlink()
+    restoreKeyboard()
+  }
+
+  /** What has the keyboard now, while the Pane has a shell to type into. */
+  private func heldKeyboard() -> KeyboardHolder? {
+    switch told {
+    case .live, .connecting: break
+    default: return nil
+    }
+    if findBar.field.isFirstResponder { return .find }
+    if input.isFirstResponder { return .terminal }
+    // The view's leaving the screen takes the keyboard away just before the view hears of it.
+    return keyboardLeft
+  }
+
+  private func keyboardLeaves(_ holder: KeyboardHolder) {
+    keyboardLeft = holder
+    DispatchQueue.main.async { [weak self] in self?.keyboardLeft = nil }
+  }
+
+  @objc private func findKeyboardLeft() {
+    keyboardLeaves(.find)
+  }
+
+  /**
+   * Gives the keyboard back to what had it as `active` went false, once the view takes it again
+   * on screen with the app in front.
+   */
+  private func restoreKeyboard() {
+    guard let held = keyboardHeld, active, window != nil, appActive else { return }
+    keyboardHeld = nil
+    // Find closes as the view leaves the screen, and its keyboard then goes to the terminal.
+    if held == .find, !findBar.isHidden {
+      _ = findBar.field.becomeFirstResponder()
+    } else {
+      input.showKeyboard()
+    }
   }
 
   @objc private func appDeactivated() {
@@ -380,6 +442,12 @@ final class TerminalView: ExpoView {
     keyboardSlide = nil
   }
 
+  // What has the keyboard as the view leaves the screen has it again once the view is back.
+  override func willMove(toWindow newWindow: UIWindow?) {
+    super.willMove(toWindow: newWindow)
+    if newWindow == nil, active, let held = heldKeyboard() { keyboardHeld = held }
+  }
+
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil {
@@ -387,6 +455,7 @@ final class TerminalView: ExpoView {
     } else {
       connect()
       tellPasteboard()
+      restoreKeyboard()
     }
     syncBlink()
   }
@@ -519,10 +588,12 @@ final class TerminalView: ExpoView {
     if let state = terminal?.state(), state != told {
       told = state
       onState(stateEvent(state))
-      // A Pane with no shell has no lines to find in.
+      // A Pane with no shell has no lines to find in, nor a keyboard to give back.
       switch state {
       case .live, .connecting: break
-      default: closeFind(keyboard: false)
+      default:
+        closeFind(keyboard: false)
+        keyboardHeld = nil
       }
     }
   }
@@ -690,6 +761,12 @@ private final class TerminalLineElement: UIAccessibilityElement {
     onShowKeyboard?()
     return true
   }
+}
+
+/** What had the keyboard: the terminal, or Find's query. */
+private enum KeyboardHolder {
+  case terminal
+  case find
 }
 
 /** `state` as JavaScript reads it. */

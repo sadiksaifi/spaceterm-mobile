@@ -94,14 +94,17 @@ final class TerminalCanvas: UIView {
     onGrid?()
   }
 
-  /** The row at the top that keeps the cursor's row, or else the last, in view. */
+  /**
+   * The row at the top that keeps the cursor's row in view. A hidden cursor leaves the rows shown
+   * where they are, as a program that hides it may still draw near the top.
+   */
   private func firstRow(of screen: TerminalScreen?) -> Int {
     guard let screen else { return 0 }
     let fits = max(1, Int((bounds.height - inset.top) / metrics.height))
     let rows = Int(screen.rows)
     guard rows > fits else { return 0 }
-    let last = screen.cursor.map { Int($0.row) } ?? rows - 1
-    return min(max(0, last + 1 - fits), rows - fits)
+    let top = screen.cursor.map { Int($0.row) + 1 - fits } ?? firstRow
+    return min(max(0, top), rows - fits)
   }
 
   /** Shows `next`, redrawing only the rows it changes. */

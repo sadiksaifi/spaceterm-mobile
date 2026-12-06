@@ -101,6 +101,7 @@ final class TerminalView: ExpoView {
   /** What `onPasteboard` last told. */
   private var toldPasteboard: Bool?
   private let findBar = TerminalFindBar()
+  private let bellFeedback = UIImpactFeedbackGenerator(style: .light)
   /** Keeps Find's bar above the bar under the lines while the keyboard is down. */
   private var findAboveBar: NSLayoutConstraint?
   /** The Find steps whose match the view has shown. */
@@ -468,6 +469,12 @@ final class TerminalView: ExpoView {
     terminal?.clipboardText(id: id, text: pasteboard.hasStrings ? pasteboard.string : "")
   }
 
+  /** A program's bell, felt as a light tap while the app is in front. */
+  fileprivate func ring() {
+    guard window != nil, UIApplication.shared.applicationState == .active else { return }
+    bellFeedback.impactOccurred()
+  }
+
   /**
    * Asks before the paste the Machine holds goes to the terminal, which then drops or sends it.
    * An alert for a paste that no longer waits goes away: its answer would be for no paste.
@@ -547,6 +554,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func clipboardRead(id: UInt64) {
     DispatchQueue.main.async { [weak self] in self?.view?.readPasteboard(for: id) }
+  }
+
+  func bell() {
+    DispatchQueue.main.async { [weak self] in self?.view?.ring() }
   }
 
   private func schedule() {

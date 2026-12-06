@@ -16,7 +16,7 @@ pub use requests::ClipboardAccess;
 use reading::{
     FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
 };
-use requests::{Action, Facts};
+use requests::{Action, Effects, Facts};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
@@ -76,6 +76,8 @@ pub trait TerminalListener: Send + Sync {
     /// A program asks for the pasteboard's text: answer `PaneTerminal::clipboard_text` with `id`.
     /// An answer after the second the Machine gives it goes nowhere.
     fn clipboard_read(&self, id: u64);
+    /// A program rang the bell in the Pane on screen.
+    fn bell(&self);
 }
 
 /// A paste the Machine holds until the person confirms it, as it could run commands.
@@ -1007,6 +1009,7 @@ fn live(
     }
     ask_pages(shared, &channel, claim, reading);
     let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
+    let mut policy = Effects::default();
     let mut activated: Option<Instant> = None;
     // Scrolling through history and touches stay on this device, so they tell the Machine
     // themselves, at most once a second.
@@ -1142,7 +1145,7 @@ fn live(
             // A new claim says why the Session ended, and starts nothing.
             ChannelEvent::Pane(event) if event.last() => return Release::Reclaim,
             ChannelEvent::Pane(PaneEvent::Effect(request)) => {
-                effect(shared, &channel, &request);
+                effect(shared, &channel, &mut policy, &request);
             }
             // A paste that could run commands waits for the person.
             ChannelEvent::Pane(PaneEvent::Input {
@@ -1280,8 +1283,13 @@ fn expire_paste(shared: &Shared) -> Option<Instant> {
     None
 }
 
-/// Carries out a program's request, or answers that this device does not: see `requests`.
-fn effect(shared: &Shared, channel: &ChannelHandle, request: &effects::Request) {
+/// Carries out a program's request, or answers that this device does not: see `Effects`.
+fn effect(
+    shared: &Shared,
+    channel: &ChannelHandle,
+    policy: &mut Effects,
+    request: &effects::Request,
+) {
     let action = {
         let mut view = shared.lock();
         let facts = Facts {
@@ -1289,7 +1297,7 @@ fn effect(shared: &Shared, channel: &ChannelHandle, request: &effects::Request) 
             visible: view.visible,
             access: view.clipboard,
         };
-        let action = requests::decide(request, facts, Instant::now());
+        let action = policy.decide(request, facts, Instant::now());
         if let Action::Read(deadline) = action {
             view.read = Some(Read {
                 id: request.id,
@@ -1310,6 +1318,7 @@ fn effect(shared: &Shared, channel: &ChannelHandle, request: &effects::Request) 
             done(effects::Completion::Written);
         }
         Action::Read(_) => shared.listener.clipboard_read(request.id),
+        Action::Bell => shared.listener.bell(),
         Action::Ignore => {}
     }
 }

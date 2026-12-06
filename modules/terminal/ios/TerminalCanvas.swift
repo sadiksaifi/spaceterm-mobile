@@ -249,14 +249,22 @@ final class TerminalCanvas: UIView {
     metrics.baseline + ((rowHeight - metrics.height) / 2).rounded(.down)
   }
 
-  /** Draws line `number`, `height` tall, into `context`, the line's own, from its top-left. */
-  fileprivate func draw(line number: UInt64, height: CGFloat, in context: CGContext) {
+  /**
+   * Draws line `number`, `height` tall, into `context`, the line's own, from its top-left, which
+   * lies on one of the screen's pixels, `scale` to a point.
+   */
+  fileprivate func draw(
+    line number: UInt64, height: CGFloat, scale: CGFloat, in context: CGContext
+  ) {
     guard let screen, let line = screen.line(number) else { return }
     let cell = metrics
     // To the layer's edge, so stretched rows' backgrounds meet.
     let x = { (column: UInt16) in self.inset.left + CGFloat(column) * cell.width }
+    // On the screen's pixels, so cells side by side meet with no seam, as their symbols do.
+    let pixel = { (x: CGFloat) in (x * scale).rounded() / scale }
     let span = { (start: UInt16, length: UInt16) in
-      CGRect(x: x(start), y: 0, width: CGFloat(length) * cell.width, height: height)
+      let left = pixel(x(start))
+      return CGRect(x: left, y: 0, width: pixel(x(start + length)) - left, height: height)
     }
     // A colored cell at either edge of the line colors the margin beside it too, out to the screen's
     // side, as Ghostty's extended padding does: a program's full-width rows look edge to edge, and
@@ -289,6 +297,14 @@ final class TerminalCanvas: UIView {
     // Core Text draws upward from the baseline; the layer's context runs downward.
     context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
     for run in line.text {
+      // Box drawing, blocks and Powerline separators fill their cells, so they join across rows.
+      if !run.perCell,
+        TerminalSymbols.draw(
+          run.text, in: span(run.column, run.width), scale: scale, color: cgColor(run.color),
+          context: context)
+      {
+        continue
+      }
       draw(
         run.text, at: x(run.column), perCell: run.perCell, color: run.color,
         font: cell.font(bold: run.bold, italic: run.italic), in: context)
@@ -300,9 +316,13 @@ final class TerminalCanvas: UIView {
       switch cursor.shape {
       case .block:
         context.fill(rect)
-        draw(
-          cursor.text, at: rect.minX, perCell: false, color: cursor.textColor,
-          font: cell.font(bold: cursor.bold, italic: cursor.italic), in: context)
+        if !TerminalSymbols.draw(
+          cursor.text, in: rect, scale: scale, color: cgColor(cursor.textColor), context: context)
+        {
+          draw(
+            cursor.text, at: rect.minX, perCell: false, color: cursor.textColor,
+            font: cell.font(bold: cursor.bold, italic: cursor.italic), in: context)
+        }
       case .bar:
         context.fill(CGRect(x: rect.minX, y: 0, width: thickness * 2, height: height))
       case .underline:
@@ -394,7 +414,7 @@ private final class RowLayer: CALayer {
   override func action(forKey event: String) -> (any CAAction)? { nil }
 
   override func draw(in context: CGContext) {
-    canvas?.draw(line: line, height: bounds.height, in: context)
+    canvas?.draw(line: line, height: bounds.height, scale: contentsScale, in: context)
   }
 }
 

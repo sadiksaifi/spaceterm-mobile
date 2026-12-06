@@ -238,7 +238,8 @@ fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>) -> TerminalLine {
             at += piece.chars().count();
         }
     }
-    // The desktop draws box drawing and block characters as shapes; the device's font draws them.
+    // Each box drawing, block or Powerline character is a run of its own, one cell's, so the
+    // platform can draw it as shapes that fill the cell, as the desktop does.
     for symbol in &plan.symbols {
         let Some(cell) = row.get(symbol.start) else {
             continue;

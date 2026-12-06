@@ -31,13 +31,15 @@ pub struct CellSpan {
     pub color: u32,
 }
 
-/// A line drawn across `len` cells from column `start`.
+/// A line drawn across `len` cells from column `start`. A blinking one shows only while blinking
+/// text does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct CellLine {
     pub start: u16,
     pub len: u16,
     pub color: u32,
     pub kind: LineKind,
+    pub blinking: bool,
 }
 
 /// What a line draws, in Desktop's styles: an underline as a program chose it, or an overline or
@@ -54,7 +56,8 @@ pub enum LineKind {
 }
 
 /// Text from column `column`. With `per_cell`, each character takes the next column. Otherwise
-/// the text is one cell's, `width` columns wide, shaped as a whole.
+/// the text is one cell's, `width` columns wide, shaped as a whole. Blinking text shows in the
+/// visible half of each blink, as Desktop's does.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TextRun {
     pub column: u16,
@@ -64,6 +67,7 @@ pub struct TextRun {
     pub color: u32,
     pub bold: bool,
     pub italic: bool,
+    pub blinking: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -75,7 +79,8 @@ pub enum CursorShape {
 }
 
 /// The cursor on line `line`, `width` cells wide. A block cursor shows `text`, the cell's, in
-/// `text_color`.
+/// `text_color`. A blinking one blinks while the terminal takes typing, as Desktop's does while it
+/// has focus.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct TerminalCursor {
     pub line: u64,
@@ -87,6 +92,7 @@ pub struct TerminalCursor {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    pub blinking: bool,
 }
 
 /// The color of a Find match, whatever the theme, as the mockups draw it.
@@ -220,7 +226,6 @@ fn line(
         len: column(len),
         color: pack(color),
     };
-    // A blinking line shows steadily: the screen does not blink.
     let lines = plan
         .under_text_decorations
         .iter()
@@ -238,6 +243,7 @@ fn line(
                 DecorationKind::Overline => LineKind::Overline,
                 DecorationKind::Strikethrough => LineKind::Strikethrough,
             },
+            blinking: decoration.blinking,
         })
         .collect();
     let mut text = Vec::new();
@@ -252,6 +258,7 @@ fn line(
                 color: style.map_or(0, |style| pack(style.color)),
                 bold: style.is_some_and(|style| style.bold),
                 italic: style.is_some_and(|style| style.italic),
+                blinking: fragment.blinking,
             });
             continue;
         }
@@ -273,6 +280,7 @@ fn line(
                     color: pack(run.style.color),
                     bold: run.style.bold,
                     italic: run.style.italic,
+                    blinking: fragment.blinking,
                 });
             }
             from = run.end;
@@ -293,6 +301,7 @@ fn line(
             color: pack(symbol.color),
             bold: cell.bold,
             italic: cell.italic,
+            blinking: symbol.blinking,
         });
     }
     // The platform draws the Selection, as its own text selection.
@@ -343,6 +352,7 @@ fn cursor(
             .unwrap_or_default(),
         bold: cell.is_some_and(|cell| cell.bold),
         italic: cell.is_some_and(|cell| cell.italic),
+        blinking: screen.cursor.blinking,
     })
 }
 
@@ -538,6 +548,7 @@ mod tests {
             color,
             bold,
             italic: false,
+            blinking: false,
         };
         assert_eq!(
             screen.lines[0],
@@ -564,6 +575,7 @@ mod tests {
                 text: "c".to_owned(),
                 bold: true,
                 italic: false,
+                blinking: false,
             })
         );
     }

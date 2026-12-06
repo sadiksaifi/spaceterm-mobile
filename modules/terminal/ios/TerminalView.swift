@@ -108,6 +108,8 @@ final class TerminalView: ExpoView {
   private var findSteps: UInt64 = 0
   /** The space between Find's bar and the keyboard or the bar under it. */
   private static let findGap: CGFloat = 8
+  /** Whether the app is in front, where the terminal's text and cursor may blink. */
+  private var appActive = UIApplication.shared.applicationState == .active
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -175,7 +177,9 @@ final class TerminalView: ExpoView {
       guard let self, let terminal else { return }
       selection.clear()
       if !terminal.send(typed: typed) { onUnsent([:]) }
+      canvas.restartBlink()
     }
+    input.onFocus = { [weak self] _ in self?.syncBlink() }
     input.takesTap = { [weak self] in !(self?.tapTaken ?? false) }
     addSubview(input)
     // Over the lines and the view that takes their taps, above the keyboard as the key row is,
@@ -231,6 +235,34 @@ final class TerminalView: ExpoView {
     center.addObserver(
       self, selector: #selector(tellPasteboard), name: UIApplication.didBecomeActiveNotification,
       object: nil)
+    center.addObserver(
+      self, selector: #selector(appActivated), name: UIApplication.didBecomeActiveNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(appDeactivated), name: UIApplication.willResignActiveNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(syncBlink),
+      name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+  }
+
+  @objc private func appActivated() {
+    appActive = true
+    syncBlink()
+  }
+
+  @objc private func appDeactivated() {
+    appActive = false
+    syncBlink()
+  }
+
+  /**
+   * Blinks what the program asks to while the person can see it: with the app in front, and
+   * unless Reduce Motion is on. The cursor blinks only while the terminal takes typing.
+   */
+  @objc private func syncBlink() {
+    canvas.blinks = window != nil && appActive && !UIAccessibility.isReduceMotionEnabled
+    canvas.cursorBlinks = input.isFirstResponder
   }
 
   /** Sends the program a touch at `point`, in the view's coordinates, as its mouse. */
@@ -321,6 +353,7 @@ final class TerminalView: ExpoView {
       connect()
       tellPasteboard()
     }
+    syncBlink()
   }
 
   /**

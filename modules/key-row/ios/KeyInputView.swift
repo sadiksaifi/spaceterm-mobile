@@ -11,6 +11,8 @@ public final class KeyInputView: UIView, UIKeyInput {
   public var onTyped: ((Typed) -> Void)?
   /** Whether a tap now raises the keyboard. */
   public var takesTap: () -> Bool = { true }
+  /** Told as the view takes the keys, with true, and as it lets them go. */
+  public var onFocus: ((Bool) -> Void)?
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
   public var active = true {
     didSet {
@@ -93,7 +95,9 @@ public final class KeyInputView: UIView, UIKeyInput {
   public override func resignFirstResponder() -> Bool {
     stopRepeat()
     handled.removeAll()
-    return super.resignFirstResponder()
+    let resigned = super.resignFirstResponder()
+    if resigned { onFocus?(false) }
+    return resigned
   }
 
   // MARK: The system keyboard
@@ -102,7 +106,9 @@ public final class KeyInputView: UIView, UIKeyInput {
 
   public override func becomeFirstResponder() -> Bool {
     guard tapping else { return false }
-    return super.becomeFirstResponder()
+    let became = super.becomeFirstResponder()
+    if became { onFocus?(true) }
+    return became
   }
   public override var inputAccessoryView: UIView? { row }
 

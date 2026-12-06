@@ -84,6 +84,33 @@ final class TerminalCanvas: UIView {
   /** The row height the lines were drawn at. */
   private var drawnHeight: CGFloat = 0
 
+  /**
+   * Whether anything may blink: the terminal shows with the app in front, and Reduce Motion is
+   * off. Otherwise blinking text and the cursor show steadily.
+   */
+  var blinks = false {
+    didSet { if blinks != oldValue { syncBlink() } }
+  }
+  /**
+   * Whether a cursor the program asks to blink does: while the terminal takes typing, as on
+   * Desktop while it has focus. A change starts the blink from its visible half.
+   */
+  var cursorBlinks = false {
+    didSet {
+      guard cursorBlinks != oldValue else { return }
+      resetBlink()
+      if let line = screen?.cursor?.line { rows[line]?.setNeedsDisplay() }
+      syncBlink()
+    }
+  }
+  /** Whether blinking text and the blinking cursor show now: in the first half of each blink. */
+  private var blinkVisible = true
+  private var blinkTimer: Timer?
+  /** The lines drawn with blinking text, which redraw as the blink turns. */
+  private var blinkingLines = Set<UInt64>()
+  /** Each half of a blink, as on Desktop. */
+  private static let blinkInterval: TimeInterval = 0.6
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     isOpaque = false
@@ -171,6 +198,8 @@ final class TerminalCanvas: UIView {
       rows.values.forEach { $0.removeFromSuperlayer() }
       rows = [:]
       spare = []
+      blinkingLines = []
+      syncBlink()
       return
     }
     let redrawn =
@@ -207,7 +236,53 @@ final class TerminalCanvas: UIView {
       row.setNeedsDisplay()
     }
     CATransaction.commit()
+    blinkingLines = Set(
+      zip(lines, next.lines).compactMap { line, row in
+        row.text.contains { $0.blinking } || row.lines.contains { $0.blinking } ? line : nil
+      })
+    syncBlink()
     placeRows()
+  }
+
+  /** Starts the blink again from its visible half, as typing does while the cursor blinks. */
+  func restartBlink() {
+    guard blinkTimer != nil, cursorBlinks, screen?.cursor?.blinking == true else { return }
+    resetBlink()
+    startBlink()
+  }
+
+  /** Blinks while something on screen blinks and may, and stops otherwise, showing it. */
+  private func syncBlink() {
+    let cursor = cursorBlinks && screen?.cursor?.blinking == true
+    let blinking = blinks && (cursor || !blinkingLines.isEmpty)
+    guard blinking != (blinkTimer != nil) else { return }
+    resetBlink()
+    if blinking { startBlink() }
+  }
+
+  private func resetBlink() {
+    blinkTimer?.invalidate()
+    blinkTimer = nil
+    guard !blinkVisible else { return }
+    blinkVisible = true
+    redrawBlinking()
+  }
+
+  private func startBlink() {
+    let timer = Timer(timeInterval: Self.blinkInterval, repeats: true) { [weak self] _ in
+      guard let self else { return }
+      self.blinkVisible.toggle()
+      self.redrawBlinking()
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    blinkTimer = timer
+  }
+
+  /** Redraws only what blinks: the lines with blinking text and the blinking cursor's line. */
+  private func redrawBlinking() {
+    var lines = blinkingLines
+    if cursorBlinks, let cursor = screen?.cursor, cursor.blinking { lines.insert(cursor.line) }
+    for line in lines { rows[line]?.setNeedsDisplay() }
   }
 
   private func relayout() {
@@ -285,10 +360,13 @@ final class TerminalCanvas: UIView {
     }
     let thickness = max(1, (cell.height / 16).rounded())
     let baseline = self.baseline
+    // Hidden in the blink's other half, as Desktop hides them.
+    let shows = { (blinking: Bool) in !blinking || self.blinkVisible }
     // Low enough to clear the text, with room for a double or curly underline in the row.
     let underline = min(baseline + thickness, height - thickness * 3)
     let drawLines = { (over: Bool) in
-      for drawn in line.lines where (drawn.kind == .strikethrough) == over {
+      for drawn in line.lines
+      where (drawn.kind == .strikethrough) == over && shows(drawn.blinking) {
         let rect = span(drawn.start, drawn.len)
         context.setFillColor(cgColor(drawn.color))
         // Desktop's styles, in its proportions to the line's thickness.
@@ -320,7 +398,7 @@ final class TerminalCanvas: UIView {
     drawLines(false)
     // Core Text draws upward from the baseline; the layer's context runs downward.
     context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-    for run in line.text {
+    for run in line.text where shows(run.blinking) {
       // Box drawing, blocks and Powerline separators fill their cells, so they join across rows.
       if !run.perCell,
         TerminalSymbols.draw(
@@ -334,7 +412,9 @@ final class TerminalCanvas: UIView {
         font: cell.font(bold: run.bold, italic: run.italic), in: context)
     }
     drawLines(true)
-    if let cursor = screen.cursor, cursor.line == number {
+    if let cursor = screen.cursor, cursor.line == number,
+      !cursor.blinking || !cursorBlinks || blinkVisible
+    {
       let rect = span(cursor.column, cursor.width)
       context.setFillColor(cgColor(cursor.color))
       switch cursor.shape {

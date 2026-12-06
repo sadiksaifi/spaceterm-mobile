@@ -144,11 +144,11 @@ impl PaneTerminal {
             }),
             Wire::Paste(text) if text.is_empty() || text.len() > limits::MAX_PASTE_BYTES => true,
             Wire::Paste(text) => {
-                let pasted = channel.paste(FOCUS, &text).is_ok();
-                if pasted {
-                    view.pasted = Some(Instant::now());
+                let pasted = channel.paste(FOCUS, &text);
+                if let Ok(serial) = pasted {
+                    view.pastes.push((serial, Instant::now()));
                 }
-                pasted
+                pasted.is_ok()
             }
         };
         if !sent {
@@ -188,6 +188,10 @@ impl PaneTerminal {
         let mut view = self.shared.lock();
         let shown = visible && !view.visible;
         view.visible = visible;
+        if shown {
+            // A terminal that waited to claim while hidden claims now.
+            self.shared.inbox.push(Event::Changed);
+        }
         if let Some(channel) = &view.channel {
             let _ = channel.view(visible, FRAME_RATE);
             if shown && let Ok(number) = channel.channel() {
@@ -290,7 +294,7 @@ pub(crate) fn open(
             channel: None,
             link: None,
             sent: None,
-            pasted: None,
+            pastes: Vec::new(),
             paste: None,
             asks: 0,
             screen: None,
@@ -341,8 +345,8 @@ struct View {
     link: Option<CoreLink>,
     /// The size `channel` was last sent.
     sent: Option<PaneSize>,
-    /// When `channel` last sent a paste.
-    pasted: Option<Instant>,
+    /// The pastes `channel` sent that the Machine has not answered: their serial and when.
+    pastes: Vec<(u32, Instant)>,
     /// The paste `channel`'s Machine holds for the person to confirm, numbered by `asks`.
     paste: Option<Asked>,
     asks: u64,
@@ -438,6 +442,7 @@ impl Shared {
                 .and_then(|channel| channel.channel().ok());
             view.channel = None;
             view.sent = None;
+            view.pastes.clear();
             (view.link.take(), number, view.paste.take().is_some())
         };
         if let (Some(link), Some(number)) = (link, number) {
@@ -538,6 +543,12 @@ fn run(shared: &Arc<Shared>) {
 fn claim_until_done(shared: &Arc<Shared>) {
     let mut claims = 0;
     while !shared.stopped() {
+        // A claim makes this device the Active Client, which a hidden terminal must not become:
+        // the Session would take its size while another client is in use.
+        if !shared.lock().visible {
+            wait(shared, None);
+            continue;
+        }
         let Some(link) = shared.live_link() else {
             shared.set_state(TerminalState::Connecting);
             wait(shared, None);
@@ -677,7 +688,6 @@ fn live(
         view.sent = Some(claimed.0);
         view.sync_size();
     }
-    shared.set_state(TerminalState::Live);
     let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
     loop {
         let expires = expire_paste(shared);
@@ -708,6 +718,9 @@ fn live(
                 if !shared.stopped() {
                     shared.listener.screen_changed();
                 }
+                // Typing waits for the channel's own screen: the last one may be of a Session the
+                // Machine has since replaced, as after it restarted.
+                shared.set_state(TerminalState::Live);
             }
             ChannelEvent::Pane(PaneEvent::Ended) => {
                 shared.set_state(TerminalState::Closed);
@@ -718,13 +731,17 @@ fn live(
             ChannelEvent::Pane(PaneEvent::Effect(request)) => deny(&channel, &request),
             // A paste that could run commands waits for the person.
             ChannelEvent::Pane(PaneEvent::Input {
-                outcome: InputOutcome::Paste(PasteOutcome::ConfirmationRequired(paste)),
-                ..
+                serial,
+                outcome: InputOutcome::Paste(outcome),
             }) => {
+                let PasteOutcome::ConfirmationRequired(paste) = outcome else {
+                    sent_paste(shared, serial);
+                    continue;
+                };
                 {
+                    let sent = sent_paste(shared, serial).unwrap_or_else(Instant::now);
                     let mut view = shared.lock();
                     view.asks += 1;
-                    let sent = view.pasted.unwrap_or_else(Instant::now);
                     view.paste = Some(Asked {
                         id: view.asks,
                         paste,
@@ -742,6 +759,18 @@ fn live(
             }
         }
     }
+}
+
+/// When the paste of `serial` was sent, which the Machine has answered, as it has every one before.
+fn sent_paste(shared: &Shared, serial: u32) -> Option<Instant> {
+    let mut view = shared.lock();
+    let sent = view
+        .pastes
+        .iter()
+        .find(|(sent, _)| *sent == serial)
+        .map(|(_, at)| *at);
+    view.pastes.retain(|(sent, _)| *sent > serial);
+    sent
 }
 
 /// Drops the waiting paste once the Machine may have, and tells the platform. Returns when the

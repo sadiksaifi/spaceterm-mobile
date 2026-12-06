@@ -1,12 +1,13 @@
 //! This device's reading of a Pane: its Scrollback Cache, where the view is, and where a swipe
 //! goes. The view moves through history with no round trip within cached rows, unless the program
-//! asked for the wheel: then a swipe goes to the program, as Desktop's wheel does.
+//! asked for the wheel: then a swipe goes to the program, as Desktop's wheel does. A program that
+//! tracks the mouse takes taps and drags as Desktop's pointer, too.
 //!
 //! The platform scrolls point by point, so a screen carries the lines around the view as well:
 //! a screen's worth above and below it, drawn before the finger gets there.
 use super::draw::{Painter, TerminalCursor, TerminalLine};
 use spaceterm_protocol::pane::effects::Hyperlink;
-use spaceterm_protocol::pane::{PresentationStyle, Wheel, WheelPhase};
+use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
 use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
 use spaceterm_terminal_client::find::{FindDirection, FindQueryGeneration};
@@ -39,6 +40,8 @@ pub struct TerminalScreen {
     pub lines: Vec<TerminalLine>,
     pub cursor: Option<TerminalCursor>,
     pub place: TerminalPlace,
+    /// The program tracks the mouse, so taps and drags go to it: see `PaneTerminal::pointer`.
+    pub mouse_tracking: bool,
     /// Terminal Find's results while it is open. Its matches show in `lines`.
     pub find: Option<TerminalFind>,
 }
@@ -187,6 +190,17 @@ pub enum SwipePhase {
     CoastEnded,
 }
 
+/// Where a touch for a program that tracks the mouse is in its course, as the left button's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PointerPhase {
+    /// The finger came down.
+    Press,
+    /// The finger moved.
+    Motion,
+    /// The finger lifted, or the touch was cancelled.
+    Release,
+}
+
 /// The last frame's state that drawing and the wheel need beyond its rows.
 struct Frame {
     colors: Colors,
@@ -195,6 +209,34 @@ struct Frame {
     history: History,
     /// The Machine's generation of the screen, which a wheel names.
     generation: u64,
+}
+
+impl Frame {
+    fn cell_pixels(&self) -> (f32, f32) {
+        let (width, height) = self.geometry.cell_pixels.unwrap_or((8, 16));
+        (f32::from(width), f32::from(height))
+    }
+
+    /// `at`, in cells from the grid's top-left, in pixels within the grid, as the Machine measures
+    /// the wheel and the pointer.
+    fn pixels(&self, at: (f32, f32)) -> (f32, f32) {
+        let (cell_width, cell_height) = self.cell_pixels();
+        let width = f32::from(self.geometry.columns) * cell_width;
+        let height = f32::from(self.geometry.rows) * cell_height;
+        (
+            (at.0 * cell_width).clamp(0.0, (width - 1.0).max(0.0)),
+            (at.1 * cell_height).clamp(0.0, (height - 1.0).max(0.0)),
+        )
+    }
+
+    /// The grid's cell at `at`, as column and row.
+    fn cell(&self, at: (f32, f32)) -> (u16, u16) {
+        let within = |at: f32, cells: u16| at.clamp(0.0, f32::from(cells.saturating_sub(1))) as u16;
+        (
+            within(at.0, self.geometry.columns),
+            within(at.1, self.geometry.rows),
+        )
+    }
 }
 
 /// Rows the view would show from some line, and how far that is behind the screen.
@@ -224,6 +266,8 @@ pub(crate) struct Reading {
     /// anew after the epoch changed holds as many matches.
     current: Option<Current>,
     restore: Option<Current>,
+    /// The cell of the last report of a touch pressed on the program, while it lasts.
+    pointing: Option<(u16, u16)>,
 }
 
 /// The current match of a query, kept across a change of history epoch. A grid that changes
@@ -247,6 +291,8 @@ impl Reading {
     pub(crate) fn attach(&mut self, session: [u8; 32]) {
         self.scrollback.retain();
         self.scrollback.attach(session);
+        // The Machine knows of no press made on another channel.
+        self.pointing = None;
         // Retaining ends Find, which stays open across a reconnect.
         if let Some((generation, query)) = &self.find {
             self.scrollback.set_find_query(*generation, query.clone());
@@ -326,9 +372,7 @@ impl Reading {
         if swipes(frame.modes) != Swipes::Program {
             return None;
         }
-        let (cell_width, cell_height) = frame.geometry.cell_pixels.unwrap_or((8, 16));
-        let width = f32::from(frame.geometry.columns) * f32::from(cell_width);
-        let height = f32::from(frame.geometry.rows) * f32::from(cell_height);
+        let (x, y) = frame.pixels(at);
         Some(Wheel {
             screen_generation: frame.generation,
             horizontal_steps: 0,
@@ -341,8 +385,46 @@ impl Reading {
                 SwipePhase::Coasted => WheelPhase::MomentumChanged,
                 SwipePhase::CoastEnded => WheelPhase::MomentumEnded,
             },
-            x: (at.0 * f32::from(cell_width)).clamp(0.0, (width - 1.0).max(0.0)),
-            y: (at.1 * f32::from(cell_height)).clamp(0.0, (height - 1.0).max(0.0)),
+            x,
+            y,
+            modifiers: 0,
+            shift_selection: false,
+        })
+    }
+
+    /// A touch at `at`, in cells from the grid's top-left, as the left button's press, motion or
+    /// release for the program. A press decides where its whole touch goes, as on Desktop: one
+    /// pressed while the program tracked the mouse ends there even if it stopped since, and one
+    /// pressed while it did not sends nothing. Motion within the cell last reported sends nothing.
+    pub(crate) fn pointer(&mut self, phase: PointerPhase, at: (f32, f32)) -> Option<Pointer> {
+        let frame = self.frame.as_ref()?;
+        let cell = frame.cell(at);
+        match phase {
+            PointerPhase::Press => {
+                self.pointing = frame.modes.mouse_tracking.then_some(cell);
+                self.pointing?;
+            }
+            PointerPhase::Motion => {
+                if self.pointing? == cell {
+                    return None;
+                }
+                self.pointing = Some(cell);
+            }
+            PointerPhase::Release => {
+                self.pointing.take()?;
+            }
+        }
+        let (x, y) = frame.pixels(at);
+        Some(Pointer {
+            screen_generation: frame.generation,
+            phase: match phase {
+                PointerPhase::Press => pane::PointerPhase::Press,
+                PointerPhase::Motion => pane::PointerPhase::Motion,
+                PointerPhase::Release => pane::PointerPhase::Release,
+            },
+            button: Some(pane::PointerButton::Left),
+            x,
+            y,
             modifiers: 0,
             shift_selection: false,
         })
@@ -441,6 +523,7 @@ impl Reading {
         let height = u64::from(frame.geometry.rows);
         let history = frame.history;
         let swipes = swipes(frame.modes);
+        let mouse_tracking = frame.modes.mouse_tracking;
         // The alternate screen has no history.
         let oldest = if frame.modes.alternate_screen {
             history.total
@@ -584,6 +667,7 @@ impl Reading {
                 scroll: self.scrolled,
                 swipes,
             },
+            mouse_tracking,
             find,
         };
         Some((screen, window))
@@ -1001,5 +1085,73 @@ mod tests {
                 .swipe(3, SwipePhase::Moved, (0.0, 0.0))
                 .is_some()
         );
+    }
+
+    /// The press, motion or release `pointer` came to, where, in pixels, and of which screen.
+    fn reported(pointer: Option<Pointer>) -> Option<(&'static str, f32, f32, u64)> {
+        let pointer = pointer?;
+        assert!(matches!(pointer.button, Some(pane::PointerButton::Left)));
+        let phase = match pointer.phase {
+            pane::PointerPhase::Press => "press",
+            pane::PointerPhase::Motion => "motion",
+            pane::PointerPhase::Release => "release",
+        };
+        Some((phase, pointer.x, pointer.y, pointer.screen_generation))
+    }
+
+    #[test]
+    fn a_program_that_tracks_the_mouse_takes_a_tap_as_a_click_where_the_finger_is() {
+        let tracking = Modes {
+            mouse_tracking: true,
+            ..Modes::default()
+        };
+        let mut program = reading(tracking);
+        assert!(program.present(&theme()).unwrap().0.mouse_tracking);
+        assert_eq!(
+            reported(program.pointer(PointerPhase::Press, (2.5, 1.25))),
+            Some(("press", 20.0, 20.0, 7))
+        );
+        // Past the grid's edge, as at the margin beside it, it lands on the last cell.
+        assert_eq!(
+            reported(program.pointer(PointerPhase::Release, (12.0, -1.0))),
+            Some(("release", 79.0, 0.0, 7))
+        );
+
+        // A shell that does not track the mouse keeps taps for this device.
+        let mut shell = reading(Modes::default());
+        assert!(!shell.present(&theme()).unwrap().0.mouse_tracking);
+        assert!(shell.pointer(PointerPhase::Press, (2.5, 1.0)).is_none());
+        assert!(shell.pointer(PointerPhase::Release, (2.5, 1.0)).is_none());
+    }
+
+    #[test]
+    fn a_press_decides_where_its_whole_touch_goes() {
+        let tracking = Modes {
+            mouse_tracking: true,
+            ..Modes::default()
+        };
+        let mut reading = reading(tracking);
+        assert!(reading.pointer(PointerPhase::Press, (1.0, 1.0)).is_some());
+        // Motion within the cell last reported tells the program nothing new.
+        assert!(reading.pointer(PointerPhase::Motion, (1.9, 1.5)).is_none());
+        assert_eq!(
+            reported(reading.pointer(PointerPhase::Motion, (3.0, 2.0))),
+            Some(("motion", 24.0, 32.0, 7))
+        );
+        // The program stops tracking the mouse mid-drag: the button it saw go down comes up.
+        frame(&mut reading, 1, Modes::default(), Vec::new());
+        assert!(reading.pointer(PointerPhase::Motion, (4.0, 2.0)).is_some());
+        assert!(reading.pointer(PointerPhase::Release, (4.0, 2.0)).is_some());
+
+        // One pressed before the program tracked the mouse sends nothing as it goes on.
+        assert!(reading.pointer(PointerPhase::Press, (1.0, 1.0)).is_none());
+        frame(&mut reading, 1, tracking, Vec::new());
+        assert!(reading.pointer(PointerPhase::Motion, (3.0, 1.0)).is_none());
+        assert!(reading.pointer(PointerPhase::Release, (3.0, 1.0)).is_none());
+
+        // Another channel's Machine saw no press, so its release goes nowhere.
+        assert!(reading.pointer(PointerPhase::Press, (1.0, 1.0)).is_some());
+        reading.attach([1; 32]);
+        assert!(reading.pointer(PointerPhase::Release, (1.0, 1.0)).is_none());
     }
 }

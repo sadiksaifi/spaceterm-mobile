@@ -11,7 +11,8 @@ import UniformTypeIdentifiers
  * and the keyboard while it is up, so the Terminal Session takes that size while this device is
  * its Pane's Active Client. A full-screen program fits what shows, as on any other client. The
  * lines slide with the keyboard as it comes and goes. A vertical swipe scrolls through history as
- * any iOS scroll view does, or goes to the program that asked for the wheel.
+ * any iOS scroll view does, or goes to the program that asked for the wheel. A program that tracks
+ * the mouse takes taps and other drags too, while a touch and hold still selects text.
  */
 final class TerminalView: ExpoView {
   var machineId = ""
@@ -189,10 +190,16 @@ final class TerminalView: ExpoView {
       let cell = canvas.cell(at: convert(point, to: canvas))
       terminal?.swipe(rows: rows, phase: phase, column: cell.column, row: cell.row)
     }
+    swipe.onTap = { [weak self] point in
+      guard let self, !tapTaken else { return }
+      pointer(.press, at: point)
+      pointer(.release, at: point)
+    }
+    swipe.onDrag = { [weak self] phase, point in self?.pointer(phase, at: point) }
     swipe.onTouch = { [weak self] in
       guard let self else { return }
       // The scroll view catches a glide itself as the touch lands.
-      tapTaken = scroll.gliding || selection.takesTap
+      tapTaken = scroll.gliding || swipe.caught || selection.takesTap
       terminal?.touched()
     }
     swipe.attach(to: self)
@@ -210,6 +217,12 @@ final class TerminalView: ExpoView {
     center.addObserver(
       self, selector: #selector(tellPasteboard), name: UIApplication.didBecomeActiveNotification,
       object: nil)
+  }
+
+  /** Sends the program a touch at `point`, in the view's coordinates, as its mouse. */
+  private func pointer(_ phase: PointerPhase, at point: CGPoint) {
+    let cell = canvas.cell(at: convert(point, to: canvas))
+    terminal?.pointer(phase: phase, column: cell.column, row: cell.row)
   }
 
   /** Tells whether the pasteboard has text, without reading it, when that changed. */
@@ -379,6 +392,8 @@ final class TerminalView: ExpoView {
     selection.show(screen)
     scroll.show(screen)
     swipe.takesSwipes = screen?.place.swipes == .program
+    swipe.takesPointer = screen?.mouseTracking == true
+    selection.programTaps = swipe.takesPointer
     findBar.show(screen?.find)
     // A step shows the match it selected.
     if let find = screen?.find, find.steps != findSteps {

@@ -9,7 +9,9 @@
 mod draw;
 mod reading;
 
-use reading::{FindStep, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window};
+use reading::{
+    FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
+};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
@@ -231,6 +233,14 @@ impl PaneTerminal {
         self.shared
             .inbox
             .push(Event::Swipe(rows, phase, (column, row)));
+    }
+
+    /// A touch at `column` and `row`, in cells from the grid's top-left, for the program while it
+    /// tracks the mouse: the finger coming down, moving or lifting, as the left button's press,
+    /// motion and release, as Desktop's pointer is. A touch pressed while the program did not
+    /// track the mouse sends nothing.
+    pub fn pointer(&self, phase: PointerPhase, column: f32, row: f32) {
+        self.shared.inbox.push(Event::Pointer(phase, (column, row)));
     }
 
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
@@ -639,6 +649,7 @@ enum Event {
     /// The answer to a page of history claim `claim` asked for.
     Page(u64, PageRequest, Option<Page>),
     Swipe(i32, SwipePhase, (f32, f32)),
+    Pointer(PointerPhase, (f32, f32)),
     /// The platform moved the view: see `View::scroll`.
     Scroll,
     /// The platform copies: see `View::copy`.
@@ -979,6 +990,12 @@ fn live(
                 match reading.swipe(rows, phase, at) {
                     Some(wheel) => input(shared, &channel, InputEvent::Wheel(wheel)),
                     None => activate(),
+                }
+                continue;
+            }
+            Some(Event::Pointer(phase, at)) => {
+                if let Some(pointer) = reading.pointer(phase, at) {
+                    input(shared, &channel, InputEvent::Pointer(pointer));
                 }
                 continue;
             }

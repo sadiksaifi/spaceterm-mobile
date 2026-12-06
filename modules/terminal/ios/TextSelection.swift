@@ -8,7 +8,8 @@ import UIKit
  * its ends, and a drag near the top or bottom scrolls on. The system's magnifier follows the
  * finger, and the edit menu offers Copy and Paste once the finger lifts. A tap away clears the
  * Selection. As in iOS text, a touch and hold on no word, or a tap on the cursor while the
- * keyboard is up, offers Paste.
+ * keyboard is up, offers Paste. While the program takes taps as clicks, only a touch and hold
+ * selects, as Shift does on Desktop while a program tracks the mouse.
  */
 final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
   let text = TerminalText()
@@ -20,6 +21,14 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   var visible: () -> CGRect = { .zero }
   /** Whether the keyboard is up, so the cursor is where typing and a paste go. */
   var typing: () -> Bool = { false }
+  /** Whether taps go to the program as clicks: a double or triple tap selects nothing then, and a
+   * tap on the cursor offers no Paste. */
+  var programTaps = false {
+    didSet {
+      doubleTap.isEnabled = !programTaps
+      tripleTap.isEnabled = !programTaps
+    }
+  }
   /** The epoch the Selection's lines count in. */
   private var epoch: UInt64?
 
@@ -374,7 +383,7 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
       self.grip = grip
       return true
     case singleTap:
-      return active || menuShown || onCursor(singleTap.location(in: text))
+      return active || menuShown || !programTaps && onCursor(singleTap.location(in: text))
     default:
       return true
     }

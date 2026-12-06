@@ -22,22 +22,30 @@ export const PANE_TEXT_SCALE = 1.5;
 
 /**
  * How far below the header a snapshot or terminal on the whole page starts its text on iOS: just
- * clear of it, as a phone leaves a terminal little room.
+ * clear of it, as a phone leaves a terminal little room. A terminal's grid starts lower by the
+ * room its whole rows leave.
  */
 export const PAGE_TEXT_GAP = 4;
 
-/**
- * How far above the bar or the keyboard a terminal on the whole page ends its last row on iOS:
- * clear of the controls there, without taking a row from the terminal.
- */
-export const PAGE_TEXT_ROOM = 10;
+/** How far in from the screen's sides a snapshot or terminal on the whole page has its text on iOS. */
+export const PAGE_TEXT_SIDE = 10;
 
 /**
- * Where a snapshot on the whole page, drawn as `text` at `scale`, goes on iOS for its text to start
- * `PAGE_TEXT_GAP` below the header's lower edge, `header`: its top runs under the header.
+ * How far above the bar or the keyboard a terminal on the whole page ends its last whole row on
+ * iOS: just clear of the controls there.
  */
-export function pageTop(header: number, text: SnapshotText, scale: number) {
-  return header + PAGE_TEXT_GAP - text.vertical * scale;
+export const PAGE_TEXT_ROOM = 4;
+
+/**
+ * Where a snapshot on the whole page, drawn as `text` at `scale`, has its top-left corner on iOS,
+ * for its text to start `PAGE_TEXT_GAP` below the header's lower edge, `header`, and
+ * `PAGE_TEXT_SIDE` in from the side: under the header, and past the page's left edge.
+ */
+export function pageCorner(header: number, text: SnapshotText, scale: number) {
+  return {
+    x: PAGE_TEXT_SIDE - text.horizontal * scale,
+    y: header + PAGE_TEXT_GAP - text.vertical * scale,
+  };
 }
 
 /**

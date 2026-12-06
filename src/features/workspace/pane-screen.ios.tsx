@@ -11,7 +11,7 @@ import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { BarInset, HeaderInset } from "./frame-model";
 import type PaneScreenContract from "./pane-screen";
 import type { WorkspaceSession } from "./session";
-import { PANE_TEXT_SCALE, pageTop, TILE_TEXT } from "./snapshot";
+import { PANE_TEXT_SCALE, pageCorner, TILE_TEXT } from "./snapshot";
 import { useTerminalColors } from "./terminal";
 
 /**
@@ -36,20 +36,25 @@ export default function PaneScreen({
   const terminal = useTerminalColors();
   const inset = use(BarInset);
   const header = use(HeaderInset);
+  const corner = pageCorner(header, TILE_TEXT, PANE_TEXT_SCALE);
   return (
     // Opaque, so the zoom grows this screen alone out of the tile, not the canvas behind it.
     <View
       style={[
         styles.fill,
         {
-          paddingTop: pageTop(header, TILE_TEXT, PANE_TEXT_SCALE),
+          paddingTop: corner.y,
           paddingBottom: inset,
           backgroundColor: terminal.background,
         },
       ]}
     >
       {/* Another Pane's screen in its place comes in a host of its own, as on the canvas. */}
-      <Host key={`snapshot/${pane.id}`} style={styles.snapshot} ignoreSafeArea="all">
+      <Host
+        key={`snapshot/${pane.id}`}
+        style={[styles.snapshot, { marginLeft: corner.x }]}
+        ignoreSafeArea="all"
+      >
         <ZStack
           modifiers={[frame({ maxWidth: FILL, maxHeight: FILL }), background(terminal.background)]}
         >
@@ -61,15 +66,7 @@ export default function PaneScreen({
           />
         </ZStack>
       </Host>
-      {live && (
-        <LiveTerminal
-          session={session}
-          paneId={pane.id}
-          text={TILE_TEXT}
-          scale={PANE_TEXT_SCALE}
-          active={keys}
-        />
-      )}
+      {live && <LiveTerminal session={session} paneId={pane.id} active={keys} />}
     </View>
   );
 }

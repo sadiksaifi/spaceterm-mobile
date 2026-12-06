@@ -34,7 +34,13 @@ import { useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
-import { PANE_TEXT_SCALE, pageTop, SNAPSHOT_TEXT, TILE_TEXT, type SnapshotText } from "./snapshot";
+import {
+  PANE_TEXT_SCALE,
+  pageCorner,
+  SNAPSHOT_TEXT,
+  TILE_TEXT,
+  type SnapshotText,
+} from "./snapshot";
 import { useTerminalColors } from "./terminal";
 import { text } from "./text";
 import { TILE_CORNER } from "./zoom-out";
@@ -50,14 +56,13 @@ const ONLY_SCALE = 1.6;
 
 /**
  * Where a tile of `width` by `height` lands on the Pane screen when the zoom has grown it: at the
- * top-left corner of the Pane screen's snapshot, at `pageTop` under the `header`,
+ * top-left corner of the Pane screen's snapshot, at `pageCorner` under the `header`,
  * `PANE_TEXT_SCALE` times larger, so the tile's text meets the Pane screen's and one snapshot
  * shows on the way.
  */
 function zoomAlignment(width: number, height: number, header: number) {
   return {
-    x: 0,
-    y: pageTop(header, TILE_TEXT, PANE_TEXT_SCALE),
+    ...pageCorner(header, TILE_TEXT, PANE_TEXT_SCALE),
     width: width * PANE_TEXT_SCALE,
     height: height * PANE_TEXT_SCALE,
   };
@@ -85,28 +90,23 @@ export default function CanvasScreen({
   const zooming = useZooming(session);
   if (tab === null) return <View style={styles.fill} />;
   if (only !== null) {
+    const corner = pageCorner(header, SNAPSHOT_TEXT, ONLY_SCALE);
     // The whole page, in the terminal's background, with the text between the bars.
     return (
       <View
         style={[
           styles.fill,
           {
-            paddingTop: pageTop(header, SNAPSHOT_TEXT, ONLY_SCALE),
+            paddingTop: corner.y,
             paddingBottom: inset,
             backgroundColor: terminal.background,
           },
         ]}
       >
-        <Snapshot session={session} paneId={only.id} scale={ONLY_SCALE} framed={false} />
-        {live && (
-          <LiveTerminal
-            session={session}
-            paneId={only.id}
-            text={SNAPSHOT_TEXT}
-            scale={ONLY_SCALE}
-            active={keys}
-          />
-        )}
+        <View style={[styles.fill, { marginLeft: corner.x }]}>
+          <Snapshot session={session} paneId={only.id} scale={ONLY_SCALE} framed={false} />
+        </View>
+        {live && <LiveTerminal session={session} paneId={only.id} active={keys} />}
       </View>
     );
   }

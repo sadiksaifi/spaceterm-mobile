@@ -5,7 +5,7 @@ import { EdgeSwipe, type EdgeSwipeEvent } from "@/modules/edge-swipe";
 
 import { HeaderInset } from "./frame-model";
 import type PaneSwipeContract from "./pane-swipe";
-import { PANE_TEXT_SCALE, pageTop, TILE_TEXT } from "./snapshot";
+import { PANE_TEXT_SCALE, pageCorner, TILE_TEXT } from "./snapshot";
 import { useTerminalColors } from "./terminal";
 
 /**
@@ -30,7 +30,7 @@ export default function PaneSwipe({
       style={styles.fill}
       edge={edge ?? undefined}
       target={pane}
-      anchor={pageTop(header, TILE_TEXT, PANE_TEXT_SCALE)}
+      anchor={pageCorner(header, TILE_TEXT, PANE_TEXT_SCALE)}
       scale={PANE_TEXT_SCALE}
       fill={terminal.background}
       onSwipe={({ nativeEvent }) => onSwipe(nativeEvent)}

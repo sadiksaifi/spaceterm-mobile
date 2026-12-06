@@ -2,8 +2,8 @@ import { Host } from "@expo/ui";
 import { VStack } from "@expo/ui/swift-ui";
 import { frame } from "@expo/ui/swift-ui/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
-import { useEffect, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { useEffect, useState, type ReactNode } from "react";
+import { Animated, Keyboard, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
@@ -53,6 +53,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const menu = moreMenu(session);
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
+  const barShown = useBarShown();
   // What the content shows under the header: the Machine's state, a Pane's page, or the canvas,
   // which has no background of its own.
   const under = covered
@@ -196,34 +197,70 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           )}
         </Host>
         {/* Another Workspace's pills come in placed, not moving from this one's. The bar stays,
-            or a tap on Workspaces under way as the Workspace changes is lost. */}
-        <PillBar
-          style={[styles.pills, { bottom: bottom + RAISE, height: BAR_HEIGHT }]}
-          row={row.key}
-          pills={commands.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
-          selected={session.tab?.id ?? ""}
-          leading={{
-            systemImage: "rectangle.stack",
-            label: text.workspaces,
-            // The sheet covers the button most of its way down, where a tap brings it back.
-            underSheet: true,
-            onPress: session.openWorkspaces,
-          }}
-          trailing={{
-            systemImage: "plus",
-            label: text.newTab,
-            disabled: !connected,
-            onPress: commands.newTab,
-          }}
-          onSelect={session.switchTab}
-          onReselect={session.reselectTab}
-        />
+            or a tap on Workspaces under way as the Workspace changes is lost. It only hides while
+            the keyboard is up: see `useBarShown`. */}
+        <Animated.View
+          style={[StyleSheet.absoluteFill, { opacity: barShown }]}
+          pointerEvents="box-none"
+        >
+          <PillBar
+            style={[styles.pills, { bottom: bottom + RAISE, height: BAR_HEIGHT }]}
+            row={row.key}
+            pills={commands.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
+            selected={session.tab?.id ?? ""}
+            leading={{
+              systemImage: "rectangle.stack",
+              label: text.workspaces,
+              // The sheet covers the button most of its way down, where a tap brings it back.
+              underSheet: true,
+              onPress: session.openWorkspaces,
+            }}
+            trailing={{
+              systemImage: "plus",
+              label: text.newTab,
+              disabled: !connected,
+              onPress: commands.newTab,
+            }}
+            onSelect={session.switchTab}
+            onReselect={session.reselectTab}
+          />
+        </Animated.View>
       </View>
     </>
   );
 }
 
 const FILL = Number.POSITIVE_INFINITY;
+
+/** How long the bar takes to come back once the keyboard has gone. */
+const BAR_RETURNS_MS = 180;
+
+/**
+ * The bar's opacity: none while the keyboard is up, and back once it has gone. The keyboard and
+ * the key row over it slide down across the bar as they go, and two glass bars in one place show
+ * through each other.
+ */
+function useBarShown() {
+  const [shown] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    const hides = Keyboard.addListener("keyboardWillShow", () => {
+      shown.stopAnimation();
+      shown.setValue(0);
+    });
+    const returns = Keyboard.addListener("keyboardDidHide", () => {
+      Animated.timing(shown, {
+        toValue: 1,
+        duration: BAR_RETURNS_MS,
+        useNativeDriver: true,
+      }).start();
+    });
+    return () => {
+      hides.remove();
+      returns.remove();
+    };
+  }, [shown]);
+  return shown;
+}
 
 /**
  * The header and bar's insets over the routes, from the safe area of the view they are in, and

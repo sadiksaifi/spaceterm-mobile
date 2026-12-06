@@ -7,6 +7,7 @@
 //! typed is replayed onto a later screen. A Pane whose shell ended stays without one until the
 //! person asks for a fresh one: selecting it, showing it again or reconnecting starts none.
 mod draw;
+mod links;
 mod reading;
 
 use reading::{
@@ -248,6 +249,13 @@ impl PaneTerminal {
     pub fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
         let window = self.shared.lock().window.clone()?;
         window.select(line, column, clicks)
+    }
+
+    /// The web address cell `column` of line `line` links to, as Open Link opens on Desktop: a
+    /// program's hyperlink or an address in the text. `None` where the screen carries no link.
+    pub fn link(&self, line: u64, column: u16) -> Option<String> {
+        let window = self.shared.lock().window.clone()?;
+        window.link(line, column)
     }
 
     /// Copies `selection` as Desktop does. What it copied comes to `TerminalListener::copied`,
@@ -1068,7 +1076,8 @@ fn live(
                 // The Machine builds its next frame on the one acknowledged, and sends none until
                 // then. A frame that does not apply, or an acknowledgement the connection cannot
                 // take, ends the channel, and the next claim starts from a whole screen.
-                let Ok(decoded) = decoder.apply(frame.frame, frame.base, frame.update, |_| None)
+                let Ok(decoded) =
+                    decoder.apply(frame.frame, frame.base, frame.update, links::resolve)
                 else {
                     return Release::Reclaim;
                 };

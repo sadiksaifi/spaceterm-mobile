@@ -1,6 +1,7 @@
 import { Host } from "@expo/ui";
 import { ProgressView } from "@expo/ui/swift-ui";
 import { accessibilityLabel, controlSize, padding } from "@expo/ui/swift-ui/modifiers";
+import { openBrowserAsync } from "expo-web-browser";
 import { use, useEffect, useRef, useState, type RefObject } from "react";
 import { StyleSheet, View } from "react-native";
 
@@ -78,6 +79,8 @@ export function LiveTerminal({
         active={active && cover.shown === null}
         keyboardLabel={copy.showKeyboard}
         pasteText={copy.pasteAlert}
+        openLinkTitle={copy.openLink}
+        onOpenLink={({ nativeEvent }) => void openBrowserAsync(nativeEvent.url).catch(() => {})}
         onState={(event) => {
           cover.onState(event);
           controls.onState(event);

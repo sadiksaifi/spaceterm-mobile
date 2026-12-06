@@ -6,6 +6,7 @@
 //! The platform scrolls point by point, so a screen carries the lines around the view as well:
 //! a screen's worth above and below it, drawn before the finger gets there.
 use super::draw::{Painter, TerminalCursor, TerminalLine};
+use super::links;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
@@ -111,6 +112,15 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    /// The web address cell `column` of line `line` links to, if any.
+    pub(crate) fn link(&self, line: u64, column: u16) -> Option<String> {
+        let row = self
+            .rows
+            .get(usize::try_from(line.checked_sub(self.first)?).ok()?)?;
+        let link = row.get(usize::from(column))?.hyperlink.as_deref()?;
+        links::address(link).map(str::to_owned)
+    }
+
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
     /// double or triple click selects them on Desktop: by Desktop's own rules, over these rows.
     pub(crate) fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
@@ -505,8 +515,8 @@ impl Reading {
             .frame
             .as_ref()
             .map_or(0, |frame| frame.geometry.columns);
-        let decoded = page
-            .and_then(|page| scrollback::decode_page(request, page, columns, |_: &Hyperlink| None));
+        let decoded =
+            page.and_then(|page| scrollback::decode_page(request, page, columns, links::resolve));
         self.scrollback.page(request, decoded);
     }
 

@@ -68,12 +68,16 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * several lines, `risky` one that can change how the terminal behaves too.
    */
   pasteText: { title: string; lines: string; risky: string; confirm: string; cancel: string };
+  /** What the edit menu calls Open Link, which a Selection made on a link offers. */
+  openLinkTitle: string;
   /** Each change of where the Pane's Terminal Session is, starting with the first. */
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
   /** Something typed went nowhere, as the terminal was not live. */
   onUnsent?: () => void;
   /** Whether the pasteboard has text to paste, once shown and each time that changes. */
   onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
+  /** Open Link on a link to `url`, a web address. */
+  onOpenLink?: (event: NativeSyntheticEvent<{ url: string }>) => void;
   ref?: Ref<TerminalHandle>;
 };
 

@@ -24,8 +24,9 @@ public class TerminalModule: Module {
         view.input.accessibilityLabel = label
       }
       Prop("pasteText") { (view: TerminalView, text: PasteText) in view.pasteText = text }
+      Prop("openLinkTitle") { (view: TerminalView, title: String) in view.openLinkTitle = title }
 
-      Events("onState", "onUnsent", "onPasteboard")
+      Events("onState", "onUnsent", "onPasteboard", "onOpenLink")
 
       AsyncFunction("start") { (view: TerminalView) in view.start() }
       AsyncFunction("retry") { (view: TerminalView) in view.retry() }

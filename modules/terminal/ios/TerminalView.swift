@@ -61,6 +61,13 @@ final class TerminalView: ExpoView {
   /** Whether the pasteboard has text to paste, from the first time the view shows, each time
    * that changes. */
   let onPasteboard = EventDispatcher()
+  /** Open Link on a Selection made on a link, with its web address. */
+  let onOpenLink = EventDispatcher()
+  /** What the edit menu calls Open Link. */
+  var openLinkTitle: String {
+    get { selection.openLinkTitle }
+    set { selection.openLinkTitle = newValue }
+  }
 
   let input = KeyInputView()
   private let canvas = TerminalCanvas()
@@ -142,6 +149,8 @@ final class TerminalView: ExpoView {
     selection.select = { [weak self] line, column, clicks in
       self?.terminal?.select(line: line, column: column, clicks: clicks)
     }
+    selection.link = { [weak self] line, column in self?.terminal?.link(line: line, column: column) }
+    selection.onOpenLink = { [weak self] address in self?.onOpenLink(["url": address]) }
     selection.onAutoscroll = { [weak self] points in self?.scroll.nudge(by: points) }
     // Below the bars that float over the lines, where a drag scrolls near the edges.
     selection.visible = { [weak self] in

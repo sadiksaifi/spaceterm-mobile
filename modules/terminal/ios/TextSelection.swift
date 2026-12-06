@@ -9,12 +9,18 @@ import UIKit
  * finger, and the edit menu offers Copy and Paste once the finger lifts. A tap away clears the
  * Selection. As in iOS text, a touch and hold on no word, or a tap on the cursor while the
  * keyboard is up, offers Paste. While the program takes taps as clicks, only a touch and hold
- * selects, as Shift does on Desktop while a program tracks the mouse.
+ * selects, as Shift does on Desktop while a program tracks the mouse. A Selection made on a link
+ * offers Open Link too, as Desktop's context menu does on one.
  */
 final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
   let text = TerminalText()
   /** The word, or with 3 clicks the line, at a cell, by Desktop's rules. */
   var select: ((UInt64, UInt16, UInt8) -> TerminalSelection?)?
+  /** The web address a cell links to, if any. */
+  var link: ((UInt64, UInt16) -> String?)?
+  /** Open Link, with what the edit menu calls it. */
+  var onOpenLink: ((String) -> Void)?
+  var openLinkTitle = ""
   /** Scrolls the lines by points, positive toward newer lines. */
   var onAutoscroll: ((CGFloat) -> Void)?
   /** The area the lines show in, in the host's coordinates, where a drag scrolls near its edges. */
@@ -71,6 +77,8 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   /** Where the edit menu points when it offers only Paste, in the host's coordinates. */
   private var pasteTarget: CGRect?
   private var menuShown = false
+  /** The cell the touch that made the Selection was on, whose link Open Link opens. */
+  private var touched: TerminalPosition?
   /**
    * Where the first tap of a double or triple tap landed on the lines. They may have slid since,
    * as when that tap raised the keyboard, so the taps select what was under the finger.
@@ -97,6 +105,7 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   func clear() {
     menu.dismissMenu()
     text.selection = nil
+    touched = nil
   }
 
   /** Takes the screen's lines. A Selection of lines numbered anew goes. */
@@ -177,6 +186,7 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   private func selectAt(_ point: CGPoint, clicks: UInt8) -> Bool {
     let cell = text.cell(at: point)
     guard let found = select?(cell.line, UInt16(cell.column), clicks) else { return false }
+    touched = cell
     epoch = found.epoch
     text.selection = TerminalRange(
       from: text.position(line: found.startLine, column: Int(found.startColumn)),
@@ -231,6 +241,8 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     switch pan.state {
     case .began:
       menu.dismissMenu()
+      // The Selection is the person's own now, not what the touch was on.
+      touched = nil
       let point = pan.location(in: text)
       loupe = UITextLoupeSession.begin(at: point, fromSelectionWidgetView: nil, in: text)
       startAutoscroll(at: pan.location(in: host))
@@ -347,6 +359,22 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
 
   private func present(at point: CGPoint) {
     menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+  }
+
+  func editMenuInteraction(
+    _ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+    suggestedActions: [UIMenuElement]
+  ) -> UIMenu? {
+    guard text.selection != nil, let touched,
+      let address = link?(touched.line, UInt16(touched.column))
+    else {
+      return UIMenu(children: suggestedActions)
+    }
+    let open = UIAction(title: openLinkTitle) { [weak self] _ in
+      self?.clear()
+      self?.onOpenLink?(address)
+    }
+    return UIMenu(children: suggestedActions + [open])
   }
 
   func editMenuInteraction(

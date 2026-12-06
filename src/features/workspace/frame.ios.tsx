@@ -9,7 +9,8 @@ import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-cont
 import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
 import { Unreachable } from "@/features/home/components/ios/states/unreachable";
 import { NavigationSubtitle } from "@/modules/navigation-subtitle";
-import { PillBar } from "@/modules/pill-bar/ui-kit";
+import { PillBar, type Pill } from "@/modules/pill-bar/ui-kit";
+import type { Tab } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
 
 import { RemovalAlertsView } from "./components/ios/removal-alerts";
@@ -234,7 +235,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           <PillBar
             style={[styles.pills, { bottom: bottom + RAISE, height: BAR_HEIGHT }]}
             row={row.key}
-            pills={commands.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
+            pills={commands.tabs.map(tabPill)}
             selected={session.tab?.id ?? ""}
             leading={{
               systemImage: "rectangle.stack",
@@ -321,6 +322,13 @@ function Insets({ status, bar, children }: { status: number; bar: number; childr
       <BarInset value={bar}>{children}</BarInset>
     </HeaderInset>
   );
+}
+
+/** A Tab's pill, with the work its own Pane reports, as it takes that Pane's name. */
+function tabPill(tab: Tab): Pill {
+  const pill = { key: tab.id, name: tab.name };
+  const progress = tab.panes[0]?.progress;
+  return progress === undefined ? pill : { ...pill, progress, status: text.progress(progress) };
 }
 
 const styles = StyleSheet.create({

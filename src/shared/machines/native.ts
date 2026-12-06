@@ -155,7 +155,9 @@ export function createNativeClient(
     return {
       ...tab,
       revision: seen,
-      panes: panes.map(({ seen: paneSeen, ...pane }) => ({ ...pane, revision: paneSeen })),
+      panes: panes.map(({ seen: paneSeen, progress, ...pane }) =>
+        progress ? { ...pane, progress, revision: paneSeen } : { ...pane, revision: paneSeen },
+      ),
     };
   }
 

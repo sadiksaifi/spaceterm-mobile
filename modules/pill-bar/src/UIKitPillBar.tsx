@@ -1,7 +1,17 @@
 import { requireNativeView } from "expo";
 import type { ViewProps } from "react-native";
 
-export type Pill = { key: string; name: string };
+export type Pill = {
+  key: string;
+  name: string;
+  /**
+   * Work to show before the name: a ring filling to `percent` of 100 for busy work, the activity
+   * indicator for indeterminate work, and a mark for an error or a pause.
+   */
+  progress?: { kind: "busy" | "error" | "paused"; percent: number } | { kind: "indeterminate" };
+  /** What VoiceOver says of `progress`. */
+  status?: string;
+};
 
 /** A round glass button beside the pills, which acts on a tap. */
 export type BarButton = {

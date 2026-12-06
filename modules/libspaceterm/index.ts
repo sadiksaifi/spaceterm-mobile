@@ -104,6 +104,11 @@ export type NativeTab = {
   seen: string;
 };
 
+/** `percent` runs from 0 to 100. */
+export type NativePaneProgress =
+  | { kind: "busy" | "error" | "paused"; percent: number }
+  | { kind: "indeterminate" };
+
 export type NativePane = {
   id: string;
   name: string;
@@ -111,6 +116,8 @@ export type NativePane = {
   side: "right" | "down" | "left" | "up";
   /** Closing it would end work, as the Machine observes, else as the shell reports. */
   running: boolean;
+  /** The work its program reports, null for none. Absent from a client that does not read it. */
+  progress?: NativePaneProgress | null;
   /** What Close Pane sends back. Opaque. */
   seen: string;
 };

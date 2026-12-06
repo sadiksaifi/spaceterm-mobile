@@ -1,5 +1,10 @@
 import type { SessionEnded } from "@/modules/terminal";
-import type { PaneSession, Workspace, WorktreeRemovalFailure } from "@/shared/machines/model";
+import type {
+  PaneProgress,
+  PaneSession,
+  Workspace,
+  WorktreeRemovalFailure,
+} from "@/shared/machines/model";
 import { cased } from "@/shared/text";
 
 import type { TerminalCover } from "./terminal-state";
@@ -26,6 +31,11 @@ export const text = {
   showKeyboard: "Show keyboard",
   paste: "Paste",
   find: "Find",
+  /** What VoiceOver says of the work a Tab's program reports, in SpaceTerm Desktop's words. */
+  progress: (progress: PaneProgress) =>
+    progress.kind === "indeterminate"
+      ? "In progress"
+      : `${{ busy: "Busy", error: "Error", paused: "Paused" }[progress.kind]}, ${progress.percent}%`,
   /** Before a paste that could run commands goes to the terminal. */
   pasteAlert: {
     title: cased("Paste Text?", "Paste text?"),

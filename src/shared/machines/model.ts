@@ -55,9 +55,19 @@ export type Pane = {
   side: PaneSide;
   /** Closing the Pane would end work the Machine sees, so it asks first. */
   running: boolean;
+  /** The work its program reports, as SpaceTerm Desktop shows it. Absent while it reports none. */
+  progress?: PaneProgress;
   /** Opaque. Changes whenever what Close Pane ends changes. Absent in the mock. */
   revision?: string;
 };
+
+/**
+ * The work a Pane's program reports, by OSC 9;4 or by animating its title. `percent` runs from 0
+ * to 100. Busy work says how far it has come; indeterminate work does not.
+ */
+export type PaneProgress =
+  | { kind: "busy" | "error" | "paused"; percent: number }
+  | { kind: "indeterminate" };
 
 export type Tab = {
   id: string;

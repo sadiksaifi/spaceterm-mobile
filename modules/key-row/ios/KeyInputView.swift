@@ -4,15 +4,22 @@ import UIKit
 /**
  * Where a terminal takes its keys: a tap raises the system keyboard with the key row over it,
  * and each key, from either or a hardware keyboard, goes to `onTyped` with the row's modifiers
- * applied.
+ * applied. Text an input method composes stays here, shown through `onComposing`, until it is
+ * committed; only then does it go to `onTyped`, as on Desktop.
  */
-public final class KeyInputView: UIView, UIKeyInput {
+public final class KeyInputView: UIView, UITextInput {
   /** What each key typed, for the terminal to send. */
   public var onTyped: ((Typed) -> Void)?
   /** Whether a tap now raises the keyboard. */
   public var takesTap: () -> Bool = { true }
   /** Told as the view takes the keys, with true, and as it lets them go. */
   public var onFocus: ((Bool) -> Void)?
+  /** The text an input method is composing and its caret, each time they change; `nil` once it
+   * is committed or dropped. */
+  public var onComposing: ((Composing?) -> Void)?
+  /** Where the terminal's cursor is, in the view's coordinates, for the input method's
+   * candidates. */
+  public var cursorRect: () -> CGRect = { .zero }
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
   public var active = true {
     didSet {
@@ -22,9 +29,15 @@ public final class KeyInputView: UIView, UIKeyInput {
   }
 
   private let keys = KeyInput()
-  private lazy var row = KeyRow(keys: keys) { [weak self] typed in self?.send(typed) } hide: {
+  // A key of the row commits what is being composed first, as tapping away from a text field does.
+  private lazy var row = KeyRow(keys: keys) { [weak self] typed in
+    self?.commitComposing()
+    self?.send(typed)
+  } hide: {
     [weak self] in _ = self?.resignFirstResponder()
   }
+  /** What an input method is composing, with its selection, in UTF-16 units of the text. */
+  private var composing: (text: String, selection: NSRange)?
   private let tap = UITapGestureRecognizer()
   /**
    * True only while a tap raises the keyboard, which nothing else does. A screen that leaves gives
@@ -95,6 +108,7 @@ public final class KeyInputView: UIView, UIKeyInput {
   public override func resignFirstResponder() -> Bool {
     stopRepeat()
     handled.removeAll()
+    commitComposing()
     let resigned = super.resignFirstResponder()
     if resigned { onFocus?(false) }
     return resigned
@@ -115,13 +129,169 @@ public final class KeyInputView: UIView, UIKeyInput {
   // Always true, so Delete reaches the terminal with nothing typed here.
   public var hasText: Bool { true }
 
+  // Text that replaces what is being composed is its commit; other text is typed.
   public func insertText(_ text: String) {
-    send(keys.typeText(text: text))
+    guard composing != nil else { return send(keys.typeText(text: text)) }
+    compose(nil)
+    if !text.isEmpty { send(keys.commit(text: text)) }
   }
 
   public func deleteBackward() {
-    send(keys.press(key: .backspace))
+    guard case let (text, selection)? = composing else { return send(keys.press(key: .backspace)) }
+    let characters = text as NSString
+    let range =
+      selection.length > 0 || selection.location == 0
+      ? selection
+      : characters.rangeOfComposedCharacterSequence(at: selection.location - 1)
+    let rest = characters.replacingCharacters(in: range, with: "")
+    compose(rest.isEmpty ? nil : (rest, NSRange(location: range.location, length: 0)))
   }
+
+  // MARK: Composing
+
+  /** Shows `next` as what is being composed, or nothing. */
+  private func compose(_ next: (text: String, selection: NSRange)?) {
+    composing = next
+    onComposing?(next.map { Composing(text: $0.text, caret: $0.selection.upperBound) })
+  }
+
+  /**
+   * Sends what is being composed as committed, as when the keys go elsewhere, and tells the
+   * keyboard, which otherwise goes on composing it.
+   */
+  private func commitComposing() {
+    guard let text = composing?.text else { return }
+    inputDelegate?.textWillChange(self)
+    inputDelegate?.selectionWillChange(self)
+    compose(nil)
+    inputDelegate?.selectionDidChange(self)
+    inputDelegate?.textDidChange(self)
+    send(keys.commit(text: text))
+  }
+
+  // The text an input method marks replaces what it marked before, and stays here.
+  public func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+    let text = markedText ?? ""
+    guard !text.isEmpty else { return compose(nil) }
+    compose((text, clamped(selectedRange, in: text)))
+  }
+
+  public func unmarkText() {
+    guard let text = composing?.text else { return }
+    compose(nil)
+    send(keys.commit(text: text))
+  }
+
+  /** The document the input method sees: only what it is composing. */
+  private var document: String { composing?.text ?? "" }
+
+  private func clamped(_ range: NSRange, in text: String) -> NSRange {
+    let length = (text as NSString).length
+    let start = min(max(0, range.location), length)
+    return NSRange(location: start, length: min(max(0, range.length), length - start))
+  }
+
+  public var markedTextRange: UITextRange? {
+    composing.map { ComposingRange(NSRange(location: 0, length: ($0.text as NSString).length)) }
+  }
+  public var markedTextStyle: [NSAttributedString.Key: Any]?
+
+  public var selectedTextRange: UITextRange? {
+    get { ComposingRange(composing?.selection ?? NSRange(location: 0, length: 0)) }
+    set {
+      guard let range = newValue as? ComposingRange, let text = composing?.text else { return }
+      compose((text, clamped(range.range, in: text)))
+    }
+  }
+
+  public weak var inputDelegate: UITextInputDelegate?
+  public lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
+  public var textInputView: UIView { self }
+
+  public var beginningOfDocument: UITextPosition { ComposingPosition(0) }
+  public var endOfDocument: UITextPosition { ComposingPosition((document as NSString).length) }
+
+  public func text(in range: UITextRange) -> String? {
+    guard let range = range as? ComposingRange else { return nil }
+    return (document as NSString).substring(with: clamped(range.range, in: document))
+  }
+
+  // Dictation and the keyboard's replacements: within what is being composed they compose, and
+  // with nothing composed they type.
+  public func replace(_ range: UITextRange, withText text: String) {
+    guard let current = composing?.text, let range = range as? ComposingRange else {
+      return insertText(text)
+    }
+    let replaced = clamped(range.range, in: current)
+    let next = (current as NSString).replacingCharacters(in: replaced, with: text)
+    let caret = NSRange(location: replaced.location + (text as NSString).length, length: 0)
+    compose(next.isEmpty ? nil : (next, caret))
+  }
+
+  public func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition)
+    -> UITextRange?
+  {
+    guard let from = fromPosition as? ComposingPosition, let to = toPosition as? ComposingPosition
+    else { return nil }
+    let start = min(from.offset, to.offset)
+    return ComposingRange(NSRange(location: start, length: abs(to.offset - from.offset)))
+  }
+
+  public func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
+    guard let position = position as? ComposingPosition else { return nil }
+    let next = position.offset + offset
+    return next < 0 || next > (document as NSString).length ? nil : ComposingPosition(next)
+  }
+
+  public func position(
+    from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int
+  ) -> UITextPosition? {
+    switch direction {
+    case .left, .up: self.position(from: position, offset: -offset)
+    default: self.position(from: position, offset: offset)
+    }
+  }
+
+  public func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
+    let a = (position as? ComposingPosition)?.offset ?? 0
+    let b = (other as? ComposingPosition)?.offset ?? 0
+    return a < b ? .orderedAscending : a > b ? .orderedDescending : .orderedSame
+  }
+
+  public func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int {
+    ((toPosition as? ComposingPosition)?.offset ?? 0) - ((from as? ComposingPosition)?.offset ?? 0)
+  }
+
+  public func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection)
+    -> UITextPosition?
+  {
+    direction == .left || direction == .up ? range.start : range.end
+  }
+
+  public func characterRange(
+    byExtending position: UITextPosition, in direction: UITextLayoutDirection
+  ) -> UITextRange? {
+    guard let next = self.position(from: position, in: direction, offset: 1) else { return nil }
+    return textRange(from: position, to: next)
+  }
+
+  public func baseWritingDirection(
+    for position: UITextPosition, in direction: UITextStorageDirection
+  ) -> NSWritingDirection { .natural }
+
+  public func setBaseWritingDirection(
+    _ writingDirection: NSWritingDirection, for range: UITextRange
+  ) {}
+
+  // The input method's candidates show by the terminal's cursor, where the composed text shows.
+  public func firstRect(for range: UITextRange) -> CGRect { cursorRect() }
+  public func caretRect(for position: UITextPosition) -> CGRect { cursorRect() }
+  public func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
+  public func closestPosition(to point: CGPoint) -> UITextPosition? { endOfDocument }
+  public func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? {
+    range.end
+  }
+  public func characterRange(at point: CGPoint) -> UITextRange? { nil }
 
   // MARK: A hardware keyboard
 
@@ -132,6 +302,7 @@ public final class KeyInputView: UIView, UIKeyInput {
 
   public override func paste(_ sender: Any?) {
     guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
+    commitComposing()
     send(keys.paste(text: text))
   }
 
@@ -142,6 +313,8 @@ public final class KeyInputView: UIView, UIKeyInput {
    */
   public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     observe(event)
+    // While an input method composes, Return, Delete, the arrows and Escape are its own.
+    if composing != nil { return super.pressesBegan(presses, with: event) }
     var rest = Set<UIPress>()
     for press in presses {
       guard let key = press.key, let typed = Self.typed(for: key, with: key.modifierFlags) else {
@@ -293,4 +466,31 @@ public final class KeyInputView: UIView, UIKeyInput {
   public var inlinePredictionType = UITextInlinePredictionType.no
   public var keyboardType = UIKeyboardType.default
   public var returnKeyType = UIReturnKeyType.default
+}
+
+/** What an input method is composing, and where its caret is in it, in UTF-16 units. */
+public struct Composing: Equatable {
+  public let text: String
+  public let caret: Int
+}
+
+/** A place in what is being composed, in UTF-16 units. */
+private final class ComposingPosition: UITextPosition {
+  let offset: Int
+
+  init(_ offset: Int) {
+    self.offset = offset
+  }
+}
+
+private final class ComposingRange: UITextRange {
+  let range: NSRange
+
+  init(_ range: NSRange) {
+    self.range = range
+  }
+
+  override var start: UITextPosition { ComposingPosition(range.location) }
+  override var end: UITextPosition { ComposingPosition(range.upperBound) }
+  override var isEmpty: Bool { range.length == 0 }
 }

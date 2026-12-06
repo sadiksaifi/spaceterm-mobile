@@ -20,7 +20,9 @@ final class TerminalView: ExpoView {
   var paneId = ""
   var style: TerminalStyle? {
     didSet {
-      if let style, style != oldValue { terminal?.setStyle(style: style) }
+      guard let style, style != oldValue else { return }
+      terminal?.setStyle(style: style)
+      canvas.foreground = style.foreground << 8 | 0xff
     }
   }
   var fontSize: CGFloat = 13 {
@@ -180,6 +182,8 @@ final class TerminalView: ExpoView {
       canvas.restartBlink()
     }
     input.onFocus = { [weak self] _ in self?.syncBlink() }
+    input.onComposing = { [weak self] composing in self?.canvas.composing = composing }
+    input.cursorRect = { [weak self] in self?.cursorRect() ?? .zero }
     input.takesTap = { [weak self] in !(self?.tapTaken ?? false) }
     addSubview(input)
     // Over the lines and the view that takes their taps, above the keyboard as the key row is,
@@ -263,6 +267,14 @@ final class TerminalView: ExpoView {
   @objc private func syncBlink() {
     canvas.blinks = window != nil && appActive && !UIAccessibility.isReduceMotionEnabled
     canvas.cursorBlinks = input.isFirstResponder
+  }
+
+  /** The cursor's cell, in the view's coordinates, or the grid's top-left without a cursor. */
+  private func cursorRect() -> CGRect {
+    let rect = canvas.cursorRect() ?? CGRect(
+      x: canvas.inset.left, y: canvas.inset.top, width: canvas.metrics.width,
+      height: canvas.rowHeight)
+    return canvas.convert(rect, to: self)
   }
 
   /** Sends the program a touch at `point`, in the view's coordinates, as its mouse. */

@@ -214,6 +214,16 @@ impl KeyInput {
         let modes = self.lock().modes;
         Typed::paste(&text, modes)
     }
+
+    /// Text an input method composed and committed, as Desktop sends it: exactly its characters,
+    /// with no modifiers and not as a paste. It leaves the modifiers as they are.
+    pub fn commit(&self, text: String) -> Arc<Typed> {
+        let modes = self.lock().modes;
+        Arc::new(Typed {
+            typing: Typing::Commit(text),
+            modes,
+        })
+    }
 }
 
 /// What one key, typed text or paste comes to. A terminal sends it as key events, which its
@@ -230,6 +240,8 @@ enum Typing {
     Keys(Vec<Stroke>),
     /// Text to paste, with only the control characters a paste keeps: see `clean_paste`.
     Paste(String),
+    /// An input method's committed text.
+    Commit(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +273,7 @@ impl Typed {
             Typing::Paste(text) if self.modes.bracketed_paste => {
                 format!("{PASTE_START}{text}{PASTE_END}").into_bytes()
             }
-            Typing::Paste(text) => text.clone().into_bytes(),
+            Typing::Paste(text) | Typing::Commit(text) => text.clone().into_bytes(),
         }
     }
 }
@@ -292,6 +304,7 @@ impl Typed {
                     .collect(),
             ),
             Typing::Paste(text) => Wire::Paste(text.clone()),
+            Typing::Commit(text) => Wire::Keys(commit_keys(text)),
         }
     }
 }
@@ -509,6 +522,25 @@ fn text_event(text: String) -> pane::Key {
         text: Some(text),
         ..key_event(0, "text-input", 0)
     }
+}
+
+/// Committed text as Desktop's input method sends it: text events of at most the bytes one key
+/// carries, split between characters.
+fn commit_keys(text: &str) -> Vec<pane::Key> {
+    let mut keys = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(pane::MAX_KEY_TEXT_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        keys.push(pane::Key {
+            text: Some(rest[..end].to_owned()),
+            ..key_event(0, "input-method-commit", 0)
+        });
+        rest = &rest[end..];
+    }
+    keys
 }
 
 /// The key events for one stroke.
@@ -873,6 +905,37 @@ mod tests {
             events(&keys.type_text("a".into())),
             [(20, "a".to_owned(), Some("A".to_owned()), 1)]
         );
+    }
+
+    #[test]
+    fn committed_text_goes_exactly_as_typed_and_leaves_the_modifiers_on() {
+        let keys = KeyInput::new();
+        keys.set_modes(Modes {
+            bracketed_paste: true,
+            ..Modes::default()
+        });
+        keys.tap(Modifier::Control);
+        let committed = keys.commit("日本語".into());
+        assert_eq!(committed.bytes(), "日本語".as_bytes());
+        assert_eq!(
+            events(&committed),
+            [(0, "input-method-commit".into(), Some("日本語".into()), 0)]
+        );
+        // Control waits for the next key, as it does through a paste.
+        assert_eq!(keys.latches().control, Latch::On);
+
+        // A commit longer than one key carries goes as several, split between characters.
+        let long = "語".repeat(pane::MAX_KEY_TEXT_BYTES);
+        let texts: Vec<_> = events(&keys.commit(long.clone()))
+            .into_iter()
+            .map(|(_, _, text, _)| text.unwrap())
+            .collect();
+        assert!(
+            texts
+                .iter()
+                .all(|text| text.len() <= pane::MAX_KEY_TEXT_BYTES)
+        );
+        assert_eq!(texts.concat(), long);
     }
 
     #[test]

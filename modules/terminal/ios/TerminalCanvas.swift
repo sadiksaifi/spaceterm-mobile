@@ -1,4 +1,5 @@
 import CoreText
+import KeyRow
 import Libspaceterm
 import UIKit
 
@@ -111,6 +112,30 @@ final class TerminalCanvas: UIView {
   /** Each half of a blink, as on Desktop. */
   private static let blinkInterval: TimeInterval = 0.6
 
+  /**
+   * What an input method is composing, drawn over the lines from the cursor's cell as Desktop
+   * draws it: underlined on the background, wrapping at the grid's edge, with a thin caret.
+   */
+  var composing: Composing? {
+    didSet {
+      guard composing != oldValue else { return }
+      composingLayer.isHidden = composing == nil
+      composingLayer.setNeedsDisplay()
+      placeRows()
+    }
+  }
+  /** The theme's text color, `0xRRGGBBAA`, which composed text takes. */
+  var foreground: UInt32 = 0xffff_ffff {
+    didSet { if foreground != oldValue { composingLayer.setNeedsDisplay() } }
+  }
+  private lazy var composingLayer: ComposingLayer = {
+    let layer = ComposingLayer(canvas: self)
+    layer.isHidden = true
+    layer.zPosition = 1
+    fading.addSublayer(layer)
+    return layer
+  }()
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     isOpaque = false
@@ -182,6 +207,15 @@ final class TerminalCanvas: UIView {
     return (Float(max(0, column)), Float(max(0, row)))
   }
 
+  /** The cursor's cell where the lines are now, or `nil` without a cursor. */
+  func cursorRect() -> CGRect? {
+    guard let cursor = screen?.cursor else { return nil }
+    let y = inset.top + CGFloat(Double(cursor.line) - top) * rowHeight
+    return CGRect(
+      x: inset.left + CGFloat(cursor.column) * metrics.width, y: y,
+      width: CGFloat(max(1, cursor.width)) * metrics.width, height: rowHeight)
+  }
+
   /** Shows the lines from `top`, the line at the view's top, fractions included. */
   func scroll(to top: Double) {
     guard top != self.top else { return }
@@ -199,6 +233,7 @@ final class TerminalCanvas: UIView {
       rows = [:]
       spare = []
       blinkingLines = []
+      composingLayer.isHidden = true
       syncBlink()
       return
     }
@@ -241,6 +276,12 @@ final class TerminalCanvas: UIView {
         row.text.contains { $0.blinking } || row.lines.contains { $0.blinking } ? line : nil
       })
     syncBlink()
+    // Composed text starts at the cursor, on the background.
+    if composing != nil, previous?.cursor != next.cursor || previous?.background != next.background
+      || previous?.columns != next.columns
+    {
+      composingLayer.setNeedsDisplay()
+    }
     placeRows()
   }
 
@@ -288,6 +329,7 @@ final class TerminalCanvas: UIView {
   private func relayout() {
     placeRows()
     rows.values.forEach { $0.setNeedsDisplay() }
+    composingLayer.setNeedsDisplay()
     setNeedsLayout()
   }
 
@@ -316,7 +358,97 @@ final class TerminalCanvas: UIView {
         x: 0, y: inset.top + pixel(Double(line) * height - offset), width: bounds.width,
         height: reach)
     }
+    if let composing, let cursor = screen?.cursor {
+      let lines = composedLayout(composing, from: cursor).lines
+      composingLayer.contentsScale = scale
+      composingLayer.frame = CGRect(
+        x: 0, y: inset.top + pixel(Double(cursor.line) * height - offset), width: bounds.width,
+        height: CGFloat(lines) * rowHeight)
+      composingLayer.isHidden = false
+    } else {
+      composingLayer.isHidden = true
+    }
     CATransaction.commit()
+  }
+
+  /**
+   * Where each character of `composing` goes, from the cursor's cell: its row from the cursor's
+   * and its column, wrapping at the grid's edge as Desktop's do, with the caret's cell and the
+   * rows it takes.
+   */
+  private func composedLayout(_ composing: Composing, from cursor: TerminalCursor) -> (
+    cells: [(text: String, row: Int, column: Int, width: Int)], caret: (row: Int, column: Int),
+    lines: Int
+  ) {
+    let columns = max(1, Int(screen?.columns ?? 1))
+    var row = 0
+    var column = min(Int(cursor.column), columns - 1)
+    var offset = 0
+    var caret: (row: Int, column: Int)? = composing.caret == 0 ? (row, column) : nil
+    var cells: [(String, Int, Int, Int)] = []
+    for character in composing.text {
+      let width = min(columns, Self.columns(of: character))
+      if column + width > columns {
+        row += 1
+        column = 0
+      }
+      if caret == nil, composing.caret <= offset { caret = (row, column) }
+      cells.append((String(character), row, column, width))
+      column += width
+      offset += character.utf16.count
+      if caret == nil, composing.caret <= offset { caret = (row, column) }
+    }
+    let end = caret ?? (row, column)
+    return (cells, end, max(row, end.row) + 1)
+  }
+
+  /** The cells a character takes: two for East Asian wide characters and emoji, as a terminal
+   * gives them, otherwise one. */
+  private static func columns(of character: Character) -> Int {
+    guard let scalar = character.unicodeScalars.first else { return 1 }
+    let emoji = character.unicodeScalars.contains { $0.value == 0xfe0f }
+    if scalar.properties.isEmojiPresentation || emoji { return 2 }
+    switch scalar.value {
+    case 0x1100...0x115f, 0x2e80...0x303e, 0x3041...0x33ff, 0x3400...0x4dbf, 0x4e00...0x9fff,
+      0xa000...0xa4cf, 0xac00...0xd7a3, 0xf900...0xfaff, 0xfe30...0xfe4f, 0xff00...0xff60,
+      0xffe0...0xffe6, 0x20000...0x3fffd:
+      return 2
+    default: return 1
+    }
+  }
+
+  /** Draws what is being composed into its layer's `context`, from the cursor's row. */
+  fileprivate func drawComposing(scale: CGFloat, in context: CGContext) {
+    guard let composing, let screen, let cursor = screen.cursor else { return }
+    let layout = composedLayout(composing, from: cursor)
+    let cell = metrics
+    let height = rowHeight
+    let pixel = { (x: CGFloat) in (x * scale).rounded() / scale }
+    let x = { (column: Int) in pixel(self.inset.left + CGFloat(column) * cell.width) }
+    let thickness = max(1, (cell.height / 16).rounded())
+    let baseline = self.baseline
+    context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+    for drawn in layout.cells {
+      let top = CGFloat(drawn.row) * height
+      let rect = CGRect(
+        x: x(drawn.column), y: top, width: x(drawn.column + drawn.width) - x(drawn.column),
+        height: height)
+      context.setFillColor(cgColor(screen.background))
+      context.fill(rect)
+      draw(
+        drawn.text, at: rect.minX, perCell: false, color: foreground, font: cell.regular,
+        in: context, baseline: top + baseline)
+      context.setFillColor(cgColor(foreground))
+      context.fill(
+        CGRect(
+          x: rect.minX, y: top + min(baseline + thickness, height - thickness * 3),
+          width: rect.width, height: thickness))
+    }
+    context.setFillColor(cgColor(cursor.color))
+    context.fill(
+      CGRect(
+        x: x(layout.caret.column), y: CGFloat(layout.caret.row) * height, width: thickness,
+        height: height))
   }
 
   /** The text's baseline in a row: the font's, centered in the stretched row on whole points. */
@@ -472,10 +604,10 @@ final class TerminalCanvas: UIView {
    */
   private func draw(
     _ text: String, at x: CGFloat, perCell: Bool, color: UInt32, font: CTFont,
-    in context: CGContext
+    in context: CGContext, baseline: CGFloat? = nil
   ) {
     guard !text.isEmpty else { return }
-    let baseline = self.baseline
+    let baseline = baseline ?? self.baseline
     let fill = cgColor(color)
     guard perCell else {
       return drawShaped(text, at: CGPoint(x: x, y: baseline), font: font, color: fill, in: context)
@@ -545,6 +677,33 @@ private final class RowLayer: CALayer {
 
   override func draw(in context: CGContext) {
     canvas?.draw(line: line, height: bounds.height, scale: contentsScale, in: context)
+  }
+}
+
+/** What an input method is composing, over the lines. */
+private final class ComposingLayer: CALayer {
+  weak var canvas: TerminalCanvas?
+
+  init(canvas: TerminalCanvas) {
+    self.canvas = canvas
+    super.init()
+    isOpaque = false
+    needsDisplayOnBoundsChange = true
+  }
+
+  override init(layer: Any) {
+    canvas = (layer as? ComposingLayer)?.canvas
+    super.init(layer: layer)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
+
+  override func action(forKey event: String) -> (any CAAction)? { nil }
+
+  override func draw(in context: CGContext) {
+    canvas?.drawComposing(scale: contentsScale, in: context)
   }
 }
 

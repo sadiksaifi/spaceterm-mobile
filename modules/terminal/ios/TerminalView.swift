@@ -369,9 +369,11 @@ final class TerminalView: ExpoView {
     }
     close()
     // A Machine this device has not paired, as in a build that fakes its Machines, opens none.
+    // The Machine sends screens as often as this display shows them, 120 a second on ProMotion.
+    let frames = window?.screen.maximumFramesPerSecond ?? 60
     terminal = try? sharedMachines.openTerminal(
       machineId: machineId, workspaceId: workspaceId, paneId: paneId, size: size, style: style,
-      listener: events)
+      maxFramesPerSecond: UInt32(max(0, frames)), listener: events)
     opened = pane
     terminal?.setClipboard(access: clipboard)
     if UIApplication.shared.applicationState == .background { appHidden() }

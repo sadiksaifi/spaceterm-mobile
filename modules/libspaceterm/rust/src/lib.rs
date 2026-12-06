@@ -695,9 +695,11 @@ impl Machines {
             .collect()
     }
 
-    /// Opens a live terminal on a Pane of a paired Machine, drawn at `size` with `style`. It
-    /// claims the Pane once the Machine is connected, and claims it again after the connection
-    /// comes back, until `PaneTerminal::close`.
+    /// Opens a live terminal on a Pane of a paired Machine, drawn at `size` with `style` on a
+    /// display that refreshes at most `max_frames_per_second` times a second. It claims the Pane
+    /// once the Machine is connected, and claims it again after the connection comes back, until
+    /// `PaneTerminal::close`.
+    #[allow(clippy::too_many_arguments)]
     pub fn open_terminal(
         &self,
         machine_id: String,
@@ -705,6 +707,7 @@ impl Machines {
         pane_id: String,
         size: TerminalSize,
         style: TerminalStyle,
+        max_frames_per_second: u32,
         listener: Arc<dyn TerminalListener>,
     ) -> Result<Arc<PaneTerminal>, MachinesError> {
         let route = self.known(&machine_id)?;
@@ -726,6 +729,7 @@ impl Machines {
             target,
             size,
             style,
+            max_frames_per_second,
             listener,
             revisions,
         ))

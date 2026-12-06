@@ -48,8 +48,6 @@ const CLAIM_WAIT: Duration = Duration::from_secs(10);
 /// How long the terminal waits before it tries again a claim that got no answer, unless the
 /// Machine's connection changes first.
 const RETRY: Duration = Duration::from_secs(2);
-/// The frame rate the terminal asks for: the lowest a client may.
-const FRAME_RATE: u8 = limits::FRAME_RATES[0];
 /// How long after a paste is sent its confirmation stays open. The Machine drops a paste nobody
 /// answers 30 seconds after it receives it, and says nothing; this ends the question first.
 const PASTE_ANSWERABLE: Duration = Duration::from_secs(29);
@@ -338,7 +336,7 @@ impl PaneTerminal {
         if hidden {
             view.focus(&channel, FocusTarget::Unfocused);
         }
-        let _ = channel.view(visible, FRAME_RATE);
+        let _ = channel.view(visible, view.frame_rate);
         if shown {
             view.focus(&channel, FocusTarget::Terminal);
             if let Ok(number) = channel.channel() {
@@ -448,7 +446,8 @@ pub(crate) struct Target {
     pub(crate) pane: Id,
 }
 
-/// Opens a live terminal on `target`. `revisions` hears of each new Inventory.
+/// Opens a live terminal on `target`. `revisions` hears of each new Inventory. `display` is the
+/// fastest the device's display refreshes, in frames per second.
 pub(crate) fn open(
     connections: DirectConnections,
     Target {
@@ -458,6 +457,7 @@ pub(crate) fn open(
     }: Target,
     size: TerminalSize,
     style: TerminalStyle,
+    display: u32,
     listener: Arc<dyn TerminalListener>,
     revisions: async_channel::Receiver<()>,
 ) -> Arc<PaneTerminal> {
@@ -482,6 +482,7 @@ pub(crate) fn open(
             size: pane_size(size).unwrap_or(fallback),
             style: presentation(&style),
             styles: 0,
+            frame_rate: frame_rate(display),
             visible: true,
             focus: 0,
             channel: None,
@@ -538,6 +539,8 @@ struct View {
     style: PresentationStyle,
     /// Counts the platform's changes to `style`.
     styles: u64,
+    /// The most screens a second the Machine sends: see `frame_rate`.
+    frame_rate: u8,
     visible: bool,
     /// The focus generation of `channel`, which every Input on it carries: one more with each
     /// change of focus, as the Machine takes only a later one and discards input of an earlier one.
@@ -991,7 +994,7 @@ fn live(
         } else {
             FocusTarget::Unfocused
         };
-        if channel.view(view.visible, FRAME_RATE).is_err() || !view.focus(&channel, target) {
+        if channel.view(view.visible, view.frame_rate).is_err() || !view.focus(&channel, target) {
             return Release::Reclaim;
         }
         if view.styles != claimed.1
@@ -1344,6 +1347,16 @@ pub(crate) fn attachment_generation(directory: &std::path::Path, now: u64) -> u6
         generation.to_string().as_bytes(),
     );
     generation
+}
+
+/// The frame rate the terminal asks for on a display that refreshes `display` times a second: the
+/// fastest a client may ask for that the display shows, as Desktop asks for its fastest display's.
+fn frame_rate(display: u32) -> u8 {
+    limits::FRAME_RATES
+        .into_iter()
+        .filter(|rate| u32::from(*rate) <= display)
+        .max()
+        .unwrap_or(limits::FRAME_RATES[0])
 }
 
 /// `size` within the grid budget, or `None` when it has no room for a terminal.

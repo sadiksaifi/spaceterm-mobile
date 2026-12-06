@@ -293,7 +293,8 @@ export default function PaneRoute() {
       ) : leaving ? (
         <CanvasScreen session={session} />
       ) : last === undefined ? null : (
-        <PaneScreen session={session} pane={last} kept={lastRead} live keys={swipes} />
+        // Live only on top: the canvas or a Pane screen that takes its place claims the Pane then.
+        <PaneScreen session={session} pane={last} kept={lastRead} live={focused} keys={swipes} />
       )}
     </PaneSwipe>
   );

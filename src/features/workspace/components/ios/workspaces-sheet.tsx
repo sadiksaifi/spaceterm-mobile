@@ -71,7 +71,7 @@ import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
  * Group open. Picking a Workspace closes the sheet on it. Touch and hold a row for its menu. `alertsView` shows Rename and Kill over the sheet while it is open.
  * Search takes the sheet to full height, as the system's search in a sheet does, and New Workspace
  * turns into Cancel, which clears and leaves Search and brings the sheet back to the height it had.
- * Dragging the sheet down from Search cancels it too.
+ * Dragging the sheet down from Search cancels it and leaves the sheet at half height.
  */
 export function WorkspacesSheet({
   open,
@@ -174,8 +174,12 @@ export function WorkspacesSheet({
             onSelectionChange: (detent) => {
               if (detent !== "medium" && detent !== "large") return;
               if (!raised) setBrowsing(detent);
-              // Dragged down from Search.
-              else if (detent === "medium") cancel();
+              // Dragged down from Search: the sheet stays where the person left it. Expo moves the
+              // sheet only when the selection changes, so the selection follows it down.
+              else if (detent === "medium") {
+                setBrowsing("medium");
+                cancel();
+              }
             },
           }),
           presentationDragIndicator("visible"),

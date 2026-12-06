@@ -47,6 +47,9 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     view.alwaysBounceVertical = true
     view.contentInsetAdjustmentBehavior = .never
     view.backgroundColor = .clear
+    // The lines fade into the header with no surface or line of its own, so it takes no room
+    // from the terminal.
+    view.topEdgeEffect.style = .soft
     // Touches go to the views under it; its pan takes them on the terminal itself.
     view.isUserInteractionEnabled = false
   }

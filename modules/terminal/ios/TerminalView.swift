@@ -45,8 +45,9 @@ final class TerminalView: ExpoView {
   private let swipe = TerminalSwipe()
   private let selection = TextSelection()
   /**
-   * The last touch stopped a glide or came with a Selection, so it raises no keyboard, as a tap
-   * on a gliding list opens nothing and a tap away from selected text only clears it.
+   * The last touch stopped a glide, or came with a Selection or the edit menu, so it raises no
+   * keyboard, as a tap on a gliding list opens nothing and a tap away from selected text only
+   * clears it.
    */
   private var tapTaken = false
   private var terminal: PaneTerminal?
@@ -102,6 +103,7 @@ final class TerminalView: ExpoView {
       return scroll.view.frame.inset(
         by: UIEdgeInsets(top: inset.top, left: 0, bottom: inset.bottom, right: 0))
     }
+    selection.typing = { [weak self] in self?.input.isFirstResponder ?? false }
     selection.attach(to: self)
     // A drag that starts on a Selection's handle moves it, not the lines.
     scroller.panGestureRecognizer.require(toFail: selection.handlePan)
@@ -123,7 +125,7 @@ final class TerminalView: ExpoView {
     }
     swipe.onTouch = { [weak self] in
       guard let self else { return }
-      tapTaken = scroll.stop() || selection.active
+      tapTaken = scroll.stop() || selection.takesTap
       terminal?.touched()
     }
     swipe.attach(to: self)
@@ -213,10 +215,16 @@ final class TerminalView: ExpoView {
     text.refresh()
   }
 
-  // Copy copies the Selection, from the edit menu or Command-C.
+  // Copy copies the Selection, from the edit menu or Command-C. Paste from the edit menu sends
+  // the clipboard as Command-V does, so a paste that could run commands still asks first.
   override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
     if action == #selector(copy(_:)) { return selection.copied != nil }
+    if action == #selector(paste(_:)) { return UIPasteboard.general.hasStrings }
     return super.canPerformAction(action, withSender: sender)
+  }
+
+  override func paste(_ sender: Any?) {
+    input.paste(sender)
   }
 
   override func copy(_ sender: Any?) {

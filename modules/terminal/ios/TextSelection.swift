@@ -6,7 +6,9 @@ import UIKit
  * hold selects the word under it and a drag from there extends the Selection; a double tap selects
  * a word and a triple tap the logical line, wrapped rows included. The Selection's handles drag
  * its ends, and a drag near the top or bottom scrolls on. The system's magnifier follows the
- * finger, and the edit menu offers Copy once the finger lifts. A tap away clears the Selection.
+ * finger, and the edit menu offers Copy and Paste once the finger lifts. A tap away clears the
+ * Selection. As in iOS text, a touch and hold on no word, or a tap on the cursor while the
+ * keyboard is up, offers Paste.
  */
 final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInteractionDelegate {
   let text = TerminalText()
@@ -16,6 +18,8 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   var onAutoscroll: ((CGFloat) -> Void)?
   /** The area the lines show in, in the host's coordinates, where a drag scrolls near its edges. */
   var visible: () -> CGRect = { .zero }
+  /** Whether the keyboard is up, so the cursor is where typing and a paste go. */
+  var typing: () -> Bool = { false }
   /** The epoch the Selection's lines count in. */
   private var epoch: UInt64?
 
@@ -34,9 +38,9 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   /** Selects a word. A tap that would raise the keyboard waits for it, so the lines stay put. */
   private(set) lazy var doubleTap = tap(2, #selector(doubleTapped(_:)))
   private lazy var tripleTap = tap(3, #selector(tripleTapped(_:)))
-  /** Clears the Selection, once no double or triple tap is on its way. */
-  private lazy var clearTap: UITapGestureRecognizer = {
-    let tap = tap(1, #selector(cleared))
+  /** Clears the Selection or, on the cursor, offers Paste, once no double or triple tap comes. */
+  private lazy var singleTap: UITapGestureRecognizer = {
+    let tap = tap(1, #selector(tappedOnce(_:)))
     tap.require(toFail: doubleTap)
     tap.require(toFail: tripleTap)
     return tap
@@ -51,16 +55,25 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   private var grip = CGPoint.zero
   private var autoscroll: CADisplayLink?
   private var lastPoint = CGPoint.zero
+  /** The cursor's cell, where a tap offers Paste while the keyboard is up. */
+  private var cursor: TerminalPosition?
+  /** A touch and hold on no word, which offers Paste where it lifts. */
+  private var holdingBlank = false
+  /** Where the edit menu points when it offers only Paste, in the host's coordinates. */
+  private var pasteTarget: CGRect?
+  private var menuShown = false
 
   private enum End { case start, end }
 
   /** Whether there is a Selection. */
   var active: Bool { text.selection != nil }
+  /** Whether a tap now goes to the Selection or the edit menu, not to the keyboard. */
+  var takesTap: Bool { active || menuShown }
 
   /** Takes touches on `host`, the terminal's view. */
   func attach(to host: UIView) {
     self.host = host
-    for recognizer in [handlePan, hold, doubleTap, tripleTap, clearTap] as [UIGestureRecognizer] {
+    for recognizer in [handlePan, hold, doubleTap, tripleTap, singleTap] as [UIGestureRecognizer] {
       host.addGestureRecognizer(recognizer)
     }
     host.addInteraction(menu)
@@ -86,6 +99,7 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     let last = screen.place.screen + UInt64(screen.rows) - 1
     text.lines = min(screen.place.oldest, last)...last
     text.drawn = screen.first...(screen.first + UInt64(max(1, screen.lines.count)) - 1)
+    cursor = screen.cursor.map { text.position(line: $0.line, column: Int($0.column)) }
     text.refresh()
   }
 
@@ -122,8 +136,26 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     if selectAt(point, clicks: clicks) { showMenu() } else { clear() }
   }
 
-  @objc private func cleared() {
-    clear()
+  @objc private func tappedOnce(_ tap: UITapGestureRecognizer) {
+    if active { return clear() }
+    if menuShown { return menu.dismissMenu() }
+    guard let cursor else { return }
+    offerPaste(at: cellRect(cursor))
+  }
+
+  /** Whether `point`, in the text's coordinates, is on the cursor while the keyboard is up. */
+  private func onCursor(_ point: CGPoint) -> Bool {
+    guard typing(), let cursor else { return false }
+    // As wide as a finger, as iOS is with its insertion point.
+    let cell = cellRect(cursor)
+    let reach = (x: max(0, 44 - cell.width) / 2, y: max(0, 44 - cell.height) / 2)
+    return cell.insetBy(dx: -reach.x, dy: -reach.y).contains(point)
+  }
+
+  private func cellRect(_ position: TerminalPosition) -> CGRect {
+    CGRect(
+      x: text.x(of: position.column), y: text.y(of: position.line), width: text.cell.width,
+      height: text.cell.height)
   }
 
   /** Selects the word or line at `point`. Whether there was one. */
@@ -145,7 +177,12 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     switch hold.state {
     case .began:
       menu.dismissMenu()
-      guard selectAt(point, clicks: 2), let selection = text.selection else { return }
+      holdingBlank = false
+      guard selectAt(point, clicks: 2), let selection = text.selection else {
+        clear()
+        holdingBlank = true
+        return
+      }
       anchor = selection
       dragging = nil
       loupe = UITextLoupeSession.begin(at: point, fromSelectionWidgetView: nil, in: text)
@@ -154,7 +191,12 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
       lastPoint = hold.location(in: host)
       extend(to: point)
     default:
-      finishDrag()
+      if holdingBlank {
+        holdingBlank = false
+        if hold.state == .ended { offerPaste(at: cellRect(text.cell(at: point))) }
+      } else {
+        finishDrag()
+      }
     }
   }
 
@@ -273,14 +315,40 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   private func showMenu() {
     guard let selection = text.selection, let host else { return }
     let rect = text.firstRect(for: selection)
-    let point = text.convert(CGPoint(x: rect.midX, y: rect.minY), to: host)
+    present(at: text.convert(CGPoint(x: rect.midX, y: rect.minY), to: host))
+  }
+
+  /** Offers Paste over `cell`, in the text's coordinates, when there is text to paste. */
+  private func offerPaste(at cell: CGRect) {
+    guard let host, UIPasteboard.general.hasStrings else { return }
+    let target = text.convert(cell, to: host)
+    pasteTarget = target
+    present(at: CGPoint(x: target.midX, y: target.minY))
+  }
+
+  private func present(at point: CGPoint) {
     menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+  }
+
+  func editMenuInteraction(
+    _ interaction: UIEditMenuInteraction, willPresentMenuFor configuration: UIEditMenuConfiguration,
+    animator: any UIEditMenuInteractionAnimating
+  ) {
+    menuShown = true
+  }
+
+  func editMenuInteraction(
+    _ interaction: UIEditMenuInteraction, willDismissMenuFor configuration: UIEditMenuConfiguration,
+    animator: any UIEditMenuInteractionAnimating
+  ) {
+    menuShown = false
+    pasteTarget = nil
   }
 
   func editMenuInteraction(
     _ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration
   ) -> CGRect {
-    guard let selection = text.selection, let host else { return .null }
+    guard let selection = text.selection, let host else { return pasteTarget ?? .null }
     let rects = text.selectionRects(for: selection).map(\.rect)
     guard let first = rects.first else { return .null }
     return text.convert(rects.dropFirst().reduce(first) { $0.union($1) }, to: host)
@@ -295,8 +363,8 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
       dragging = end
       self.grip = grip
       return true
-    case clearTap:
-      return active
+    case singleTap:
+      return active || menuShown || onCursor(singleTap.location(in: text))
     default:
       return true
     }
@@ -308,7 +376,7 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   ) -> Bool {
     // A double tap selects a word and a third makes it the line, as in iOS text; the tap that
     // raises the keyboard still comes.
-    let taps: [UIGestureRecognizer] = [doubleTap, tripleTap, clearTap]
+    let taps: [UIGestureRecognizer] = [doubleTap, tripleTap, singleTap]
     return taps.contains(recognizer) && (taps.contains(other) || other is UITapGestureRecognizer)
   }
 }

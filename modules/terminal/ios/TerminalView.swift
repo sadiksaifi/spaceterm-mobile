@@ -56,6 +56,23 @@ final class TerminalView: ExpoView {
     input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     input.onTyped = { [weak self] typed in self?.terminal?.send(typed: typed) }
     addSubview(input)
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(appHidden), name: UIApplication.didEnterBackgroundNotification,
+      object: nil)
+    center.addObserver(
+      self, selector: #selector(appShown), name: UIApplication.willEnterForegroundNotification,
+      object: nil)
+  }
+
+  /** The app in the background shows nothing, so the terminal takes no screens. */
+  @objc private func appHidden() {
+    terminal?.setVisible(visible: false)
+  }
+
+  /** Back from the background, the terminal shows again, and the Session takes its size. */
+  @objc private func appShown() {
+    terminal?.setVisible(visible: true)
   }
 
   override func didMoveToWindow() {
@@ -84,6 +101,7 @@ final class TerminalView: ExpoView {
       machineId: machineId, workspaceId: workspaceId, paneId: paneId, size: size, style: style,
       listener: events)
     opened = pane
+    if UIApplication.shared.applicationState == .background { appHidden() }
   }
 
   private func close() {

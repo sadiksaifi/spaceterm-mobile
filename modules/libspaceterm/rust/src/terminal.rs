@@ -42,6 +42,9 @@ const RETRY: Duration = Duration::from_secs(2);
 const FOCUS: u64 = 1;
 /// The frame rate the terminal asks for: the lowest a client may.
 const FRAME_RATE: u8 = limits::FRAME_RATES[0];
+/// How long after a paste is sent its confirmation stays open. The Machine drops a paste nobody
+/// answers 30 seconds after it receives it, and says nothing; this ends the question first.
+const PASTE_ANSWERABLE: Duration = Duration::from_secs(29);
 /// Taken to submit a claim. A claim of a Pane takes it from an earlier claim of the Pane on the
 /// same connection, so claims go one at a time: see `claim`.
 static CLAIMS: Mutex<()> = Mutex::new(());
@@ -140,7 +143,13 @@ impl PaneTerminal {
                 channel.input(FOCUS, events).is_ok()
             }),
             Wire::Paste(text) if text.is_empty() || text.len() > limits::MAX_PASTE_BYTES => true,
-            Wire::Paste(text) => channel.paste(FOCUS, &text).is_ok(),
+            Wire::Paste(text) => {
+                let pasted = channel.paste(FOCUS, &text).is_ok();
+                if pasted {
+                    view.pasted = Some(Instant::now());
+                }
+                pasted
+            }
         };
         if !sent {
             view.forget_unsent();
@@ -173,35 +182,48 @@ impl PaneTerminal {
         }
     }
 
-    /// Whether the terminal shows. A hidden terminal receives no screens.
+    /// Whether the terminal shows. A hidden terminal receives no screens. One shown again, as when
+    /// the app comes back, makes this device the Active Client, as bringing a window forward does.
     pub fn set_visible(&self, visible: bool) {
         let mut view = self.shared.lock();
+        let shown = visible && !view.visible;
         view.visible = visible;
         if let Some(channel) = &view.channel {
             let _ = channel.view(visible, FRAME_RATE);
+            if shown && let Ok(number) = channel.channel() {
+                let _ = channel.request(Operation::Activate { channel: number });
+            }
         }
     }
 
     /// The paste waiting for the person, if any.
     pub fn paste_request(&self) -> Option<PasteRequest> {
-        self.shared.lock().paste.map(|(id, paste)| PasteRequest {
-            id,
-            lines: paste.line_count,
-            bytes: paste.byte_len,
-            risky: paste.control_bytes || paste.closing_fence,
-        })
+        self.shared
+            .lock()
+            .paste
+            .map(|Asked { id, paste, .. }| PasteRequest {
+                id,
+                lines: paste.line_count,
+                bytes: paste.byte_len,
+                risky: paste.control_bytes || paste.closing_fence,
+            })
     }
 
     /// Pastes the paste request `id` named, or drops it. A request that is no longer the one
     /// waiting, as one whose channel was lost, is gone already.
     pub fn resolve_paste(&self, id: u64, confirm: bool) {
         let mut view = self.shared.lock();
-        if view.paste.is_none_or(|(waiting, _)| waiting != id) {
+        if view.paste.is_none_or(|asked| asked.id != id) {
             return;
         }
-        let (Some((_, paste)), Some(channel)) = (view.paste.take(), &view.channel) else {
+        let (Some(Asked { paste, expires, .. }), Some(channel)) =
+            (view.paste.take(), &view.channel)
+        else {
             return;
         };
+        if Instant::now() >= expires {
+            return;
+        }
         let resolve = InputEvent::ResolvePaste {
             id: paste.id,
             confirm,
@@ -268,6 +290,7 @@ pub(crate) fn open(
             channel: None,
             link: None,
             sent: None,
+            pasted: None,
             paste: None,
             asks: 0,
             screen: None,
@@ -318,11 +341,22 @@ struct View {
     link: Option<CoreLink>,
     /// The size `channel` was last sent.
     sent: Option<PaneSize>,
+    /// When `channel` last sent a paste.
+    pasted: Option<Instant>,
     /// The paste `channel`'s Machine holds for the person to confirm, numbered by `asks`.
-    paste: Option<(u64, PasteConfirmation)>,
+    paste: Option<Asked>,
     asks: u64,
     screen: Option<TerminalScreen>,
     state: TerminalState,
+}
+
+/// A paste the Machine holds for the person to confirm.
+#[derive(Clone, Copy)]
+struct Asked {
+    id: u64,
+    paste: PasteConfirmation,
+    /// When the Machine may have dropped it.
+    expires: Instant,
 }
 
 impl View {
@@ -621,6 +655,9 @@ fn live(
         // Under the lock, so no change from the platform falls between what the channel was told
         // and the channel being there to tell.
         let mut view = shared.lock();
+        // There before anything is sent, so a send that fails leaves its input for `retire`.
+        view.channel = Some(Arc::clone(&channel));
+        view.link = Some(link.clone());
         // Focus comes first: input outside the channel's focus generation is discarded.
         if channel.view(view.visible, FRAME_RATE).is_err()
             || channel
@@ -637,15 +674,17 @@ fn live(
                 style: view.style.clone(),
             });
         }
-        view.channel = Some(Arc::clone(&channel));
-        view.link = Some(link.clone());
         view.sent = Some(claimed.0);
         view.sync_size();
     }
     shared.set_state(TerminalState::Live);
     let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
     loop {
-        let event = match shared.inbox.next(Duration::from_secs(3600)) {
+        let expires = expire_paste(shared);
+        let wait = expires.map_or(Duration::from_secs(3600), |expires| {
+            expires.saturating_duration_since(Instant::now())
+        });
+        let event = match shared.inbox.next(wait) {
             Some(Event::Channel(number, event)) if number == claim => event,
             Some(Event::Stop) => return Release::Done,
             Some(Event::Changed | Event::Channel(..)) | None => continue,
@@ -685,7 +724,12 @@ fn live(
                 {
                     let mut view = shared.lock();
                     view.asks += 1;
-                    view.paste = Some((view.asks, paste));
+                    let sent = view.pasted.unwrap_or_else(Instant::now);
+                    view.paste = Some(Asked {
+                        id: view.asks,
+                        paste,
+                        expires: sent + PASTE_ANSWERABLE,
+                    });
                 }
                 if !shared.stopped() {
                     shared.listener.paste_requested();
@@ -698,6 +742,23 @@ fn live(
             }
         }
     }
+}
+
+/// Drops the waiting paste once the Machine may have, and tells the platform. Returns when the
+/// paste still waiting expires.
+fn expire_paste(shared: &Shared) -> Option<Instant> {
+    {
+        let mut view = shared.lock();
+        let expires = view.paste.as_ref()?.expires;
+        if Instant::now() < expires {
+            return Some(expires);
+        }
+        view.paste = None;
+    }
+    if !shared.stopped() {
+        shared.listener.paste_requested();
+    }
+    None
 }
 
 /// Answers a program's request this device does not carry out: reading or writing the clipboard,

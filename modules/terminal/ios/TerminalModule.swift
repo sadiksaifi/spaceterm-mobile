@@ -14,7 +14,7 @@ public class TerminalModule: Module {
       Prop("fontSize") { (view: TerminalView, size: Double) in view.fontSize = CGFloat(size) }
       Prop("inset") { (view: TerminalView, inset: TerminalInset) in
         view.gap = CGFloat(inset.vertical)
-        view.header = CGFloat(inset.top)
+        view.fade = CGFloat(inset.top + inset.lead)
         view.inset = UIEdgeInsets(
           top: CGFloat(inset.top + inset.lead), left: CGFloat(inset.horizontal),
           bottom: CGFloat(inset.bottom + inset.vertical), right: CGFloat(inset.horizontal))

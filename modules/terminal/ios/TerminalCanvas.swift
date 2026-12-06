@@ -54,8 +54,8 @@ final class TerminalCanvas: UIView {
     didSet { relayout() }
   }
   /**
-   * Where the lines show whole from: they fade out above it, over `fadeHeight`, into the header
-   * that ends there. The system's scroll edge effect would reach past it, over the first line.
+   * Where the lines show whole from, the grid's top: they fade out above it, over `fadeHeight`,
+   * into the header. The system's scroll edge effect would reach past it, over the first line.
    */
   var fade: CGFloat = 0 {
     didSet { if fade != oldValue { setNeedsLayout() } }

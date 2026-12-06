@@ -21,20 +21,20 @@ export const TILE_TEXT: SnapshotText = {
 export const PANE_TEXT_SCALE = 1.5;
 
 /**
- * How far below the header a snapshot or terminal on the whole page starts its text on iOS: just
- * clear of it, as a phone leaves a terminal little room. A terminal's grid starts lower by the
- * room its whole rows leave.
+ * Where a snapshot or terminal on the whole page starts its text on iOS, from the header's lower
+ * edge: just under the header's controls, which end above that edge, as a phone leaves a terminal
+ * little room.
  */
-export const PAGE_TEXT_GAP = 4;
+export const PAGE_TEXT_GAP = -7;
 
 /** How far in from the screen's sides a snapshot or terminal on the whole page has its text on iOS. */
-export const PAGE_TEXT_SIDE = 10;
+export const PAGE_TEXT_SIDE = 0;
 
 /**
- * How far above the bar or the keyboard a terminal on the whole page ends its last whole row on
- * iOS: just clear of the controls there.
+ * How far above the bar or the keyboard a terminal on the whole page ends its rows on iOS at
+ * least, with room for the thumb on the controls there. The room whole rows leave adds to it.
  */
-export const PAGE_TEXT_ROOM = 4;
+export const PAGE_TEXT_ROOM = 18;
 
 /**
  * Where a snapshot on the whole page, drawn as `text` at `scale`, has its top-left corner on iOS,

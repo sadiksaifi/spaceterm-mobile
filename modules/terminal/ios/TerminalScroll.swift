@@ -62,11 +62,16 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   /** Whether the person is moving the view, or it glides or bounces on after them. */
   var moving: Bool { view.isTracking || view.isDragging || view.isDecelerating }
 
-  /** Stops a glide where it is. Whether one was gliding. */
-  func stop() -> Bool {
-    guard view.isDecelerating else { return false }
+  /**
+   * Whether the view glides on after a flick, or a touch has just caught it: a touch now stops it
+   * rather than tapping.
+   */
+  var gliding: Bool { view.isDecelerating || view.isDragging }
+
+  /** Stops a glide where it is. */
+  private func stop() {
+    guard view.isDecelerating else { return }
     view.setContentOffset(view.contentOffset, animated: false)
-    return true
   }
 
   /** Takes the terminal's latest screen. `nil` starts over, as for another terminal. */
@@ -247,17 +252,19 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
       pan.isEnabled = false
       pan.isEnabled = view.isScrollEnabled
     }
-    _ = stop()
+    stop()
   }
 }
 
 /**
  * A scroll view that moves only for vertical swipes, leaving horizontal ones to the gestures
- * around the terminal, such as the one that zooms out.
+ * around the terminal, such as the one that zooms out. A touch on a glide catches it as the touch
+ * lands, before the finger moves, as in any scroll view: the finger then drags on either way, and
+ * another flick the same way speeds the glide up.
  */
 final class Scroller: UIScrollView {
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-    if recognizer === panGestureRecognizer {
+    if recognizer === panGestureRecognizer, !isDecelerating {
       let velocity = panGestureRecognizer.velocity(in: self)
       guard abs(velocity.y) > abs(velocity.x) else { return false }
     }

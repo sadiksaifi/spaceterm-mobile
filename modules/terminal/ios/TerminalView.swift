@@ -137,7 +137,8 @@ final class TerminalView: ExpoView {
     }
     swipe.onTouch = { [weak self] in
       guard let self else { return }
-      tapTaken = scroll.stop() || selection.takesTap
+      // The scroll view catches a glide itself as the touch lands.
+      tapTaken = scroll.gliding || selection.takesTap
       terminal?.touched()
     }
     swipe.attach(to: self)

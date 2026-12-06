@@ -5,8 +5,9 @@ import UIKit
 
 /**
  * A Pane's live terminal. It claims the Pane while it is on screen, draws each screen the Machine
- * pushes, and sends what is typed, all natively. The grid fills the space above the keyboard, so
- * the Terminal Session takes that size while this device is its Pane's Active Client.
+ * pushes, and sends what is typed, all natively. The grid fills the view, so the Terminal Session
+ * takes that size while this device is its Pane's Active Client. The keyboard covers its bottom
+ * rows rather than resizing it, and the rows shown move to keep the cursor's above the keyboard.
  */
 final class TerminalView: ExpoView {
   var machineId = ""
@@ -73,6 +74,12 @@ final class TerminalView: ExpoView {
   /** Back from the background, the terminal shows again, and the Session takes its size. */
   @objc private func appShown() {
     terminal?.setVisible(visible: true)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    // The whole height, keyboard or not: see `TerminalCanvas.gridHeight`.
+    canvas.gridHeight = bounds.height
   }
 
   override func didMoveToWindow() {

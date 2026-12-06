@@ -44,8 +44,8 @@ struct CellMetrics: Equatable {
 /**
  * Draws a terminal's screen from the top-left, one layer per row, so a new screen redraws only
  * the rows that changed. A screen wider than the view is cut at its right edge. One taller, as
- * when a client with a larger grid is the Session's Active Client, scrolls to keep the cursor's
- * row in view. With no screen it draws nothing.
+ * while the keyboard covers part of the grid or a client with a larger grid is the Session's
+ * Active Client, scrolls to keep the cursor's row in view. With no screen it draws nothing.
  */
 final class TerminalCanvas: UIView {
   var metrics = CellMetrics(size: 13) {
@@ -53,6 +53,14 @@ final class TerminalCanvas: UIView {
   }
   var inset = UIEdgeInsets.zero {
     didSet { relayout() }
+  }
+  /**
+   * The height the grid fills, which can be more than the canvas's while the keyboard covers part
+   * of it. A grid that fit only above the keyboard would resize the Terminal Session each time the
+   * keyboard came or went, and a shell redraws its prompt on every resize. Zero fills the canvas.
+   */
+  var gridHeight: CGFloat = 0 {
+    didSet { if gridHeight != oldValue { onGrid?() } }
   }
   /** Told when the grid that fits may have changed. */
   var onGrid: (() -> Void)?
@@ -76,7 +84,7 @@ final class TerminalCanvas: UIView {
   /** The grid that fits, or `nil` without room for a terminal. */
   var grid: TerminalSize? {
     let width = bounds.width - inset.left - inset.right
-    let height = bounds.height - inset.top - inset.bottom
+    let height = (gridHeight > 0 ? gridHeight : bounds.height) - inset.top - inset.bottom
     let columns = Int(width / metrics.width)
     let lines = Int(height / metrics.height)
     guard columns >= 2, lines >= 2 else { return nil }

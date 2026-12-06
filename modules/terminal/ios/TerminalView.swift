@@ -1,0 +1,127 @@
+import ExpoModulesCore
+import KeyRow
+import Libspaceterm
+import UIKit
+
+/**
+ * A Pane's live terminal. It claims the Pane while it is on screen, draws each screen the Machine
+ * pushes, and sends what is typed, all natively. The grid fills the space above the keyboard, so
+ * the Terminal Session takes that size while this device is its Pane's Active Client.
+ */
+final class TerminalView: ExpoView {
+  var machineId = ""
+  var workspaceId = ""
+  var paneId = ""
+  var style: TerminalStyle? {
+    didSet {
+      if let style, style != oldValue { terminal?.setStyle(style: style) }
+    }
+  }
+  var fontSize: CGFloat = 13 {
+    didSet { if fontSize != oldValue { canvas.metrics = CellMetrics(size: fontSize) } }
+  }
+  var inset = UIEdgeInsets.zero {
+    didSet { if inset != oldValue { canvas.inset = inset } }
+  }
+
+  let input = KeyInputView()
+  private let canvas = TerminalCanvas()
+  private var terminal: PaneTerminal?
+  /** The Pane `terminal` shows, as machine, Workspace and Pane. */
+  private var opened: [String] = []
+  private lazy var events = TerminalEvents(view: self)
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    canvas.translatesAutoresizingMaskIntoConstraints = false
+    canvas.onGrid = { [weak self] in self?.connect() }
+    addSubview(canvas)
+    // Above the keyboard and its key row while they are up, else to the bottom.
+    keyboardLayoutGuide.usesBottomSafeArea = false
+    let fills = canvas.bottomAnchor.constraint(equalTo: bottomAnchor)
+    fills.priority = .defaultHigh
+    NSLayoutConstraint.activate([
+      canvas.topAnchor.constraint(equalTo: topAnchor),
+      canvas.leadingAnchor.constraint(equalTo: leadingAnchor),
+      canvas.trailingAnchor.constraint(equalTo: trailingAnchor),
+      canvas.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+      canvas.bottomAnchor.constraint(lessThanOrEqualTo: keyboardLayoutGuide.topAnchor),
+      fills,
+    ])
+    input.frame = bounds
+    input.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    input.onTyped = { [weak self] typed in self?.terminal?.send(typed: typed) }
+    addSubview(input)
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      close()
+    } else {
+      connect()
+    }
+  }
+
+  /**
+   * Opens the terminal once the view is on screen with its Pane, theme and room for a grid, or
+   * opens it again for another Pane. An open one takes the grid's new size.
+   */
+  func connect() {
+    guard window != nil, !paneId.isEmpty, let style, let size = canvas.grid else { return }
+    let pane = [machineId, workspaceId, paneId]
+    if let terminal, opened == pane {
+      terminal.resize(size: size)
+      return
+    }
+    close()
+    // A Machine this device has not paired, as in a build that fakes its Machines, opens none.
+    terminal = try? sharedMachines.openTerminal(
+      machineId: machineId, workspaceId: workspaceId, paneId: paneId, size: size, style: style,
+      listener: events)
+    opened = pane
+  }
+
+  private func close() {
+    terminal?.release()
+    terminal = nil
+    opened = []
+    canvas.show(nil)
+  }
+
+  /** Draws the terminal's latest screen. */
+  fileprivate func refresh() {
+    canvas.show(terminal?.screen())
+  }
+}
+
+/**
+ * Hears from the terminal's thread and draws on the main thread, once for any number of changes
+ * that come before it gets there.
+ */
+private final class TerminalEvents: TerminalListener, @unchecked Sendable {
+  private weak var view: TerminalView?
+  private let lock = NSLock()
+  private var pending = false
+
+  init(view: TerminalView) {
+    self.view = view
+  }
+
+  func screenChanged() { schedule() }
+
+  func stateChanged() { schedule() }
+
+  private func schedule() {
+    let first = lock.withLock {
+      defer { pending = true }
+      return !pending
+    }
+    guard first else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.lock.withLock { self.pending = false }
+      self.view?.refresh()
+    }
+  }
+}

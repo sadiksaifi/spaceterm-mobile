@@ -1,29 +1,24 @@
-import ExpoModulesCore
 import Libspaceterm
 import UIKit
 
 /**
- * What a terminal will take its keys through: a tap raises the system keyboard with the key row
- * over it, and each key, from either or a hardware keyboard, is sent as the bytes a terminal
- * reads. It stands in for the terminal's own view until there is one, which will take this role
- * over, its keys and modes going to the terminal natively rather than through `onSend`.
+ * Where a terminal takes its keys: a tap raises the system keyboard with the key row over it,
+ * and each key, from either or a hardware keyboard, goes to `onTyped` with the row's modifiers
+ * applied.
  */
-final class KeyInputView: ExpoView, UIKeyInput {
-  let onSend = EventDispatcher()
+public final class KeyInputView: UIView, UIKeyInput {
+  /** What each key typed, for the terminal to send. */
+  public var onTyped: ((Typed) -> Void)?
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
-  var active = true {
+  public var active = true {
     didSet {
       tap.isEnabled = active
       if !active { _ = resignFirstResponder() }
     }
   }
-  /** The terminal's input modes, which change what some keys send. */
-  var modes = Modes(applicationCursor: false, bracketedPaste: false) {
-    didSet { keys.setModes(modes: modes) }
-  }
 
   private let keys = KeyInput()
-  private lazy var row = KeyRow(keys: keys) { [weak self] bytes in self?.send(bytes) } hide: {
+  private lazy var row = KeyRow(keys: keys) { [weak self] typed in self?.send(typed) } hide: {
     [weak self] in _ = self?.resignFirstResponder()
   }
   private let tap = UITapGestureRecognizer()
@@ -44,8 +39,8 @@ final class KeyInputView: ExpoView, UIKeyInput {
   /** The hardware modifiers held now, which a repeat reads as they change. */
   private var flags: UIKeyModifierFlags = []
 
-  required init(appContext: AppContext? = nil) {
-    super.init(appContext: appContext)
+  public override init(frame: CGRect) {
+    super.init(frame: frame)
     tap.addTarget(self, action: #selector(tapped))
     addGestureRecognizer(tap)
     // One element VoiceOver can find and activate, as a tap raises the keyboard.
@@ -53,8 +48,12 @@ final class KeyInputView: ExpoView, UIKeyInput {
     accessibilityTraits = .button
   }
 
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
+
   // VoiceOver's activation raises the keyboard as a tap does.
-  override func accessibilityActivate() -> Bool {
+  public override func accessibilityActivate() -> Bool {
     guard active, !isFirstResponder else { return false }
     tapped()
     return true
@@ -67,13 +66,12 @@ final class KeyInputView: ExpoView, UIKeyInput {
     _ = becomeFirstResponder()
   }
 
-  private func send(_ bytes: Data) {
+  private func send(_ typed: Typed) {
     row.show(keys.latches())
-    guard !bytes.isEmpty else { return }
-    onSend(["bytes": bytes.map { Int($0) }])
+    onTyped?(typed)
   }
 
-  override func willMove(toWindow window: UIWindow?) {
+  public override func willMove(toWindow window: UIWindow?) {
     super.willMove(toWindow: window)
     if window == nil {
       stopRepeat()
@@ -81,7 +79,7 @@ final class KeyInputView: ExpoView, UIKeyInput {
     }
   }
 
-  override func resignFirstResponder() -> Bool {
+  public override func resignFirstResponder() -> Bool {
     stopRepeat()
     handled.removeAll()
     return super.resignFirstResponder()
@@ -89,33 +87,33 @@ final class KeyInputView: ExpoView, UIKeyInput {
 
   // MARK: The system keyboard
 
-  override var canBecomeFirstResponder: Bool { active && window != nil }
+  public override var canBecomeFirstResponder: Bool { active && window != nil }
 
-  override func becomeFirstResponder() -> Bool {
+  public override func becomeFirstResponder() -> Bool {
     guard tapping else { return false }
     return super.becomeFirstResponder()
   }
-  override var inputAccessoryView: UIView? { row }
+  public override var inputAccessoryView: UIView? { row }
 
   // Always true, so Delete reaches the terminal with nothing typed here.
-  var hasText: Bool { true }
+  public var hasText: Bool { true }
 
-  func insertText(_ text: String) {
+  public func insertText(_ text: String) {
     send(keys.typeText(text: text))
   }
 
-  func deleteBackward() {
+  public func deleteBackward() {
     send(keys.press(key: .backspace))
   }
 
   // MARK: A hardware keyboard
 
   // Command-V pastes, as in any text field, without asking first.
-  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+  public override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
     action == #selector(paste(_:)) ? UIPasteboard.general.hasStrings : false
   }
 
-  override func paste(_ sender: Any?) {
+  public override func paste(_ sender: Any?) {
     guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
     send(keys.paste(text: text))
   }
@@ -125,32 +123,32 @@ final class KeyInputView: ExpoView, UIKeyInput {
    * view sends itself and repeats while held. Other keys type through `insertText`, so the
    * system's layouts and Option's characters still work, and Command keeps its shortcuts.
    */
-  override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+  public override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     observe(event)
     var rest = Set<UIPress>()
     for press in presses {
-      guard let key = press.key, let bytes = Self.bytes(for: key, with: key.modifierFlags) else {
+      guard let key = press.key, let typed = Self.typed(for: key, with: key.modifierFlags) else {
         rest.insert(press)
         continue
       }
       handled.insert(key.keyCode)
-      send(bytes(keys))
+      send(typed(keys))
       startRepeat(key)
     }
     if !rest.isEmpty { super.pressesBegan(rest, with: event) }
   }
 
-  override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+  public override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     observe(event)
     super.pressesChanged(presses.filter { !isHandled($0) }, with: event)
   }
 
-  override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+  public override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     observe(event)
     super.pressesEnded(endPresses(presses), with: event)
   }
 
-  override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+  public override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
     observe(event)
     super.pressesCancelled(endPresses(presses), with: event)
   }
@@ -184,7 +182,7 @@ final class KeyInputView: ExpoView, UIKeyInput {
   }
 
   /** What `key` sends with `flags` held, if this view sends it rather than the system's input. */
-  private static func bytes(for key: UIKey, with flags: UIKeyModifierFlags) -> ((KeyInput) -> Data)? {
+  private static func typed(for key: UIKey, with flags: UIKeyModifierFlags) -> ((KeyInput) -> Typed)? {
     if flags.contains(.command) { return nil }
     let held = Modifiers(
       control: flags.contains(.control), option: flags.contains(.alternate),
@@ -246,8 +244,8 @@ final class KeyInputView: ExpoView, UIKeyInput {
       {
         return self.stopRepeat()
       }
-      guard let bytes = Self.bytes(for: key, with: self.flags) else { return self.stopRepeat() }
-      self.send(bytes(self.keys))
+      guard let typed = Self.typed(for: key, with: self.flags) else { return self.stopRepeat() }
+      self.send(typed(self.keys))
       self.scheduleRepeat(after: Self.keyRepeatEvery)
     }
     RunLoop.main.add(timer, forMode: .common)
@@ -262,13 +260,13 @@ final class KeyInputView: ExpoView, UIKeyInput {
 
   // A terminal takes keys as they are: no corrections, suggestions, or smart punctuation, so the
   // keyboard shows no prediction strip either.
-  var autocapitalizationType = UITextAutocapitalizationType.none
-  var autocorrectionType = UITextAutocorrectionType.no
-  var spellCheckingType = UITextSpellCheckingType.no
-  var smartQuotesType = UITextSmartQuotesType.no
-  var smartDashesType = UITextSmartDashesType.no
-  var smartInsertDeleteType = UITextSmartInsertDeleteType.no
-  var inlinePredictionType = UITextInlinePredictionType.no
-  var keyboardType = UIKeyboardType.default
-  var returnKeyType = UIReturnKeyType.default
+  public var autocapitalizationType = UITextAutocapitalizationType.none
+  public var autocorrectionType = UITextAutocorrectionType.no
+  public var spellCheckingType = UITextSpellCheckingType.no
+  public var smartQuotesType = UITextSmartQuotesType.no
+  public var smartDashesType = UITextSmartDashesType.no
+  public var smartInsertDeleteType = UITextSmartInsertDeleteType.no
+  public var inlinePredictionType = UITextInlinePredictionType.no
+  public var keyboardType = UIKeyboardType.default
+  public var returnKeyType = UIReturnKeyType.default
 }

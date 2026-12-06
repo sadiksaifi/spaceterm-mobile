@@ -1,0 +1,53 @@
+import ExpoModulesCore
+import Libspaceterm
+
+public class TerminalModule: Module {
+  public func definition() -> ModuleDefinition {
+    // Expo module names share one namespace, so the name carries the app's.
+    Name("SpaceTermTerminal")
+
+    View(TerminalView.self) {
+      Prop("machineId") { (view: TerminalView, id: String) in view.machineId = id }
+      Prop("workspaceId") { (view: TerminalView, id: String) in view.workspaceId = id }
+      Prop("paneId") { (view: TerminalView, id: String) in view.paneId = id }
+      Prop("colors") { (view: TerminalView, colors: TerminalColors) in view.style = colors.style }
+      Prop("fontSize") { (view: TerminalView, size: Double) in view.fontSize = CGFloat(size) }
+      Prop("inset") { (view: TerminalView, inset: TerminalInset) in
+        view.inset = UIEdgeInsets(
+          top: CGFloat(inset.vertical), left: CGFloat(inset.horizontal), bottom: 0,
+          right: CGFloat(inset.horizontal))
+      }
+      Prop("active") { (view: TerminalView, active: Bool) in view.input.active = active }
+      Prop("keyboardLabel") { (view: TerminalView, label: String) in
+        view.input.accessibilityLabel = label
+      }
+
+      OnViewDidUpdateProps { (view: TerminalView) in view.connect() }
+    }
+  }
+}
+
+/** The Terminal Theme as JavaScript gives it, colors as `#rrggbb`. */
+struct TerminalColors: Record {
+  @Field var background = "#000000"
+  @Field var foreground = "#ffffff"
+  @Field var cursor = "#ffffff"
+  @Field var normal: [String] = []
+  @Field var bright: [String] = []
+
+  var style: TerminalStyle {
+    TerminalStyle(
+      foreground: rgb(foreground), background: rgb(background), cursor: rgb(cursor),
+      palette: (normal + bright).map(rgb))
+  }
+}
+
+struct TerminalInset: Record {
+  @Field var horizontal: Double = 0
+  @Field var vertical: Double = 0
+}
+
+/** `#rrggbb` as `0xRRGGBB`; black when it is not one. */
+private func rgb(_ hex: String) -> UInt32 {
+  UInt32(hex.dropFirst(), radix: 16) ?? 0
+}

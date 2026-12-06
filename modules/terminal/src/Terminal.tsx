@@ -1,0 +1,33 @@
+import { requireNativeView } from "expo";
+import type { ViewProps } from "react-native";
+
+/** The Terminal Theme, as `#rrggbb`: the 8 normal and 8 bright ANSI colors. */
+export type TerminalColors = {
+  background: string;
+  foreground: string;
+  cursor: string;
+  normal: readonly string[];
+  bright: readonly string[];
+};
+
+export type TerminalProps = Pick<ViewProps, "style"> & {
+  machineId: string;
+  workspaceId: string;
+  paneId: string;
+  colors: TerminalColors;
+  /** In points. */
+  fontSize: number;
+  /** The space between the view's edges and the grid's top-left, in points. */
+  inset: { horizontal: number; vertical: number };
+  /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
+  active: boolean;
+  /** What VoiceOver says for raising the keyboard. */
+  keyboardLabel: string;
+};
+
+/**
+ * iOS only. A Pane's live terminal, drawn and typed into natively: the screens, the keys and the
+ * connection never pass through JavaScript. It draws nothing until the Pane's first screen
+ * arrives, nor once the Pane has no Terminal Session, so what is behind it shows then.
+ */
+export const Terminal = requireNativeView<TerminalProps>("SpaceTermTerminal");

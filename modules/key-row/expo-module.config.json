@@ -1,7 +1,7 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["KeyRowModule"]
+    "modules": []
   },
   "android": {
     "modules": ["expo.modules.keyrow.KeyRowModule"]

@@ -293,7 +293,7 @@ export default function PaneRoute() {
       ) : leaving ? (
         <CanvasScreen session={session} />
       ) : last === undefined ? null : (
-        <PaneScreen session={session} pane={last} kept={lastRead} keys={swipes} />
+        <PaneScreen session={session} pane={last} kept={lastRead} live keys={swipes} />
       )}
     </PaneSwipe>
   );

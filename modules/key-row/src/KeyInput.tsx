@@ -17,14 +17,14 @@ export type KeyInputProps = AccessibleProps & {
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. Defaults to true. */
   active?: boolean;
   /**
-   * The bytes a key sent, as a terminal reads them, for the echo that stands in for the terminal.
-   * The terminal's own native view takes the bytes, and sets the input modes, without JavaScript.
+   * The bytes a key sent, as a terminal reads them, for the echo that stands in for the terminal
+   * until Android has one. On iOS the terminal's own native view takes the keys.
    */
   onSend?: (bytes: number[]) => void;
 };
 
 /**
- * Where a terminal takes its keys: a tap raises the system keyboard with the key row over it,
+ * Android only. Where a terminal takes its keys: a tap raises the system keyboard with the key row over it,
  * drawn natively. Every key, from the row, the system keyboard or a hardware keyboard, reports the
  * bytes it sends, with the row's modifiers applied.
  */

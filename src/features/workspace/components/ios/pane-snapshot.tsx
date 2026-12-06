@@ -17,6 +17,7 @@ import {
 
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
+import { TERMINAL_FONT } from "@/shared/theme/terminal-font";
 
 import { runColors, SNAPSHOT_TEXT, STATE_TEXT, type SnapshotText } from "../../snapshot";
 import { sessionText } from "../../text";
@@ -103,9 +104,9 @@ export function PaneSnapshot({
       <Overlay.Content>
         <Text
           modifiers={[
-            font({ size, design: "monospaced" }),
+            font({ size, family: TERMINAL_FONT.family }),
             // The space between lines that makes up the mockups' line height.
-            lineSpacing((text.lineHeight - text.size * 1.2) * scale),
+            lineSpacing((text.lineHeight - text.size * TERMINAL_FONT.lineHeight) * scale),
             fixedSize({ horizontal: true, vertical: true }),
             padding({
               vertical: text.vertical * scale,

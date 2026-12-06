@@ -3,6 +3,7 @@ import { Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } fro
 
 import { KeyInput } from "@/modules/key-row";
 import type { TerminalColors } from "@/shared/preferences/model";
+import { TERMINAL_FONT } from "@/shared/theme/terminal-font";
 
 import { BarInset, HeaderInset } from "../frame-model";
 import { echoed } from "../key-echo";
@@ -92,7 +93,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   text: {
-    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+    fontFamily: Platform.OS === "ios" ? TERMINAL_FONT.family : "monospace",
     fontSize: 13,
     lineHeight: LINE,
   },

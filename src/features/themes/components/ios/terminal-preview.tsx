@@ -12,6 +12,7 @@ import {
 } from "@expo/ui/swift-ui/modifiers";
 
 import type { TerminalColors } from "@/shared/preferences/model";
+import { TERMINAL_FONT } from "@/shared/theme/terminal-font";
 
 import { PREVIEW_LINES, PREVIEW_SIZES, roleColor, THUMBNAIL, THUMBNAIL_BARS } from "../../preview";
 
@@ -56,7 +57,7 @@ export function TerminalPreview({
         <Text
           key={index}
           modifiers={[
-            font({ size: metrics.font, design: "monospaced" }),
+            font({ size: metrics.font, family: TERMINAL_FONT.family }),
             frame({ height: metrics.lineHeight }),
             // A terminal clips a long line; it does not end it with an ellipsis.
             fixedSize({ horizontal: true, vertical: false }),

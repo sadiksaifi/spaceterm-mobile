@@ -132,14 +132,18 @@ fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
     }
 }
 
-/// Private-use characters, such as a Nerd Font's icons, draw as a box in the device's fonts, so a
-/// space stands in.
+/// Private-use characters, such as a Nerd Font's icons, draw as a box in Android's system font, so
+/// a space stands in. iOS draws snapshots in the terminal's font, which has them.
 fn drawable(character: char) -> char {
     let private = matches!(
         u32::from(character),
         0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
     );
-    if private { ' ' } else { character }
+    if private && !cfg!(target_os = "ios") {
+        ' '
+    } else {
+        character
+    }
 }
 
 fn run_color(color: Color) -> Option<RunColor> {
@@ -266,8 +270,12 @@ mod tests {
                     // Hidden text keeps its cells.
                     vec![plain("  !")],
                     vec![],
-                    // A Nerd Font icon has no glyph on the device.
-                    vec![plain("  main")],
+                    // A Nerd Font icon has no glyph in Android's font.
+                    vec![plain(if cfg!(target_os = "ios") {
+                        "\u{e0a0} main"
+                    } else {
+                        "  main"
+                    })],
                 ],
             }]
         );

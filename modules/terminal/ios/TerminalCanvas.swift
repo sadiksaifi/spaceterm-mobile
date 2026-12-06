@@ -14,12 +14,20 @@ struct CellMetrics: Equatable {
   let baseline: CGFloat
 
   init(size: CGFloat) {
-    regular = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
-    bold = UIFont.monospacedSystemFont(ofSize: size, weight: .bold)
-    italic = CTFontCreateCopyWithSymbolicTraits(regular, size, nil, .traitItalic, .traitItalic)
-      ?? regular
-    boldItalic = CTFontCreateCopyWithSymbolicTraits(bold, size, nil, .traitItalic, .traitItalic)
-      ?? bold
+    // The app's own faces, the ones SpaceTerm Desktop draws its terminal in: see app.config.ts.
+    // Core Text substitutes a font for a name it does not have, and that one may not be monospaced.
+    let face = { (name: String, weight: UIFont.Weight, italic: Bool) -> CTFont in
+      let font = CTFontCreateWithName("SpaceTermDefault-\(name)" as CFString, size, nil)
+      if CTFontCopyPostScriptName(font) as String == "SpaceTermDefault-\(name)" { return font }
+      let system: CTFont = UIFont.monospacedSystemFont(ofSize: size, weight: weight)
+      guard italic else { return system }
+      return CTFontCreateCopyWithSymbolicTraits(system, size, nil, .traitItalic, .traitItalic)
+        ?? system
+    }
+    regular = face("Regular", .regular, false)
+    bold = face("Bold", .bold, false)
+    italic = face("Italic", .regular, true)
+    boldItalic = face("BoldItalic", .bold, true)
     var glyph = CGGlyph(0)
     var character = UniChar(UInt8(ascii: "M"))
     CTFontGetGlyphsForCharacters(regular, &character, &glyph, 1)

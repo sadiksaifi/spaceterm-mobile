@@ -23,6 +23,7 @@ final class TerminalView: ExpoView {
   var inset = UIEdgeInsets.zero {
     didSet { if inset != oldValue { canvas.inset = inset } }
   }
+  var pasteText: PasteText?
 
   let input = KeyInputView()
   private let canvas = TerminalCanvas()
@@ -30,6 +31,7 @@ final class TerminalView: ExpoView {
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened: [String] = []
   private lazy var events = TerminalEvents(view: self)
+  private weak var pasteAlert: UIAlertController?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -87,11 +89,37 @@ final class TerminalView: ExpoView {
     terminal = nil
     opened = []
     canvas.show(nil)
+    // Its paste went with its channel.
+    pasteAlert?.dismiss(animated: false)
   }
 
   /** Draws the terminal's latest screen. */
   fileprivate func refresh() {
     canvas.show(terminal?.screen())
+  }
+
+  /** Asks before the paste the Machine holds goes to the terminal, which then drops or sends it. */
+  fileprivate func askToPaste() {
+    guard let terminal, let request = terminal.pasteRequest(), pasteAlert == nil else { return }
+    guard let text = pasteText, window != nil,
+      let presenter = appContext?.utilities?.currentViewController()
+    else {
+      return terminal.resolvePaste(confirm: false)
+    }
+    let alert = UIAlertController(
+      title: text.title, message: request.risky ? text.risky : text.lines, preferredStyle: .alert)
+    // The terminal the paste was for, which the view may have let go of since.
+    alert.addAction(
+      UIAlertAction(title: text.cancel, style: .cancel) { [weak terminal] _ in
+        terminal?.resolvePaste(confirm: false)
+      })
+    let paste = UIAlertAction(title: text.confirm, style: .default) { [weak terminal] _ in
+      terminal?.resolvePaste(confirm: true)
+    }
+    alert.addAction(paste)
+    alert.preferredAction = paste
+    presenter.present(alert, animated: true)
+    pasteAlert = alert
   }
 }
 
@@ -111,6 +139,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
   func screenChanged() { schedule() }
 
   func stateChanged() { schedule() }
+
+  func pasteRequested() {
+    DispatchQueue.main.async { [weak self] in self?.view?.askToPaste() }
+  }
 
   private func schedule() {
     let first = lock.withLock {

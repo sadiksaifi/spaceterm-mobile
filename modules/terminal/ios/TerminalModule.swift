@@ -21,6 +21,7 @@ public class TerminalModule: Module {
       Prop("keyboardLabel") { (view: TerminalView, label: String) in
         view.input.accessibilityLabel = label
       }
+      Prop("pasteText") { (view: TerminalView, text: PasteText) in view.pasteText = text }
 
       OnViewDidUpdateProps { (view: TerminalView) in view.connect() }
     }
@@ -40,6 +41,15 @@ struct TerminalColors: Record {
       foreground: rgb(foreground), background: rgb(background), cursor: rgb(cursor),
       palette: (normal + bright).map(rgb))
   }
+}
+
+/** The words of the alert before a paste that could run commands. */
+struct PasteText: Record {
+  @Field var title = ""
+  @Field var lines = ""
+  @Field var risky = ""
+  @Field var confirm = ""
+  @Field var cancel = ""
 }
 
 struct TerminalInset: Record {

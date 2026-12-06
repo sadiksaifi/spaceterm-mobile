@@ -4,23 +4,15 @@ import { background, frame } from "@expo/ui/swift-ui/modifiers";
 import { use } from "react";
 import { StyleSheet, View } from "react-native";
 
-import { Terminal } from "@/modules/terminal";
 import type { Pane, PaneScreen as Screen } from "@/shared/machines/model";
-import { usePreferences } from "@/shared/preferences/provider";
 
+import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { BarInset, HeaderInset } from "./frame-model";
 import type PaneScreenContract from "./pane-screen";
 import type { WorkspaceSession } from "./session";
 import { PANE_TEXT_SCALE, TILE_TEXT } from "./snapshot";
 import { useTerminalColors } from "./terminal";
-import { text } from "./text";
-
-/** The live terminal's grid starts where the snapshot's text does. */
-const GRID_INSET = {
-  horizontal: TILE_TEXT.horizontal * PANE_TEXT_SCALE,
-  vertical: TILE_TEXT.vertical * PANE_TEXT_SCALE,
-};
 
 /**
  * The Pane's last screen, larger, on the whole page in the terminal's background, with the text
@@ -42,7 +34,6 @@ export default function PaneScreen({
   keys?: boolean;
 }) {
   const terminal = useTerminalColors();
-  const { fontSize } = usePreferences();
   const inset = use(BarInset);
   const header = use(HeaderInset);
   return (
@@ -67,18 +58,12 @@ export default function PaneScreen({
         </ZStack>
       </Host>
       {live && (
-        <Terminal
-          // A Pane of its own: another Pane's held modifiers and keyboard do not carry over.
-          key={`terminal/${pane.id}`}
-          style={[styles.terminal, { top: header, bottom: inset }]}
-          machineId={session.machineId}
-          workspaceId={session.workspaceId}
+        <LiveTerminal
+          session={session}
           paneId={pane.id}
-          colors={terminal}
-          fontSize={fontSize}
-          inset={GRID_INSET}
+          text={TILE_TEXT}
+          scale={PANE_TEXT_SCALE}
           active={keys}
-          keyboardLabel={text.showKeyboard}
         />
       )}
     </View>
@@ -90,7 +75,6 @@ const FILL = Number.POSITIVE_INFINITY;
 const styles = StyleSheet.create({
   fill: { flex: 1 },
   snapshot: { flex: 1 },
-  terminal: { position: "absolute", left: 0, right: 0 },
 });
 
 PaneScreen satisfies typeof PaneScreenContract;

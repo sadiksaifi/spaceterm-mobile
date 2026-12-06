@@ -22,6 +22,14 @@ export const text = {
   cancelSplit: cased("Cancel Split", "Cancel split"),
   zoomOut: cased("Zoom Out", "Zoom out"),
   showKeyboard: "Show keyboard",
+  /** Before a paste that could run commands goes to the terminal. */
+  paste: {
+    title: cased("Paste Text?", "Paste text?"),
+    lines: "Pasting multiple lines may run commands.",
+    risky: "Pasting this text can change how the terminal behaves or run commands.",
+    confirm: "Paste",
+    cancel: "Cancel",
+  },
   workspaces: "Workspaces",
   newWorkspace: "New Workspace",
   cancelSearch: cased("Cancel Search", "Cancel search"),

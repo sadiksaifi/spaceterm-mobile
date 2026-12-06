@@ -43,8 +43,9 @@ struct CellMetrics: Equatable {
 
 /**
  * Draws a terminal's screen from the top-left, one layer per row, so a new screen redraws only
- * the rows that changed. A screen larger than the view is cut where the view ends. With no
- * screen it draws nothing.
+ * the rows that changed. A screen wider than the view is cut at its right edge. One taller, as
+ * when a client with a larger grid is the Session's Active Client, scrolls to keep the cursor's
+ * row in view. With no screen it draws nothing.
  */
 final class TerminalCanvas: UIView {
   var metrics = CellMetrics(size: 13) {
@@ -58,6 +59,8 @@ final class TerminalCanvas: UIView {
 
   private var screen: TerminalScreen?
   private var rows: [RowLayer] = []
+  /** The screen's row at the view's top. */
+  private var firstRow = 0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -86,8 +89,19 @@ final class TerminalCanvas: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    firstRow = firstRow(of: screen)
     placeRows()
     onGrid?()
+  }
+
+  /** The row at the top that keeps the cursor's row, or else the last, in view. */
+  private func firstRow(of screen: TerminalScreen?) -> Int {
+    guard let screen else { return 0 }
+    let fits = max(1, Int((bounds.height - inset.top) / metrics.height))
+    let rows = Int(screen.rows)
+    guard rows > fits else { return 0 }
+    let last = screen.cursor.map { Int($0.row) } ?? rows - 1
+    return min(max(0, last + 1 - fits), rows - fits)
   }
 
   /** Shows `next`, redrawing only the rows it changes. */
@@ -104,10 +118,15 @@ final class TerminalCanvas: UIView {
     let reshaped =
       rows.count != count || previous?.columns != next.columns
       || previous?.background != next.background
+    let top = firstRow(of: next)
     if rows.count != count {
       rows.forEach { $0.removeFromSuperlayer() }
       rows = (0..<count).map { RowLayer(canvas: self, index: $0) }
       rows.forEach { layer.addSublayer($0) }
+      firstRow = top
+      placeRows()
+    } else if top != firstRow {
+      firstRow = top
       placeRows()
     }
     // Rows the cursor leaves or comes to redraw with the rows whose cells changed.
@@ -137,7 +156,7 @@ final class TerminalCanvas: UIView {
     for row in rows {
       row.contentsScale = scale
       row.frame = CGRect(
-        x: 0, y: inset.top + CGFloat(row.index) * metrics.height, width: bounds.width,
+        x: 0, y: inset.top + CGFloat(row.index - firstRow) * metrics.height, width: bounds.width,
         height: metrics.height)
     }
     CATransaction.commit()

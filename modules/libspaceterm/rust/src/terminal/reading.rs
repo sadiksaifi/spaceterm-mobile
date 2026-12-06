@@ -286,6 +286,15 @@ pub(crate) struct Reading {
     /// The predictions of what the Machine will echo, drawn over the screen while the view
     /// follows it.
     prediction: Option<Overlay>,
+    /// The last frame's screen with `prediction` drawn over it, kept until either changes.
+    predicted: Option<Predicted>,
+}
+
+/// A screen with predictions drawn over it, and what it was drawn from.
+struct Predicted {
+    overlay: Overlay,
+    screen: Arc<ScreenSnapshot<Hyperlink>>,
+    drawn: Arc<ScreenSnapshot<Hyperlink>>,
 }
 
 /// The current match of a query, kept across a change of history epoch. A grid that changes
@@ -391,6 +400,9 @@ impl Reading {
     /// drawing again.
     pub(crate) fn predict(&mut self, overlay: Option<Overlay>) -> bool {
         let changed = self.prediction != overlay;
+        if overlay.is_none() {
+            self.predicted = None;
+        }
         self.prediction = overlay;
         changed
     }
@@ -564,16 +576,9 @@ impl Reading {
         let view = self.shown(None)?;
         // While the view follows the screen, the predictions show in its rows and move the cursor
         // after them. What a touch selects or copies never holds them.
-        let predicted = self
-            .prediction
-            .as_ref()
-            .filter(|_| view.behind == 0)
-            .map(|overlay| {
-                let (mut rows, mut cursor) = ((*view.screen).clone(), (*screen).clone());
-                overlay.apply(&mut rows);
-                overlay.apply(&mut cursor);
-                (rows, cursor)
-            });
+        let predicted = (view.behind == 0)
+            .then(|| self.predicted(&screen))
+            .flatten();
         let top = history.total.saturating_sub(view.behind);
         let first = top.saturating_sub(height).max(oldest);
         let end = top.saturating_add(height * 2).min(history.total + height);
@@ -634,10 +639,16 @@ impl Reading {
         let lines = (first..)
             .zip(&rows)
             .map(|(line, (row, _))| {
+                // Only the rows a prediction touched differ from the screen's.
                 let row = predicted
                     .as_ref()
                     .zip(line.checked_sub(top).filter(|row| *row < height))
-                    .and_then(|((rows, _), row)| rows.state.rows.get(usize::try_from(row).ok()?))
+                    .and_then(|(predicted, row)| {
+                        let row = usize::try_from(row).ok()?;
+                        let drawn = predicted.state.rows.get(row)?;
+                        let touched = !Arc::ptr_eq(drawn, screen.state.rows.get(row)?);
+                        touched.then_some(drawn)
+                    })
                     .unwrap_or(row);
                 highlights.clear();
                 highlights.extend(
@@ -705,10 +716,7 @@ impl Reading {
             background: painter.background(),
             first,
             lines,
-            cursor: painter.cursor(
-                predicted.as_ref().map_or(&screen, |(_, cursor)| cursor),
-                history.total,
-            ),
+            cursor: painter.cursor(predicted.as_deref().unwrap_or(&screen), history.total),
             place: TerminalPlace {
                 epoch: history.epoch,
                 oldest,
@@ -762,6 +770,30 @@ impl Reading {
     }
 
     /// The rows the view shows `offset` rows below the oldest line, or where it is.
+    /// `screen` with the predictions drawn over it, drawn again only once either changes.
+    /// Rows no prediction touches stay the screen's own.
+    fn predicted(
+        &mut self,
+        screen: &Arc<ScreenSnapshot<Hyperlink>>,
+    ) -> Option<Arc<ScreenSnapshot<Hyperlink>>> {
+        let overlay = self.prediction.as_ref()?;
+        let kept = self.predicted.as_ref().filter(|predicted| {
+            predicted.overlay == *overlay && Arc::ptr_eq(&predicted.screen, screen)
+        });
+        if let Some(kept) = kept {
+            return Some(Arc::clone(&kept.drawn));
+        }
+        let mut drawn = (**screen).clone();
+        overlay.apply(&mut drawn);
+        let drawn = Arc::new(drawn);
+        self.predicted = Some(Predicted {
+            overlay: overlay.clone(),
+            screen: Arc::clone(screen),
+            drawn: Arc::clone(&drawn),
+        });
+        Some(drawn)
+    }
+
     fn shown(&mut self, offset: Option<u64>) -> Option<Shown> {
         if let Some(offset) = offset {
             self.scrollback.scroll_to(offset);
@@ -1316,6 +1348,24 @@ mod tests {
             copy.map(|copy| copy.plain_text.to_string()),
             Some("$ ab".to_owned())
         );
+
+        // Output on another row comes with the predictions still out: both show.
+        let rows = vec![row(0, "$ ab", false), row(1, "done", false)];
+        let cursor = Cursor {
+            position: Some(spaceterm_protocol::protocol::screen::CursorPosition {
+                column: 4,
+                row: 0,
+                width: 1,
+            }),
+            visible: true,
+            blinking: false,
+            shape: 0,
+        };
+        frame_with(&mut reading, 1, Modes::default(), rows, cursor);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&screen, 5000), ("$ abc".to_owned(), vec![(4, 1)]));
+        assert_eq!(drawn(&screen, 5001), ("done".to_owned(), vec![]));
+        assert_eq!(screen.cursor.as_ref().map(|cursor| cursor.column), Some(5));
 
         // History shows unmarked, with the Machine's cursor.
         assert!(reading.scroll(4999, 1));

@@ -14,6 +14,9 @@ private let shared: Machines = {
   )
 }()
 
+/// The one `Machines`, for the native views that use it directly, such as a Pane's terminal.
+public var sharedMachines: Machines { shared }
+
 /// Workspace edits run concurrently; libspaceterm runs one per Machine at a time.
 private let edits = DispatchQueue(
   label: "libspaceterm.edits", qos: .userInitiated, attributes: .concurrent)

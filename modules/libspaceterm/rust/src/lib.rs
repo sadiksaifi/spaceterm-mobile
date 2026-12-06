@@ -9,6 +9,7 @@ mod keys;
 mod previews;
 mod record_file;
 mod tabs;
+mod terminal;
 mod workspaces;
 mod worktrees;
 
@@ -34,6 +35,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tabs::read_confirmation;
+use terminal::{PaneTerminal, TerminalListener, TerminalSize, TerminalStyle};
 use workspaces::{Seen, WorkspaceSummary, summaries};
 use worktrees::{
     NewWorktreeBranch, WorktreeContext, WorktreeCreation, WorktreeRemoval, WorktreeRemovalCheck,
@@ -172,6 +174,9 @@ pub struct Machines {
     device_name: String,
     inventories: Arc<Inventories>,
     edits: Arc<Edits>,
+    /// The attachment generation of every terminal this process opens: the clock when it started,
+    /// so it follows the one an earlier run used, as each Machine requires.
+    attachment_generation: u64,
 }
 
 /// One listener's view of changes to the paired Machines, their Workspaces, and joins.
@@ -240,6 +245,10 @@ impl Machines {
             device_name,
             inventories: Arc::new(Inventories::new()),
             edits,
+            attachment_generation: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(1, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX))
+                .max(1),
         })
     }
 
@@ -675,6 +684,42 @@ impl Machines {
             })
             .flat_map(previews::screens)
             .collect()
+    }
+
+    /// Opens a live terminal on a Pane of a paired Machine, drawn at `size` with `style`. It
+    /// claims the Pane once the Machine is connected, and claims it again after the connection
+    /// comes back, until `PaneTerminal::close`.
+    pub fn open_terminal(
+        &self,
+        machine_id: String,
+        workspace_id: String,
+        pane_id: String,
+        size: TerminalSize,
+        style: TerminalStyle,
+        listener: Arc<dyn TerminalListener>,
+    ) -> Result<Arc<PaneTerminal>, MachinesError> {
+        let route = self.known(&machine_id)?;
+        let (Some(workspace), Some(pane)) = (decode(&workspace_id), decode(&pane_id)) else {
+            return Err(MachinesError::UnknownMachine);
+        };
+        let target = terminal::Target {
+            route,
+            attachment: spaceterm_client::attachments::Attachment {
+                workspace,
+                generation: self.attachment_generation,
+            },
+            pane,
+        };
+        self.inventories.follow(&self.connections);
+        let (_, revisions) = self.inventories.listen();
+        Ok(terminal::open(
+            self.connections.clone(),
+            target,
+            size,
+            style,
+            listener,
+            revisions,
+        ))
     }
 
     /// What New Worktree needs from the Machine for the repository whose Main Worktree is `root`.

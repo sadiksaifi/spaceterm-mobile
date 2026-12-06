@@ -1,0 +1,467 @@
+//! A decoded screen as the platform draws it: each row's backgrounds, text and lines in cell
+//! columns, with every color resolved.
+use spaceterm_protocol::pane::effects::Hyperlink;
+use spaceterm_terminal_client::render::{
+    self, Cell, CellStyle, Color, ColorSource, Colors, DecorationKind, DecorationSpan,
+    HighlightColors, Underline,
+};
+use spaceterm_terminal_client::screen::DecodedScreen;
+use spaceterm_terminal_client::snapshot::{
+    CellSemanticSnapshot, CellSnapshot, TerminalColor, TerminalUnderlineSnapshot,
+};
+
+/// A terminal's screen, top-left first, `columns` by `rows` cells. Colors are `0xRRGGBBAA`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalScreen {
+    pub columns: u16,
+    pub rows: u16,
+    /// What every cell without a background of its own shows.
+    pub background: u32,
+    pub lines: Vec<TerminalLine>,
+    pub cursor: Option<TerminalCursor>,
+}
+
+/// One row. Draw its backgrounds, then its underlines and overlines, then its text, then its
+/// strikethroughs.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalLine {
+    pub backgrounds: Vec<CellSpan>,
+    pub text: Vec<TextRun>,
+    pub lines: Vec<CellLine>,
+}
+
+/// `len` cells from column `start`, in one color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CellSpan {
+    pub start: u16,
+    pub len: u16,
+    pub color: u32,
+}
+
+/// A line drawn across `len` cells from column `start`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CellLine {
+    pub start: u16,
+    pub len: u16,
+    pub color: u32,
+    pub kind: LineKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LineKind {
+    Underline,
+    Overline,
+    Strikethrough,
+}
+
+/// Text from column `column`. With `per_cell`, each character takes the next column. Otherwise
+/// the text is one cell's, `width` columns wide, shaped as a whole.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TextRun {
+    pub column: u16,
+    pub width: u16,
+    pub text: String,
+    pub per_cell: bool,
+    pub color: u32,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CursorShape {
+    Block,
+    Bar,
+    Underline,
+    HollowBlock,
+}
+
+/// The cursor, `width` cells wide. A block cursor shows `text`, the cell's, in `text_color`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalCursor {
+    pub row: u16,
+    pub column: u16,
+    pub width: u16,
+    pub shape: CursorShape,
+    pub color: u32,
+    pub text_color: u32,
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+/// `screen` as the platform draws it.
+pub(crate) fn draw(screen: &DecodedScreen<Hyperlink>) -> TerminalScreen {
+    let theme = &screen.colors;
+    let rgba = |[r, g, b]: [u8; 3]| Color { r, g, b, a: 255 };
+    let mut palette = [rgba([0; 3]); 256];
+    for (slot, color) in palette.iter_mut().zip(&theme.palette) {
+        *slot = rgba(*color);
+    }
+    let mut overrides = [false; 256];
+    for (index, overridden) in overrides.iter_mut().enumerate() {
+        *overridden = theme.palette_overrides[index / 64] & (1 << (index % 64)) != 0;
+    }
+    let foreground = rgba(theme.foreground);
+    let background = rgba(theme.background);
+    let highlight = HighlightColors {
+        background: foreground,
+        foreground: Some(background),
+    };
+    let colors = Colors {
+        foreground,
+        background,
+        foreground_overridden: theme.foreground_overridden,
+        palette: &palette,
+        palette_overrides: &overrides,
+        reversed: screen.modes.reversed,
+        bold_as_bright: false,
+        bright_foreground: foreground,
+        dim_foreground: half(foreground),
+        dim: std::array::from_fn(|index| half(palette[index])),
+        selection: highlight,
+        find_match: highlight,
+        active_match: highlight,
+    };
+    let lines = screen
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| line(row, &colors, index))
+        .collect();
+    TerminalScreen {
+        columns: screen.geometry.columns,
+        rows: screen.geometry.rows,
+        background: pack(colors.effective_background()),
+        lines,
+        cursor: cursor(screen),
+    }
+}
+
+fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>, index: usize) -> TerminalLine {
+    let plan = render::plan_row(row.iter().map(cell), colors, index, &[]);
+    let span = |start: usize, len: usize, color: Color| CellSpan {
+        start: column(start),
+        len: column(len),
+        color: pack(color),
+    };
+    // A blinking line shows steadily: the screen does not blink.
+    let lines = plan
+        .under_text_decorations
+        .iter()
+        .chain(&plan.over_text_decorations)
+        .map(|decoration: &DecorationSpan| CellLine {
+            start: column(decoration.start),
+            len: column(decoration.len),
+            color: pack(decoration.color),
+            kind: match decoration.kind {
+                // Every underline style draws as one line.
+                DecorationKind::Underline(_) => LineKind::Underline,
+                DecorationKind::Overline => LineKind::Overline,
+                DecorationKind::Strikethrough => LineKind::Strikethrough,
+            },
+        })
+        .collect();
+    let mut text = Vec::new();
+    for fragment in &plan.fragments {
+        if !fragment.simple_cells {
+            let style = fragment.styles.first().map(|run| run.style);
+            text.push(TextRun {
+                column: column(fragment.start),
+                width: column(fragment.width_cells),
+                text: fragment.text.clone(),
+                per_cell: false,
+                color: style.map_or(0, |style| pack(style.color)),
+                bold: style.is_some_and(|style| style.bold),
+                italic: style.is_some_and(|style| style.italic),
+            });
+            continue;
+        }
+        // One run per style, each character in its own column. A space draws nothing, so the
+        // spaces at either end of a run are left out.
+        let mut from = 0;
+        let mut at = fragment.start;
+        for run in &fragment.styles {
+            let piece = &fragment.text[from..run.end];
+            let trimmed = piece.trim_start_matches(' ');
+            let start = at + (piece.len() - trimmed.len());
+            let trimmed = trimmed.trim_end_matches(' ');
+            if !trimmed.is_empty() {
+                text.push(TextRun {
+                    column: column(start),
+                    width: column(trimmed.chars().count()),
+                    text: trimmed.to_owned(),
+                    per_cell: true,
+                    color: pack(run.style.color),
+                    bold: run.style.bold,
+                    italic: run.style.italic,
+                });
+            }
+            from = run.end;
+            at += piece.chars().count();
+        }
+    }
+    // The desktop draws box drawing and block characters as shapes; the device's font draws them.
+    for symbol in &plan.symbols {
+        let Some(cell) = row.get(symbol.start) else {
+            continue;
+        };
+        text.push(TextRun {
+            column: column(symbol.start),
+            width: u16::from(symbol.width_cells),
+            text: cell.text.to_string(),
+            per_cell: false,
+            color: pack(symbol.color),
+            bold: cell.bold,
+            italic: cell.italic,
+        });
+    }
+    let mut backgrounds: Vec<CellSpan> = plan
+        .backgrounds
+        .iter()
+        .map(|background| span(background.start, background.len, background.color))
+        .collect();
+    backgrounds.extend(
+        plan.selections
+            .iter()
+            .map(|selection| span(selection.start, selection.len, selection.color)),
+    );
+    TerminalLine {
+        backgrounds,
+        text,
+        lines,
+    }
+}
+
+fn cursor(screen: &DecodedScreen<Hyperlink>) -> Option<TerminalCursor> {
+    let position = screen.cursor.position.filter(|_| screen.cursor.visible)?;
+    let cell = screen
+        .rows
+        .get(usize::from(position.row))
+        .and_then(|row| row.get(usize::from(position.column)));
+    let rgba = |[r, g, b]: [u8; 3]| pack(Color { r, g, b, a: 255 });
+    Some(TerminalCursor {
+        row: position.row,
+        column: position.column,
+        width: u16::from(position.width.max(1)),
+        shape: match screen.cursor.shape {
+            1 => CursorShape::Bar,
+            2 => CursorShape::Underline,
+            3 => CursorShape::HollowBlock,
+            _ => CursorShape::Block,
+        },
+        color: rgba(screen.colors.cursor),
+        text_color: rgba(screen.colors.cursor_text),
+        text: cell
+            .filter(|cell| !cell.invisible && !cell.spacer_tail)
+            .map(|cell| cell.text.to_string())
+            .unwrap_or_default(),
+        bold: cell.is_some_and(|cell| cell.bold),
+        italic: cell.is_some_and(|cell| cell.italic),
+    })
+}
+
+fn cell(cell: &CellSnapshot<Hyperlink>) -> Cell<'_> {
+    Cell {
+        text: &cell.text,
+        style: CellStyle {
+            foreground: source(cell.foreground_source),
+            background: source(cell.background_source),
+            underline_color: source(cell.underline_source),
+            inverse: cell.inverse,
+            bold: cell.bold,
+            faint: cell.faint,
+            italic: cell.italic,
+            blinking: cell.blinking,
+            invisible: cell.invisible,
+            underline: match cell.underline {
+                TerminalUnderlineSnapshot::None => Underline::None,
+                TerminalUnderlineSnapshot::Single => Underline::Single,
+                TerminalUnderlineSnapshot::Double => Underline::Double,
+                TerminalUnderlineSnapshot::Curly => Underline::Curly,
+                TerminalUnderlineSnapshot::Dotted => Underline::Dotted,
+                TerminalUnderlineSnapshot::Dashed => Underline::Dashed,
+            },
+            strikethrough: cell.strikethrough,
+            overline: cell.overline,
+        },
+        spacer_tail: cell.spacer_tail,
+        selected: cell.selected,
+        output: cell.semantic_content == CellSemanticSnapshot::Output,
+        hyperlink: None,
+    }
+}
+
+fn source(color: TerminalColor) -> ColorSource {
+    match color {
+        TerminalColor::Default => ColorSource::Default,
+        TerminalColor::Palette(index) => ColorSource::Palette(index),
+        TerminalColor::Rgb([r, g, b]) => ColorSource::Rgb(Color { r, g, b, a: 255 }),
+    }
+}
+
+fn half(color: Color) -> Color {
+    Color {
+        a: color.a.div_ceil(2),
+        ..color
+    }
+}
+
+fn pack(color: Color) -> u32 {
+    u32::from_be_bytes([color.r, color.g, color.b, color.a])
+}
+
+/// A column or a count of columns, which the grid budget keeps far under `u16::MAX`.
+fn column(value: usize) -> u16 {
+    u16::try_from(value).unwrap_or(u16::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spaceterm_protocol::pane::Color as WireColor;
+    use spaceterm_protocol::protocol::screen::{
+        Cells, Colors as WireColors, Cursor, CursorPosition, Geometry, Modes, Row, Run,
+        ScreenUpdate, Style, StyleRef,
+    };
+    use spaceterm_terminal_client::screen::ScreenDecoder;
+
+    const WHITE: u32 = 0xffff_ffff;
+    const BLACK: u32 = 0x0000_00ff;
+    const RED: u32 = 0xff00_00ff;
+    const BLUE: u32 = 0x0000_ffff;
+    const CURSOR: u32 = 0x00ff_00ff;
+
+    fn run(text: &str, style: StyleRef, cells: Cells) -> Run {
+        Run {
+            style,
+            link: None,
+            text: text.to_owned(),
+            cells,
+        }
+    }
+
+    fn keyframe(rows: Vec<Row>, cursor: Cursor) -> TerminalScreen {
+        let mut palette = vec![[0x80; 3]; 256];
+        palette[1] = [0xff, 0, 0];
+        let update = ScreenUpdate {
+            cursor,
+            geometry: Some(Geometry {
+                columns: 10,
+                rows: 2,
+                cell_pixels: None,
+            }),
+            modes: Some(Modes::default()),
+            colors: Some(WireColors {
+                foreground: [0xff; 3],
+                background: [0; 3],
+                cursor: [0, 0xff, 0],
+                cursor_text: [0; 3],
+                palette,
+                foreground_overridden: false,
+                background_overridden: false,
+                cursor_overridden: false,
+                palette_overrides: [0; 4],
+            }),
+            rows,
+            ..ScreenUpdate::default()
+        };
+        update.validate().unwrap();
+        let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
+        draw(decoder.apply(1, None, update, |_| None).unwrap())
+    }
+
+    #[test]
+    fn each_character_keeps_its_column_with_its_theme_colors_and_the_cursor_shows_its_cell() {
+        let red_on_blue = StyleRef::Inline(Style {
+            foreground: WireColor::Palette(1),
+            background: WireColor::Rgb([0, 0, 0xff]),
+            underline_color: WireColor::Default,
+            flags: spaceterm_protocol::protocol::screen::flags::BOLD,
+            underline: 0,
+        });
+        let row = Row {
+            index: 0,
+            wrapped: false,
+            runs: vec![
+                run("ab", StyleRef::Default, Cells::Narrow),
+                run("cd", red_on_blue, Cells::Narrow),
+            ],
+        };
+        let cursor = Cursor {
+            position: Some(CursorPosition {
+                column: 2,
+                row: 0,
+                width: 1,
+            }),
+            visible: true,
+            blinking: false,
+            shape: 0,
+        };
+        let screen = keyframe(vec![row], cursor);
+
+        assert_eq!(
+            (screen.columns, screen.rows, screen.background),
+            (10, 2, BLACK)
+        );
+        let text = |column, text: &str, color, bold| TextRun {
+            column,
+            width: 2,
+            text: text.to_owned(),
+            per_cell: true,
+            color,
+            bold,
+            italic: false,
+        };
+        assert_eq!(
+            screen.lines[0],
+            TerminalLine {
+                backgrounds: vec![CellSpan {
+                    start: 2,
+                    len: 2,
+                    color: BLUE,
+                }],
+                text: vec![text(0, "ab", WHITE, false), text(2, "cd", RED, true)],
+                lines: vec![],
+            }
+        );
+        assert_eq!(
+            screen.cursor,
+            Some(TerminalCursor {
+                row: 0,
+                column: 2,
+                width: 1,
+                shape: CursorShape::Block,
+                color: CURSOR,
+                text_color: BLACK,
+                text: "c".to_owned(),
+                bold: true,
+                italic: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_wide_character_is_one_run_two_columns_wide_and_a_hidden_cursor_shows_none() {
+        let row = Row {
+            index: 1,
+            wrapped: false,
+            runs: vec![run(
+                "x界y",
+                StyleRef::Default,
+                Cells::Explicit(vec![1, 3, 0, 1]),
+            )],
+        };
+        let screen = keyframe(vec![row], Cursor::default());
+
+        let texts: Vec<_> = screen.lines[1]
+            .text
+            .iter()
+            .map(|run| (run.column, run.width, run.text.as_str(), run.per_cell))
+            .collect();
+        assert_eq!(
+            texts,
+            [(0, 1, "x", true), (1, 2, "界", false), (3, 1, "y", true)]
+        );
+        assert_eq!(screen.cursor, None);
+    }
+}

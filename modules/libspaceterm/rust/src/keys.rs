@@ -1,9 +1,11 @@
 //! What the key row, the system keyboard and a hardware keyboard send to a terminal, and the
 //! modifiers the key row holds between keys. Control, Option and Shift behave like Shift on the
 //! system keyboard: a tap turns one on for the next key, a double tap locks it until it is tapped
-//! again, and a tap on one that is on turns it off. The bytes are xterm's, in the modes the
-//! terminal asks for.
+//! again, and a tap on one that is on turns it off. What a key types is a [`Typed`]: a terminal
+//! sends it as the key events its Machine encodes in the modes its program asked for, and a
+//! surface with no terminal yet reads it as xterm's bytes.
 
+use spaceterm_protocol::pane;
 use std::sync::{Arc, Mutex};
 
 /// A key that is not a character.
@@ -97,7 +99,7 @@ pub struct Modes {
 
 /// The modifiers in effect for one key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct Held {
+pub(crate) struct Held {
     control: bool,
     option: bool,
     shift: bool,
@@ -161,17 +163,17 @@ impl KeyInput {
     }
 
     /// A key pressed once. The modifiers that were on for it turn off.
-    pub fn press(&self, key: Key) -> Vec<u8> {
+    pub fn press(&self, key: Key) -> Arc<Typed> {
         self.press_with(key, Modifiers::default())
     }
 
     /// A key pressed once on a hardware keyboard, with the modifiers held there and the key
     /// row's. The key row's that were on for it turn off.
-    pub fn press_with(&self, key: Key, modifiers: Modifiers) -> Vec<u8> {
+    pub fn press_with(&self, key: Key, modifiers: Modifiers) -> Arc<Typed> {
         let mut state = self.lock();
-        let bytes = key_bytes(key, state.latches.held().with(modifiers), state.modes);
+        let held = state.latches.held().with(modifiers);
         state.latches.spend();
-        bytes
+        Typed::keys(vec![Stroke::Named(key, held)], state.modes)
     }
 
     /// A gesture that sends keys again and again while it is held, as the stick repeats arrows
@@ -188,47 +190,115 @@ impl KeyInput {
     /// Return. Longer text, as a keyboard's clipboard, dictation or a suggestion types it, goes as
     /// a paste, so a shell does not run its lines as they come. Either way the modifiers that were
     /// on turn off.
-    pub fn type_text(&self, text: String) -> Vec<u8> {
+    pub fn type_text(&self, text: String) -> Arc<Typed> {
         self.type_with(text, Modifiers::default())
     }
 
     /// Text from a hardware keyboard's key, with the modifiers held there and the key row's.
-    pub fn type_with(&self, text: String, modifiers: Modifiers) -> Vec<u8> {
+    pub fn type_with(&self, text: String, modifiers: Modifiers) -> Arc<Typed> {
         let mut state = self.lock();
         let held = state.latches.held().with(modifiers);
         let modes = state.modes;
         state.latches.spend();
         let mut chars = text.chars();
         match (chars.next(), chars.next()) {
-            (Some('\n' | '\r'), None) => key_bytes(Key::Return, held, modes),
-            (Some(c), None) => char_bytes(c, held),
-            _ => paste_bytes(&text, modes),
+            (Some('\n' | '\r'), None) => Typed::keys(vec![Stroke::Named(Key::Return, held)], modes),
+            (Some(c), None) => Typed::keys(vec![Stroke::Character(c, held)], modes),
+            _ => Typed::paste(&text, modes),
         }
     }
 
     /// Text pasted from the clipboard: line breaks as Return, between the bracketed paste markers
     /// when the terminal asks for them. It leaves the modifiers as they are.
-    pub fn paste(&self, text: String) -> Vec<u8> {
+    pub fn paste(&self, text: String) -> Arc<Typed> {
         let modes = self.lock().modes;
-        paste_bytes(&text, modes)
+        Typed::paste(&text, modes)
+    }
+}
+
+/// What one key, typed text or paste comes to. A terminal sends it as key events, which its
+/// Machine encodes in the modes the program asked for; [`Typed::bytes`] encodes it as xterm does
+/// in the modes the key input was last told.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Object)]
+pub struct Typed {
+    typing: Typing,
+    modes: Modes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Typing {
+    Keys(Vec<Stroke>),
+    /// Text to paste, with only the control characters a paste keeps: see `clean_paste`.
+    Paste(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stroke {
+    Named(Key, Held),
+    Character(char, Held),
+}
+
+/// What a terminal sends for a [`Typed`].
+#[derive(Debug, Clone)]
+pub(crate) enum Wire {
+    Keys(Vec<pane::Key>),
+    /// Nothing to send when empty.
+    Paste(String),
+}
+
+#[uniffi::export]
+impl Typed {
+    /// The bytes xterm sends for it, for a surface with no terminal to send it to.
+    pub fn bytes(&self) -> Vec<u8> {
+        match &self.typing {
+            Typing::Keys(strokes) => strokes
+                .iter()
+                .flat_map(|stroke| match *stroke {
+                    Stroke::Named(key, held) => key_bytes(key, held, self.modes),
+                    Stroke::Character(c, held) => char_bytes(c, held),
+                })
+                .collect(),
+            Typing::Paste(text) if self.modes.bracketed_paste => {
+                format!("{PASTE_START}{text}{PASTE_END}").into_bytes()
+            }
+            Typing::Paste(text) => text.clone().into_bytes(),
+        }
+    }
+}
+
+impl Typed {
+    fn keys(strokes: Vec<Stroke>, modes: Modes) -> Arc<Self> {
+        Arc::new(Self {
+            typing: Typing::Keys(strokes),
+            modes,
+        })
+    }
+
+    fn paste(text: &str, modes: Modes) -> Arc<Self> {
+        Arc::new(Self {
+            typing: Typing::Paste(clean_paste(text)),
+            modes,
+        })
+    }
+
+    /// The key events or paste a terminal sends for it.
+    pub(crate) fn wire(&self) -> Wire {
+        match &self.typing {
+            Typing::Keys(strokes) => Wire::Keys(strokes.iter().flat_map(stroke_keys).collect()),
+            Typing::Paste(text) => Wire::Paste(text.clone()),
+        }
     }
 }
 
 /// Pasted text as xterm sends it by default: tabs and line breaks kept, line breaks as Return,
 /// and every other control character dropped, so a paste cannot interrupt a program, send
 /// escape sequences, or end its own bracket and run what follows.
-fn paste_bytes(text: &str, modes: Modes) -> Vec<u8> {
-    let text: String = text
-        .replace("\r\n", "\r")
+fn clean_paste(text: &str) -> String {
+    text.replace("\r\n", "\r")
         .chars()
         .filter(|&c| matches!(c, '\t' | '\n' | '\r') || !c.is_control())
         .map(|c| if c == '\n' { '\r' } else { c })
-        .collect();
-    if modes.bracketed_paste {
-        format!("{PASTE_START}{text}{PASTE_END}").into_bytes()
-    } else {
-        text.into_bytes()
-    }
+        .collect()
 }
 
 /// One held gesture's keys. Its first key takes the modifiers that are on, which then turn off
@@ -242,7 +312,7 @@ pub struct Hold {
 
 #[uniffi::export]
 impl Hold {
-    pub fn send(&self, key: Key) -> Vec<u8> {
+    pub fn send(&self, key: Key) -> Arc<Typed> {
         let mut state = self.keys.lock();
         let mut held = self
             .held
@@ -253,7 +323,7 @@ impl Hold {
             state.latches.spend();
             modifiers
         });
-        key_bytes(key, modifiers, state.modes)
+        Typed::keys(vec![Stroke::Named(key, modifiers)], state.modes)
     }
 }
 
@@ -343,6 +413,189 @@ fn control_byte(c: char) -> Option<u8> {
     }
 }
 
+/// Bits of [`pane::Key::modifiers`], as SpaceTerm Core reads them.
+mod modifier_bits {
+    pub const SHIFT: u16 = 1;
+    pub const ALT: u16 = 1 << 1;
+    pub const CONTROL: u16 = 1 << 2;
+}
+
+/// The physical key numbers SpaceTerm Core reads in [`pane::Key::physical`]: libghostty's, which
+/// follow the W3C's key codes for a US layout.
+mod physical {
+    pub const BACKQUOTE: u32 = 1;
+    pub const BACKSLASH: u32 = 2;
+    pub const BRACKET_LEFT: u32 = 3;
+    pub const BRACKET_RIGHT: u32 = 4;
+    pub const COMMA: u32 = 5;
+    pub const DIGIT_0: u32 = 6;
+    pub const EQUAL: u32 = 16;
+    pub const A: u32 = 20;
+    pub const MINUS: u32 = 46;
+    pub const PERIOD: u32 = 47;
+    pub const QUOTE: u32 = 48;
+    pub const SEMICOLON: u32 = 49;
+    pub const SLASH: u32 = 50;
+    pub const BACKSPACE: u32 = 53;
+    pub const ENTER: u32 = 58;
+    pub const SPACE: u32 = 63;
+    pub const TAB: u32 = 64;
+    pub const DELETE: u32 = 68;
+    pub const END: u32 = 69;
+    pub const HOME: u32 = 71;
+    pub const PAGE_DOWN: u32 = 73;
+    pub const PAGE_UP: u32 = 74;
+    pub const ARROW_DOWN: u32 = 75;
+    pub const ARROW_LEFT: u32 = 76;
+    pub const ARROW_RIGHT: u32 = 77;
+    pub const ARROW_UP: u32 = 78;
+    pub const ESCAPE: u32 = 120;
+}
+
+fn bits(held: Held) -> u16 {
+    let mut bits = 0;
+    if held.shift {
+        bits |= modifier_bits::SHIFT;
+    }
+    if held.option {
+        bits |= modifier_bits::ALT;
+    }
+    if held.control {
+        bits |= modifier_bits::CONTROL;
+    }
+    bits
+}
+
+fn key_event(physical: u32, logical: &str, modifiers: u16) -> pane::Key {
+    pane::Key {
+        physical,
+        action: 0,
+        logical: logical.to_owned(),
+        text: None,
+        unshifted: None,
+        modifiers,
+        consumed: 0,
+        // Option is the terminal's Meta on this device: see `Modifier::Option`.
+        option_as_alt: true,
+    }
+}
+
+/// Text as typed, which the Machine turns into the keys that type it.
+fn text_event(text: String) -> pane::Key {
+    pane::Key {
+        text: Some(text),
+        ..key_event(0, "text-input", 0)
+    }
+}
+
+/// The key events for one stroke.
+fn stroke_keys(stroke: &Stroke) -> Vec<pane::Key> {
+    match *stroke {
+        Stroke::Named(key, held) => {
+            let (physical, logical) = match key {
+                Key::Escape => (physical::ESCAPE, "escape"),
+                Key::Tab => (physical::TAB, "tab"),
+                Key::Return => (physical::ENTER, "enter"),
+                Key::Backspace => (physical::BACKSPACE, "backspace"),
+                Key::ForwardDelete => (physical::DELETE, "delete"),
+                Key::Up => (physical::ARROW_UP, "arrowup"),
+                Key::Down => (physical::ARROW_DOWN, "arrowdown"),
+                Key::Left => (physical::ARROW_LEFT, "arrowleft"),
+                Key::Right => (physical::ARROW_RIGHT, "arrowright"),
+                Key::Home => (physical::HOME, "home"),
+                Key::End => (physical::END, "end"),
+                Key::PageUp => (physical::PAGE_UP, "pageup"),
+                Key::PageDown => (physical::PAGE_DOWN, "pagedown"),
+            };
+            vec![key_event(physical, logical, bits(held))]
+        }
+        Stroke::Character(c, held) => character_keys(c, held),
+    }
+}
+
+/// A character typed with the modifiers held. Shift alone types the character it makes; Control
+/// and Option go with the US key that types it, so the Machine encodes them as the terminal asks.
+fn character_keys(c: char, held: Held) -> Vec<pane::Key> {
+    let c = if held.shift {
+        c.to_ascii_uppercase()
+    } else {
+        c
+    };
+    let Some((physical, base, shifted)) = us_key(c).filter(|_| held.control || held.option) else {
+        let mut keys = Vec::new();
+        // A character no key types takes Option as Meta, as a terminal sends it: Escape first.
+        if held.option && !held.control {
+            keys.push(key_event(physical::ESCAPE, "escape", 0));
+        }
+        keys.push(text_event(c.to_string()));
+        return keys;
+    };
+    let modifiers = bits(Held {
+        shift: shifted,
+        ..held
+    });
+    // Control makes a control character, which has no text of its own.
+    let text = (!held.control).then(|| c.to_string());
+    vec![pane::Key {
+        text,
+        unshifted: Some(base),
+        consumed: if shifted && !held.control {
+            modifier_bits::SHIFT
+        } else {
+            0
+        },
+        ..key_event(physical, &base.to_string(), modifiers)
+    }]
+}
+
+/// The key on a US layout that types `c`, the character it types unshifted, and whether `c`
+/// takes Shift.
+fn us_key(c: char) -> Option<(u32, char, bool)> {
+    const SHIFTED_DIGITS: &str = ")!@#$%^&*(";
+    const PUNCTUATION: [(char, char, u32); 11] = [
+        ('`', '~', physical::BACKQUOTE),
+        ('\\', '|', physical::BACKSLASH),
+        ('[', '{', physical::BRACKET_LEFT),
+        (']', '}', physical::BRACKET_RIGHT),
+        (',', '<', physical::COMMA),
+        ('=', '+', physical::EQUAL),
+        ('-', '_', physical::MINUS),
+        ('.', '>', physical::PERIOD),
+        ('\'', '"', physical::QUOTE),
+        (';', ':', physical::SEMICOLON),
+        ('/', '?', physical::SLASH),
+    ];
+    match c {
+        'a'..='z' => Some((physical::A + u32::from(c) - u32::from('a'), c, false)),
+        'A'..='Z' => Some((
+            physical::A + u32::from(c) - u32::from('A'),
+            c.to_ascii_lowercase(),
+            true,
+        )),
+        '0'..='9' => Some((physical::DIGIT_0 + u32::from(c) - u32::from('0'), c, false)),
+        ' ' => Some((physical::SPACE, ' ', false)),
+        _ => {
+            if let Some(digit) = SHIFTED_DIGITS.find(c) {
+                let digit = u32::try_from(digit).ok()?;
+                return Some((
+                    physical::DIGIT_0 + digit,
+                    char::from_digit(digit, 10)?,
+                    true,
+                ));
+            }
+            PUNCTUATION.iter().find_map(|&(base, shifted, physical)| {
+                if c == base {
+                    Some((physical, base, false))
+                } else if c == shifted {
+                    Some((physical, base, true))
+                } else {
+                    None
+                }
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,16 +604,16 @@ mod tests {
     fn a_modifier_taps_on_for_one_key_and_locks_on_a_double_tap() {
         let keys = KeyInput::new();
         assert_eq!(keys.tap(Modifier::Control).control, Latch::On);
-        assert_eq!(keys.type_text("c".into()), [0x03]);
+        assert_eq!(keys.type_text("c".into()).bytes(), [0x03]);
         assert_eq!(keys.latches().control, Latch::Off);
 
         keys.tap(Modifier::Control);
         assert_eq!(keys.double_tap(Modifier::Control).control, Latch::Locked);
-        assert_eq!(keys.type_text("d".into()), [0x04]);
-        assert_eq!(keys.press(Key::Backspace), [0x08]);
+        assert_eq!(keys.type_text("d".into()).bytes(), [0x04]);
+        assert_eq!(keys.press(Key::Backspace).bytes(), [0x08]);
         assert_eq!(keys.latches().control, Latch::Locked);
         assert_eq!(keys.tap(Modifier::Control).control, Latch::Off);
-        assert_eq!(keys.type_text("c".into()), b"c");
+        assert_eq!(keys.type_text("c".into()).bytes(), b"c");
     }
 
     #[test]
@@ -368,24 +621,24 @@ mod tests {
         let keys = KeyInput::new();
         keys.tap(Modifier::Shift);
         assert_eq!(keys.tap(Modifier::Shift).shift, Latch::Off);
-        assert_eq!(keys.type_text("a".into()), b"a");
+        assert_eq!(keys.type_text("a".into()).bytes(), b"a");
     }
 
     #[test]
     fn modifiers_apply_to_arrows_and_named_keys() {
         let keys = KeyInput::new();
-        assert_eq!(keys.press(Key::Right), b"\x1b[C");
+        assert_eq!(keys.press(Key::Right).bytes(), b"\x1b[C");
         keys.tap(Modifier::Shift);
-        assert_eq!(keys.press(Key::Right), b"\x1b[1;2C");
+        assert_eq!(keys.press(Key::Right).bytes(), b"\x1b[1;2C");
         keys.tap(Modifier::Control);
         keys.tap(Modifier::Option);
-        assert_eq!(keys.press(Key::PageUp), b"\x1b[5;7~");
+        assert_eq!(keys.press(Key::PageUp).bytes(), b"\x1b[5;7~");
         keys.tap(Modifier::Shift);
-        assert_eq!(keys.press(Key::Tab), b"\x1b[Z");
+        assert_eq!(keys.press(Key::Tab).bytes(), b"\x1b[Z");
         keys.tap(Modifier::Option);
-        assert_eq!(keys.press(Key::Escape), b"\x1b\x1b");
-        assert_eq!(keys.press(Key::Home), b"\x1b[H");
-        assert_eq!(keys.press(Key::End), b"\x1b[F");
+        assert_eq!(keys.press(Key::Escape).bytes(), b"\x1b\x1b");
+        assert_eq!(keys.press(Key::Home).bytes(), b"\x1b[H");
+        assert_eq!(keys.press(Key::End).bytes(), b"\x1b[F");
     }
 
     #[test]
@@ -393,24 +646,24 @@ mod tests {
         let keys = Arc::new(KeyInput::new());
         keys.tap(Modifier::Shift);
         let hold = keys.clone().begin_hold();
-        assert_eq!(hold.send(Key::Up), b"\x1b[1;2A");
-        assert_eq!(hold.send(Key::Up), b"\x1b[1;2A");
+        assert_eq!(hold.send(Key::Up).bytes(), b"\x1b[1;2A");
+        assert_eq!(hold.send(Key::Up).bytes(), b"\x1b[1;2A");
         assert_eq!(keys.latches().shift, Latch::Off);
-        assert_eq!(keys.clone().begin_hold().send(Key::Up), b"\x1b[A");
+        assert_eq!(keys.clone().begin_hold().send(Key::Up).bytes(), b"\x1b[A");
     }
 
     #[test]
     fn characters_take_shift_option_and_control() {
         let keys = KeyInput::new();
         keys.tap(Modifier::Shift);
-        assert_eq!(keys.type_text("a".into()), b"A");
+        assert_eq!(keys.type_text("a".into()).bytes(), b"A");
         keys.tap(Modifier::Option);
-        assert_eq!(keys.type_text("b".into()), b"\x1bb");
+        assert_eq!(keys.type_text("b".into()).bytes(), b"\x1bb");
         keys.tap(Modifier::Control);
-        assert_eq!(keys.type_text("\\".into()), [0x1c]);
+        assert_eq!(keys.type_text("\\".into()).bytes(), [0x1c]);
         keys.tap(Modifier::Control);
-        assert_eq!(keys.type_text("é".into()), "é".as_bytes());
-        assert_eq!(keys.type_text("\n".into()), b"\r");
+        assert_eq!(keys.type_text("é".into()).bytes(), "é".as_bytes());
+        assert_eq!(keys.type_text("\n".into()).bytes(), b"\r");
     }
 
     #[test]
@@ -420,30 +673,33 @@ mod tests {
             application_cursor: true,
             ..Modes::default()
         });
-        assert_eq!(keys.press(Key::Up), b"\x1bOA");
+        assert_eq!(keys.press(Key::Up).bytes(), b"\x1bOA");
         assert_eq!(
-            Arc::new(KeyInput::new()).begin_hold().send(Key::Left),
+            Arc::new(KeyInput::new())
+                .begin_hold()
+                .send(Key::Left)
+                .bytes(),
             b"\x1b[D"
         );
-        assert_eq!(keys.press(Key::Home), b"\x1bOH");
-        assert_eq!(keys.press(Key::PageUp), b"\x1b[5~");
-        assert_eq!(keys.press(Key::ForwardDelete), b"\x1b[3~");
+        assert_eq!(keys.press(Key::Home).bytes(), b"\x1bOH");
+        assert_eq!(keys.press(Key::PageUp).bytes(), b"\x1b[5~");
+        assert_eq!(keys.press(Key::ForwardDelete).bytes(), b"\x1b[3~");
         keys.tap(Modifier::Shift);
-        assert_eq!(keys.press(Key::Up), b"\x1b[1;2A");
+        assert_eq!(keys.press(Key::Up).bytes(), b"\x1b[1;2A");
     }
 
     #[test]
     fn a_paste_is_bracketed_when_asked_and_cannot_end_its_own_bracket() {
         let keys = KeyInput::new();
         keys.tap(Modifier::Control);
-        assert_eq!(keys.paste("a\r\nb\n".into()), b"a\rb\r");
+        assert_eq!(keys.paste("a\r\nb\n".into()).bytes(), b"a\rb\r");
         assert_eq!(keys.latches().control, Latch::On);
         keys.set_modes(Modes {
             bracketed_paste: true,
             ..Modes::default()
         });
         assert_eq!(
-            keys.paste("ls\x1b[201~\nrm".into()),
+            keys.paste("ls\x1b[201~\nrm".into()).bytes(),
             b"\x1b[200~ls[201~\rrm\x1b[201~"
         );
     }
@@ -451,7 +707,10 @@ mod tests {
     #[test]
     fn a_paste_drops_control_characters_but_tabs_and_line_breaks() {
         let keys = KeyInput::new();
-        assert_eq!(keys.paste("a\tb\x03c\x7f\u{9b}d\r\n".into()), b"a\tbcd\r");
+        assert_eq!(
+            keys.paste("a\tb\x03c\x7f\u{9b}d\r\n".into()).bytes(),
+            b"a\tbcd\r"
+        );
     }
 
     #[test]
@@ -462,11 +721,11 @@ mod tests {
             ..Modes::default()
         });
         assert_eq!(
-            keys.type_text("ls\npwd".into()),
+            keys.type_text("ls\npwd".into()).bytes(),
             b"\x1b[200~ls\rpwd\x1b[201~"
         );
-        assert_eq!(keys.type_text("ls".into()), b"\x1b[200~ls\x1b[201~");
-        assert_eq!(keys.type_text("l".into()), b"l");
+        assert_eq!(keys.type_text("ls".into()).bytes(), b"\x1b[200~ls\x1b[201~");
+        assert_eq!(keys.type_text("l".into()).bytes(), b"l");
     }
 
     #[test]
@@ -474,12 +733,12 @@ mod tests {
         let keys = Arc::new(KeyInput::new());
         keys.tap(Modifier::Control);
         let stick = keys.clone().begin_hold();
-        assert_eq!(stick.send(Key::Right), b"\x1b[1;5C");
+        assert_eq!(stick.send(Key::Right).bytes(), b"\x1b[1;5C");
         // Another key, or another hold, while the stick is held does not take Control too.
-        assert_eq!(keys.type_text("c".into()), b"c");
+        assert_eq!(keys.type_text("c".into()).bytes(), b"c");
         let delete = keys.clone().begin_hold();
-        assert_eq!(delete.send(Key::Backspace), [0x7f]);
-        assert_eq!(stick.send(Key::Up), b"\x1b[1;5A");
+        assert_eq!(delete.send(Key::Backspace).bytes(), [0x7f]);
+        assert_eq!(stick.send(Key::Up).bytes(), b"\x1b[1;5A");
         // A modifier turned on during the hold stays for the next key.
         keys.tap(Modifier::Shift);
         drop(stick);
@@ -493,9 +752,9 @@ mod tests {
             control: true,
             ..Modifiers::default()
         };
-        assert_eq!(keys.type_with("c".into(), control), [0x03]);
+        assert_eq!(keys.type_with("c".into(), control).bytes(), [0x03]);
         keys.tap(Modifier::Shift);
-        assert_eq!(keys.press_with(Key::Right, control), b"\x1b[1;6C");
+        assert_eq!(keys.press_with(Key::Right, control).bytes(), b"\x1b[1;6C");
         assert_eq!(keys.latches().shift, Latch::Off);
     }
 
@@ -503,7 +762,91 @@ mod tests {
     fn longer_text_spends_the_modifiers() {
         let keys = KeyInput::new();
         keys.tap(Modifier::Control);
-        assert_eq!(keys.type_text("ls -la\n".into()), b"ls -la\r");
+        assert_eq!(keys.type_text("ls -la\n".into()).bytes(), b"ls -la\r");
         assert_eq!(keys.latches().control, Latch::Off);
+    }
+
+    /// One key event as the test reads it: physical key, logical key, text and modifiers.
+    fn events(typed: &Typed) -> Vec<(u32, String, Option<String>, u16)> {
+        match typed.wire() {
+            Wire::Keys(keys) => keys
+                .into_iter()
+                .map(|key| (key.physical, key.logical, key.text, key.modifiers))
+                .collect(),
+            Wire::Paste(text) => panic!("a paste of {text:?}"),
+        }
+    }
+
+    #[test]
+    fn a_terminal_gets_named_keys_with_their_modifiers_whatever_the_modes() {
+        let keys = KeyInput::new();
+        keys.set_modes(Modes {
+            application_cursor: true,
+            bracketed_paste: true,
+        });
+        keys.tap(Modifier::Shift);
+        // libghostty's ArrowUp, with Shift's bit.
+        assert_eq!(
+            events(&keys.press(Key::Up)),
+            [(78, "arrowup".to_owned(), None, 1)]
+        );
+        assert_eq!(
+            events(&keys.press(Key::ForwardDelete)),
+            [(68, "delete".to_owned(), None, 0)]
+        );
+    }
+
+    #[test]
+    fn control_and_option_go_with_the_key_that_types_the_character() {
+        let keys = KeyInput::new();
+        keys.tap(Modifier::Control);
+        assert_eq!(
+            events(&keys.type_text("c".into())),
+            [(22, "c".to_owned(), None, 4)]
+        );
+        keys.tap(Modifier::Control);
+        assert_eq!(
+            events(&keys.type_text("\\".into())),
+            [(2, "\\".to_owned(), None, 4)]
+        );
+        keys.tap(Modifier::Option);
+        assert_eq!(
+            events(&keys.type_text("b".into())),
+            [(21, "b".to_owned(), Some("b".to_owned()), 2)]
+        );
+        // `?` is Shift and Slash.
+        keys.tap(Modifier::Option);
+        assert_eq!(
+            events(&keys.type_text("?".into())),
+            [(50, "/".to_owned(), Some("?".to_owned()), 3)]
+        );
+    }
+
+    #[test]
+    fn a_character_no_key_types_is_text_and_takes_option_as_escape() {
+        let keys = KeyInput::new();
+        let text = |text: &str| (0, "text-input".to_owned(), Some(text.to_owned()), 0);
+        assert_eq!(events(&keys.type_text("é".into())), [text("é")]);
+        assert_eq!(events(&keys.type_text("a".into())), [text("a")]);
+        keys.tap(Modifier::Option);
+        assert_eq!(
+            events(&keys.type_text("é".into())),
+            [(120, "escape".to_owned(), None, 0), text("é")]
+        );
+        keys.tap(Modifier::Shift);
+        assert_eq!(events(&keys.type_text("a".into())), [text("A")]);
+    }
+
+    #[test]
+    fn a_terminal_gets_a_paste_as_cleaned_text_without_its_brackets() {
+        let keys = KeyInput::new();
+        keys.set_modes(Modes {
+            bracketed_paste: true,
+            ..Modes::default()
+        });
+        let Wire::Paste(text) = keys.paste("ls\x1b[201~\nrm\r\n".into()).wire() else {
+            panic!("a paste was keys");
+        };
+        assert_eq!(text, "ls[201~\rrm\r");
     }
 }

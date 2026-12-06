@@ -25,6 +25,9 @@ public class TerminalModule: Module {
       }
       Prop("pasteText") { (view: TerminalView, text: PasteText) in view.pasteText = text }
       Prop("openLinkTitle") { (view: TerminalView, title: String) in view.openLinkTitle = title }
+      Prop("clipboard") { (view: TerminalView, access: ClipboardPermissions) in
+        view.clipboard = ClipboardAccess(writes: access.writes, reads: access.reads)
+      }
 
       Events("onState", "onUnsent", "onPasteboard", "onOpenLink")
 
@@ -61,6 +64,12 @@ struct PasteText: Record {
   @Field var risky = ""
   @Field var confirm = ""
   @Field var cancel = ""
+}
+
+/** What programs may do with the pasteboard, as the person set it. */
+struct ClipboardPermissions: Record {
+  @Field var writes = true
+  @Field var reads = false
 }
 
 struct TerminalInset: Record {

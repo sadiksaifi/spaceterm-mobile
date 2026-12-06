@@ -47,6 +47,10 @@ final class TerminalView: ExpoView {
     }
   }
   var pasteText: PasteText?
+  /** What programs may do with the pasteboard, as the person set it. */
+  var clipboard = ClipboardAccess(writes: true, reads: false) {
+    didSet { if clipboard != oldValue { terminal?.setClipboard(access: clipboard) } }
+  }
   /** Whether a tap raises the keyboard. While false, the keyboard goes down, Find's too. */
   var active = true {
     didSet {
@@ -335,6 +339,7 @@ final class TerminalView: ExpoView {
       machineId: machineId, workspaceId: workspaceId, paneId: paneId, size: size, style: style,
       listener: events)
     opened = pane
+    terminal?.setClipboard(access: clipboard)
     if UIApplication.shared.applicationState == .background { appHidden() }
     refresh()
   }
@@ -455,6 +460,15 @@ final class TerminalView: ExpoView {
   }
 
   /**
+   * Answers a program's read of the pasteboard: empty when it has no text, which is known without
+   * reading it, and nothing where the person keeps it from this app.
+   */
+  fileprivate func readPasteboard(for id: UInt64) {
+    let pasteboard = UIPasteboard.general
+    terminal?.clipboardText(id: id, text: pasteboard.hasStrings ? pasteboard.string : "")
+  }
+
+  /**
    * Asks before the paste the Machine holds goes to the terminal, which then drops or sends it.
    * An alert for a paste that no longer waits goes away: its answer would be for no paste.
    */
@@ -529,6 +543,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func copied(text: String, html: String?) {
     DispatchQueue.main.async { [weak self] in self?.view?.pasteboard(text: text, html: html) }
+  }
+
+  func clipboardRead(id: UInt64) {
+    DispatchQueue.main.async { [weak self] in self?.view?.readPasteboard(for: id) }
   }
 
   private func schedule() {

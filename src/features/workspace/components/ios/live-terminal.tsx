@@ -51,7 +51,7 @@ export function LiveTerminal({
   onClosePane: (() => void) | undefined;
 }) {
   const colors = useTerminalColors();
-  const { fontSize } = usePreferences();
+  const { fontSize, privacy } = usePreferences();
   const bottom = use(BarInset);
   const top = use(HeaderInset);
   const terminal = useRef<TerminalHandle>(null);
@@ -79,6 +79,7 @@ export function LiveTerminal({
         active={active && cover.shown === null}
         keyboardLabel={copy.showKeyboard}
         pasteText={copy.pasteAlert}
+        clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
         openLinkTitle={copy.openLink}
         onOpenLink={({ nativeEvent }) => void openBrowserAsync(nativeEvent.url).catch(() => {})}
         onState={(event) => {

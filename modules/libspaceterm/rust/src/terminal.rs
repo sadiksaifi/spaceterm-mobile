@@ -9,10 +9,14 @@
 mod draw;
 mod links;
 mod reading;
+mod requests;
+
+pub use requests::ClipboardAccess;
 
 use reading::{
     FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
 };
+use requests::{Action, Facts};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
@@ -66,8 +70,12 @@ pub trait TerminalListener: Send + Sync {
     /// A paste waits for the person to confirm it, or the one that waited went: read
     /// `PaneTerminal::paste_request`, then call `PaneTerminal::resolve_paste`.
     fn paste_requested(&self);
-    /// What `PaneTerminal::copy` copied, as plain text and as HTML, for the pasteboard.
+    /// Text for the pasteboard: what `PaneTerminal::copy` copied, as plain text and as HTML, or
+    /// what a program copied, as plain text.
     fn copied(&self, text: String, html: Option<String>);
+    /// A program asks for the pasteboard's text: answer `PaneTerminal::clipboard_text` with `id`.
+    /// An answer after the second the Machine gives it goes nowhere.
+    fn clipboard_read(&self, id: u64);
 }
 
 /// A paste the Machine holds until the person confirms it, as it could run commands.
@@ -397,6 +405,28 @@ impl PaneTerminal {
         self.shared.inbox.push(Event::FindStep(step));
     }
 
+    /// What programs may do with this device's clipboard, from their next request on.
+    pub fn set_clipboard(&self, access: ClipboardAccess) {
+        self.shared.lock().clipboard = access;
+    }
+
+    /// Answers the read `TerminalListener::clipboard_read` asked for as `id` with the pasteboard's
+    /// text, empty when it has none, or `None` where the person kept it from this app. A read
+    /// whose time ran out, or that the Pane's focus moved past, goes unanswered, as the Machine
+    /// has dropped it.
+    pub fn clipboard_text(&self, id: u64, text: Option<String>) {
+        let mut view = self.shared.lock();
+        let Some(read) = view.read.take_if(|read| read.id == id) else {
+            return;
+        };
+        let current = view.visible && view.focus == read.generation;
+        let (true, true, Some(channel)) = (current, Instant::now() < read.deadline, &view.channel)
+        else {
+            return;
+        };
+        let _ = channel.effect_done(read.generation, read.id, requests::read_completion(text));
+    }
+
     /// Lets the Pane go: its channel is released and nothing more is told. Idempotent.
     pub fn release(&self) {
         self.shared.stop();
@@ -465,6 +495,8 @@ pub(crate) fn open(
             copy: None,
             find: None,
             finds: 0,
+            clipboard: ClipboardAccess::default(),
+            read: None,
         }),
     });
     // A change to the Machine's connection or Inventory wakes a terminal waiting for one.
@@ -530,6 +562,17 @@ struct View {
     /// The Terminal Find query while Find is open, and the count of the platform's changes to it.
     find: Option<String>,
     finds: u64,
+    clipboard: ClipboardAccess,
+    /// The pasteboard read the platform has yet to answer.
+    read: Option<Read>,
+}
+
+/// A program's read of the pasteboard, which the Machine drops at `deadline`.
+#[derive(Clone, Copy)]
+struct Read {
+    id: u64,
+    generation: u64,
+    deadline: Instant,
 }
 
 /// A paste the Machine holds for the person to confirm.
@@ -634,6 +677,7 @@ impl Shared {
             view.channel = None;
             view.sent = None;
             view.pastes.clear();
+            view.read = None;
             (view.link.take(), number, view.paste.take().is_some())
         };
         if let (Some(link), Some(number)) = (link, number) {
@@ -1097,7 +1141,9 @@ fn live(
             }
             // A new claim says why the Session ended, and starts nothing.
             ChannelEvent::Pane(event) if event.last() => return Release::Reclaim,
-            ChannelEvent::Pane(PaneEvent::Effect(request)) => deny(&channel, &request),
+            ChannelEvent::Pane(PaneEvent::Effect(request)) => {
+                effect(shared, &channel, &request);
+            }
             // A paste that could run commands waits for the person.
             ChannelEvent::Pane(PaneEvent::Input {
                 serial,
@@ -1234,16 +1280,37 @@ fn expire_paste(shared: &Shared) -> Option<Instant> {
     None
 }
 
-/// Answers a program's request this device does not carry out: reading or writing the clipboard,
-/// and permission setup. A bell, a finished command and a revealed Pane need no answer.
-fn deny(channel: &ChannelHandle, request: &effects::Request) {
-    if matches!(
-        request.effect,
-        effects::Effect::ClipboardRead { .. }
-            | effects::Effect::ClipboardWrite { .. }
-            | effects::Effect::PermissionSetup { .. }
-    ) {
-        let _ = channel.effect_done(request.generation, request.id, effects::Completion::Denied);
+/// Carries out a program's request, or answers that this device does not: see `requests`.
+fn effect(shared: &Shared, channel: &ChannelHandle, request: &effects::Request) {
+    let action = {
+        let mut view = shared.lock();
+        let facts = Facts {
+            focus: view.focus,
+            visible: view.visible,
+            access: view.clipboard,
+        };
+        let action = requests::decide(request, facts, Instant::now());
+        if let Action::Read(deadline) = action {
+            view.read = Some(Read {
+                id: request.id,
+                generation: request.generation,
+                deadline,
+            });
+        }
+        action
+    };
+    let done = |completion| {
+        let _ = channel.effect_done(request.generation, request.id, completion);
+    };
+    match action {
+        Action::Complete(completion) => done(completion),
+        _ if shared.stopped() => done(effects::Completion::Denied),
+        Action::Write(text) => {
+            shared.listener.copied(text, None);
+            done(effects::Completion::Written);
+        }
+        Action::Read(_) => shared.listener.clipboard_read(request.id),
+        Action::Ignore => {}
     }
 }
 

@@ -12,6 +12,7 @@ use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPha
 use spaceterm_protocol::protocol::Page;
 use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
 use spaceterm_terminal_client::find::{FindDirection, FindQueryGeneration};
+use spaceterm_terminal_client::prediction::Overlay;
 use spaceterm_terminal_client::render::FindHighlight;
 use spaceterm_terminal_client::screen::DecodedScreen;
 use spaceterm_terminal_client::scrollback::{
@@ -278,6 +279,9 @@ pub(crate) struct Reading {
     restore: Option<Current>,
     /// The cell of the last report of a touch pressed on the program, while it lasts.
     pointing: Option<(u16, u16)>,
+    /// The predictions of what the Machine will echo, drawn over the screen while the view
+    /// follows it.
+    prediction: Option<Overlay>,
 }
 
 /// The current match of a query, kept across a change of history epoch. A grid that changes
@@ -349,8 +353,11 @@ impl Reading {
         stepped
     }
 
-    /// Takes a newly decoded frame.
-    pub(crate) fn frame(&mut self, decoded: &DecodedScreen<Hyperlink>) {
+    /// Takes a newly decoded frame, and returns its screen.
+    pub(crate) fn frame(
+        &mut self,
+        decoded: &DecodedScreen<Hyperlink>,
+    ) -> Arc<ScreenSnapshot<Hyperlink>> {
         self.presented = self.presented.next();
         let screen = Arc::new(snapshot(decoded, self.presented));
         let epoch = self.frame.as_ref().map(|frame| frame.history.epoch);
@@ -365,7 +372,7 @@ impl Reading {
             }
             self.restore = Some(current);
         }
-        self.screen = Some(screen);
+        self.screen = Some(Arc::clone(&screen));
         self.frame = Some(Frame {
             colors: decoded.colors.clone(),
             modes: decoded.modes,
@@ -373,6 +380,15 @@ impl Reading {
             history: decoded.history,
             generation: decoded.generation,
         });
+        screen
+    }
+
+    /// Sets the predictions to draw over the screen. Whether they changed, so the view needs
+    /// drawing again.
+    pub(crate) fn predict(&mut self, overlay: Option<Overlay>) -> bool {
+        let changed = self.prediction != overlay;
+        self.prediction = overlay;
+        changed
     }
 
     /// A swipe of `rows` for the program, positive toward older rows, with the finger at `at`,
@@ -542,6 +558,18 @@ impl Reading {
         };
         let screen = Arc::clone(self.screen.as_ref()?);
         let view = self.shown(None)?;
+        // While the view follows the screen, the predictions show in its rows and move the cursor
+        // after them. What a touch selects or copies never holds them.
+        let predicted = self
+            .prediction
+            .as_ref()
+            .filter(|_| view.behind == 0)
+            .map(|overlay| {
+                let (mut rows, mut cursor) = ((*view.screen).clone(), (*screen).clone());
+                overlay.apply(&mut rows);
+                overlay.apply(&mut cursor);
+                (rows, cursor)
+            });
         let top = history.total.saturating_sub(view.behind);
         let first = top.saturating_sub(height).max(oldest);
         let end = top.saturating_add(height * 2).min(history.total + height);
@@ -602,6 +630,11 @@ impl Reading {
         let lines = (first..)
             .zip(&rows)
             .map(|(line, (row, _))| {
+                let row = predicted
+                    .as_ref()
+                    .zip(line.checked_sub(top).filter(|row| *row < height))
+                    .and_then(|((rows, _), row)| rows.state.rows.get(usize::try_from(row).ok()?))
+                    .unwrap_or(row);
                 highlights.clear();
                 highlights.extend(
                     found
@@ -668,7 +701,10 @@ impl Reading {
             background: painter.background(),
             first,
             lines,
-            cursor: painter.cursor(&screen, history.total),
+            cursor: painter.cursor(
+                predicted.as_ref().map_or(&screen, |(_, cursor)| cursor),
+                history.total,
+            ),
             place: TerminalPlace {
                 epoch: history.epoch,
                 oldest,
@@ -784,9 +820,20 @@ mod tests {
 
     /// Gives `reading` a whole frame of history epoch `epoch`, as `reading_with` describes.
     fn frame(reading: &mut Reading, epoch: u64, modes: Modes, rows: Vec<Row>) {
+        frame_with(reading, epoch, modes, rows, Cursor::default());
+    }
+
+    /// Gives `reading` a frame as `frame` does, with `cursor`, and returns its screen.
+    fn frame_with(
+        reading: &mut Reading,
+        epoch: u64,
+        modes: Modes,
+        rows: Vec<Row>,
+        cursor: Cursor,
+    ) -> Arc<ScreenSnapshot<Hyperlink>> {
         let update = ScreenUpdate {
             rows,
-            cursor: Cursor::default(),
+            cursor,
             history: History {
                 epoch,
                 oldest: 0,
@@ -814,7 +861,7 @@ mod tests {
         };
         update.validate().unwrap();
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
-        reading.frame(decoder.apply(1, None, update, |_| None).unwrap());
+        reading.frame(decoder.apply(1, None, update, |_| None).unwrap())
     }
 
     fn theme() -> PresentationStyle {
@@ -1163,5 +1210,122 @@ mod tests {
         assert!(reading.pointer(PointerPhase::Press, (1.0, 1.0)).is_some());
         reading.attach([1; 32]);
         assert!(reading.pointer(PointerPhase::Release, (1.0, 1.0)).is_none());
+    }
+
+    /// The screen's top row showing `text` at a shell's prompt, the cursor after it.
+    fn prompt(reading: &mut Reading, text: &str) -> Arc<ScreenSnapshot<Hyperlink>> {
+        let cursor = Cursor {
+            position: Some(spaceterm_protocol::protocol::screen::CursorPosition {
+                column: text.len() as u16,
+                row: 0,
+                width: 1,
+            }),
+            visible: true,
+            blinking: false,
+            shape: 0,
+        };
+        let rows = vec![row(0, text, false)];
+        frame_with(reading, 1, Modes::default(), rows, cursor)
+    }
+
+    /// Line `line` of `screen` as drawn: its text, and the columns its underlines cover.
+    fn drawn(screen: &TerminalScreen, line: u64) -> (String, Vec<(u16, u16)>) {
+        let drawn = &screen.lines[usize::try_from(line - screen.first).unwrap()];
+        let text = drawn.text.iter().map(|run| run.text.as_str()).collect();
+        let underlines = drawn
+            .lines
+            .iter()
+            .filter(|line| line.kind == super::super::draw::LineKind::Underline)
+            .map(|line| (line.start, line.len))
+            .collect();
+        (text, underlines)
+    }
+
+    #[test]
+    fn a_prediction_draws_underlined_over_the_screen_and_never_reaches_what_is_copied() {
+        use spaceterm_protocol::pane::{
+            InteractiveInput, Key, Lease, LineMode, LineState, Request,
+        };
+        use spaceterm_terminal_client::prediction::Predictor;
+        use std::time::Duration;
+
+        let mut reading = reading(Modes::default());
+        let mut predictor: Predictor<ScreenSnapshot<Hyperlink>> = Predictor::default();
+        let editor = LineMode {
+            canonical: false,
+            echo: false,
+            signals: true,
+            shell_foreground: true,
+        };
+        predictor.line(LineState {
+            epoch: 1,
+            mode: editor,
+        });
+        let lease = Lease {
+            core: [0; 32],
+            session: [1; 32],
+            control: [2; 32],
+            connection: [3; 32],
+        };
+        let key = |text: &str| Request::Input {
+            lease,
+            generation: 1,
+            input: InteractiveInput::Key(Key {
+                physical: 0,
+                action: 0,
+                logical: "text-input".to_owned(),
+                text: Some(text.to_owned()),
+                unshifted: None,
+                modifiers: 0,
+                consumed: 0,
+                option_as_alt: true,
+            }),
+        };
+        // A round trip of 50 ms, over prediction's threshold.
+        let start = Instant::now();
+        let round_trip = Duration::from_millis(50);
+        let at = |step: u32| start + round_trip * step;
+        predictor.frame(&prompt(&mut reading, "$ "), 0, at(0));
+        // The first key measures the round trip, and the echo of the next confirms the prompt.
+        predictor.sent(&key("a"), Some(1), at(0));
+        predictor.frame(&prompt(&mut reading, "$ a"), 1, at(1));
+        predictor.sent(&key("b"), Some(2), at(1));
+        predictor.frame(&prompt(&mut reading, "$ ab"), 2, at(2));
+        assert!(!reading.predict(predictor.overlay()));
+        predictor.sent(&key("c"), Some(3), at(2));
+
+        assert!(reading.predict(predictor.overlay()));
+        let (screen, window) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&screen, 5000), ("$ abc".to_owned(), vec![(4, 1)]));
+        assert_eq!(screen.cursor.as_ref().map(|cursor| cursor.column), Some(5));
+        // A touch and a copy read the Machine's screen.
+        assert_eq!(window.select(5000, 4, 2), None);
+        let copy = reading.copy(TerminalSelection {
+            epoch: 1,
+            start_line: 5000,
+            start_column: 0,
+            end_line: 5000,
+            end_column: 9,
+        });
+        assert_eq!(
+            copy.map(|copy| copy.plain_text.to_string()),
+            Some("$ ab".to_owned())
+        );
+
+        // History shows unmarked, with the Machine's cursor.
+        assert!(reading.scroll(4999, 1));
+        let (scrolled, _) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&scrolled, 5000), ("$ ab".to_owned(), vec![]));
+        assert_eq!(
+            scrolled.cursor.as_ref().map(|cursor| cursor.column),
+            Some(4)
+        );
+
+        // Without predictions, as when the connection is lost, the screen is the Machine's.
+        assert!(reading.follow());
+        assert!(reading.predict(None));
+        let (frozen, _) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&frozen, 5000), ("$ ab".to_owned(), vec![]));
+        assert_eq!(frozen.cursor.as_ref().map(|cursor| cursor.column), Some(4));
     }
 }

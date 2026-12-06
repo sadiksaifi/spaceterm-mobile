@@ -6,6 +6,10 @@
 //! connection comes back. Until then the last screen stays, and typing goes nowhere, so nothing
 //! typed is replayed onto a later screen. A Pane whose shell ended stays without one until the
 //! person asks for a fresh one: selecting it, showing it again or reconnecting starts none.
+//!
+//! Over a slow connection, a key typed at the shell's prompt shows before the Machine echoes it,
+//! as on Desktop under ADR 0051: predictions draw over the Machine's screen, underlined, and go as
+//! its echo arrives or proves them wrong. A frozen screen shows only what the Machine sent.
 mod draw;
 mod links;
 mod reading;
@@ -28,14 +32,15 @@ use spaceterm_client::connection::link::{
 };
 use spaceterm_client::hierarchy::Id;
 use spaceterm_client::pane::{
-    AttachmentClaim, FocusTarget, PaneSize, PasteConfirmation, PasteOutcome, PresentationStyle,
-    SessionEnd, effects,
+    AttachmentClaim, FocusTarget, InteractiveInput, Lease, PaneSize, PasteConfirmation,
+    PasteOutcome, PresentationStyle, Request, SessionEnd, effects,
 };
 use spaceterm_client::protocol::{
     ClaimReply, InputEvent, InputOutcome, Operation, Page, PaneEvent, Refusal, ReplyBody, Restored,
     limits,
 };
 use spaceterm_protocol::pane::effects::Hyperlink;
+use spaceterm_terminal_client::prediction::Predictor;
 use spaceterm_terminal_client::screen::ScreenDecoder;
 use spaceterm_terminal_client::scrollback::PageRequest;
 use std::collections::VecDeque;
@@ -179,21 +184,28 @@ impl PaneTerminal {
         // Typing makes this device the Active Client, which the Session then takes the size of.
         view.sync_size();
         let focus = view.focus;
-        let Some(channel) = &view.channel else {
+        let Some(channel) = view.channel.clone() else {
             return false;
         };
         // A send the connection refuses is lost, as typing into a frozen screen is.
         let sent = match typed.wire() {
             // Once a batch is refused the rest stay, so no key goes after one that did not.
             Wire::Keys(keys) => keys.chunks(limits::MAX_INPUT_EVENTS).all(|batch| {
-                let events = batch.iter().cloned().map(InputEvent::Key).collect();
-                channel.input(focus, events).is_ok()
+                let events: Vec<_> = batch.iter().cloned().map(InputEvent::Key).collect();
+                let at = Instant::now();
+                let sent = channel.input(focus, events.clone());
+                if let Ok(serial) = sent {
+                    view.sent(&events, serial, at);
+                }
+                sent.is_ok()
             }),
             Wire::Paste(text) if text.is_empty() || text.len() > limits::MAX_PASTE_BYTES => true,
             Wire::Paste(text) => {
+                let at = Instant::now();
                 let pasted = channel.paste(focus, &text);
                 if let Ok(serial) = pasted {
-                    view.pastes.push((serial, Instant::now()));
+                    view.pastes.push((serial, at));
+                    view.sent(&[InputEvent::Paste { text, last: true }], serial, at);
                 }
                 pasted.is_ok()
             }
@@ -383,8 +395,11 @@ impl PaneTerminal {
             id: paste.id,
             confirm,
         };
-        if channel.input(view.focus, vec![resolve]).is_err() {
-            view.forget_unsent();
+        let channel = Arc::clone(channel);
+        let at = Instant::now();
+        match channel.input(view.focus, vec![resolve.clone()]) {
+            Ok(serial) => view.sent(&[resolve], serial, at),
+            Err(_) => view.forget_unsent(),
         }
     }
 
@@ -486,6 +501,8 @@ pub(crate) fn open(
             visible: true,
             focus: 0,
             channel: None,
+            lease: None,
+            predictor: Predictor::default(),
             link: None,
             sent: None,
             pastes: Vec::new(),
@@ -547,6 +564,11 @@ struct View {
     focus: u64,
     /// The claimed channel while the terminal is live. Dropping it releases the Pane.
     channel: Option<Arc<ChannelHandle>>,
+    /// The lease `channel` holds the Pane under.
+    lease: Option<Lease>,
+    /// Predicts what `channel`'s Machine will echo of what is typed, from what goes to it and what
+    /// comes back, in the order they do.
+    predictor: Predictor,
     /// The connection `channel` is on, which keeps the input it could not send.
     link: Option<CoreLink>,
     /// The size `channel` was last sent.
@@ -599,13 +621,53 @@ impl View {
         if self.sent == Some(self.size) {
             return;
         }
-        if channel
-            .input(self.focus, vec![InputEvent::Resize(self.size)])
-            .is_ok()
-        {
-            self.sent = Some(self.size);
-        } else {
-            self.forget_unsent();
+        let channel = Arc::clone(channel);
+        let resize = InputEvent::Resize(self.size);
+        let at = Instant::now();
+        match channel.input(self.focus, vec![resize.clone()]) {
+            Ok(serial) => {
+                self.sent = Some(self.size);
+                self.sent(&[resize], serial, at);
+            }
+            Err(_) => self.forget_unsent(),
+        }
+    }
+
+    /// Tells prediction that `events` went to the program as Input `serial`, which began sending
+    /// at `at`. A printable key typed at the shell's prompt may show before its echo; anything
+    /// else waits for the screen that shows what it did.
+    fn sent(&mut self, events: &[InputEvent], serial: u32, at: Instant) {
+        let Some(lease) = self.lease else {
+            return;
+        };
+        let generation = self.focus;
+        for event in events {
+            let input = match event {
+                // This device's own focus says nothing of what the program shows, as on Desktop.
+                InputEvent::Focus(_) => continue,
+                InputEvent::Resize(size) => {
+                    let resize = Request::Resize { lease, size: *size };
+                    self.predictor.sent(&resize, Some(serial), at);
+                    continue;
+                }
+                InputEvent::Key(key) => InteractiveInput::Key(key.clone()),
+                InputEvent::Pointer(pointer) => InteractiveInput::Pointer(*pointer),
+                InputEvent::Wheel(wheel) => InteractiveInput::Wheel(*wheel),
+                InputEvent::Paste { text, .. } => InteractiveInput::Paste { text: text.clone() },
+                InputEvent::ResolvePaste { id, confirm } => InteractiveInput::ResolvePaste {
+                    id: *id,
+                    confirm: *confirm,
+                },
+                InputEvent::CopyOrForward { modifiers } => InteractiveInput::CopyOrForward {
+                    modifiers: *modifiers,
+                },
+            };
+            let request = Request::Input {
+                lease,
+                generation,
+                input,
+            };
+            self.predictor.sent(&request, Some(serial), at);
         }
     }
 
@@ -680,6 +742,8 @@ impl Shared {
                 .as_ref()
                 .and_then(|channel| channel.channel().ok());
             view.channel = None;
+            view.lease = None;
+            view.predictor = Predictor::default();
             view.sent = None;
             view.pastes.clear();
             view.read = None;
@@ -776,9 +840,9 @@ impl ChannelSink for Sink {
 
 /// What a claim came to.
 enum Claimed {
-    /// The Session it attached to, the size the claim gave the Machine, and the count of the
+    /// The lease it attached under, the size the claim gave the Machine, and the count of the
     /// style it gave.
-    Attached(ChannelHandle, [u8; 32], PaneSize, u64),
+    Attached(ChannelHandle, Lease, PaneSize, u64),
     /// The Pane has no running shell.
     Restored(Box<Restored>),
     /// The Machine refused to start the shell, as the Pane's directory is unavailable.
@@ -835,11 +899,16 @@ fn claim_until_done(shared: &Arc<Shared>) {
         match claimed {
             // A terminal released while it claimed drops the channel it got.
             Claimed::Attached(..) if shared.stopped() => return,
-            Claimed::Attached(channel, session, size, styles) => {
-                reading.attach(session);
-                let release = live(shared, &link, channel, claims, (size, styles), &mut reading);
-                // A channel that ended releases its binding before the next claim takes one.
+            Claimed::Attached(channel, lease, size, styles) => {
+                reading.attach(lease.session);
+                let claimed = (lease, size, styles);
+                let release = live(shared, &link, channel, claims, claimed, &mut reading);
+                // A channel that ended releases its binding before the next claim takes one, and
+                // its predictions go with it: the screen left shows only what the Machine sent.
                 shared.retire();
+                if reading.predict(None) {
+                    show(shared, &mut reading);
+                }
                 if let Release::Done = release {
                     return;
                 }
@@ -961,7 +1030,7 @@ fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentCl
     drop(fence);
     match reply.wait_for(CLAIM_WAIT) {
         Some(Ok(ReplyBody::Claim(ClaimReply::Attached { lease }))) => {
-            Claimed::Attached(channel, lease.session, size, styles)
+            Claimed::Attached(channel, lease, size, styles)
         }
         Some(Ok(ReplyBody::Claim(ClaimReply::Restored(restored)))) => Claimed::Restored(restored),
         Some(Err(RequestError::Refused(Refusal::Missing))) => Claimed::Gone,
@@ -970,16 +1039,17 @@ fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentCl
     }
 }
 
-/// Shows the claimed channel's screens until it ends. `claimed` is the size and the count of the
-/// style the claim gave the Machine; the platform may have changed either since.
+/// Shows the claimed channel's screens until it ends. `claimed` is the lease, and the size and the
+/// count of the style the claim gave the Machine; the platform may have changed either since.
 fn live(
     shared: &Arc<Shared>,
     link: &CoreLink,
     channel: ChannelHandle,
     claim: u64,
-    claimed: (PaneSize, u64),
+    claimed: (Lease, PaneSize, u64),
     reading: &mut Reading,
 ) -> Release {
+    let (lease, size, styles) = claimed;
     let channel = Arc::new(channel);
     {
         // Under the lock, so no change from the platform falls between what the channel was told
@@ -988,6 +1058,7 @@ fn live(
         // There before anything is sent, so a send that fails leaves its input for `retire`.
         view.channel = Some(Arc::clone(&channel));
         view.link = Some(link.clone());
+        view.lease = Some(lease);
         // Focus comes first: input outside the channel's focus generation is discarded.
         let target = if view.visible {
             FocusTarget::Terminal
@@ -997,7 +1068,7 @@ fn live(
         if channel.view(view.visible, view.frame_rate).is_err() || !view.focus(&channel, target) {
             return Release::Reclaim;
         }
-        if view.styles != claimed.1
+        if view.styles != styles
             && let Ok(number) = channel.channel()
         {
             let _ = channel.request(Operation::Style {
@@ -1005,7 +1076,7 @@ fn live(
                 style: view.style.clone(),
             });
         }
-        view.sent = Some(claimed.0);
+        view.sent = Some(size);
         view.sync_size();
         // A query set while the channel was away applies now.
         reading.find(view.finds, view.find.clone());
@@ -1026,7 +1097,16 @@ fn live(
         }
     };
     loop {
-        let expires = expire_paste(shared);
+        // A prediction whose echo is overdue goes, and a change shows without waiting for a frame.
+        let (overlay, due) = {
+            let mut view = shared.lock();
+            view.predictor.expire(Instant::now());
+            (view.predictor.overlay(), view.predictor.deadline())
+        };
+        if reading.predict(overlay) {
+            show(shared, reading);
+        }
+        let expires = [expire_paste(shared), due].into_iter().flatten().min();
         let wait = expires.map_or(Duration::from_secs(3600), |expires| {
             expires.saturating_duration_since(Instant::now())
         });
@@ -1134,7 +1214,14 @@ fn live(
                 if channel.acknowledge(number).is_err() {
                     return Release::Reclaim;
                 }
-                reading.frame(decoded);
+                let screen = reading.frame(decoded);
+                // Each frame confirms the predictions it echoes and drops the rest it proves wrong.
+                let overlay = {
+                    let mut view = shared.lock();
+                    view.predictor.frame(&screen, frame.input, Instant::now());
+                    view.predictor.overlay()
+                };
+                reading.predict(overlay);
                 show(shared, reading);
                 ask_pages(shared, &channel, claim, reading);
                 // Typing waits for the channel's own screen: the last one may be of a Session the
@@ -1150,6 +1237,16 @@ fn live(
             ChannelEvent::Pane(PaneEvent::Effect(request)) => {
                 effect(shared, &channel, &mut policy, &request);
             }
+            // Predictions follow the shell's line editor, and none waits for input that never
+            // reaches the program.
+            ChannelEvent::Pane(PaneEvent::Line(line)) => shared.lock().predictor.line(line),
+            ChannelEvent::Pane(
+                PaneEvent::Input {
+                    serial,
+                    outcome: InputOutcome::Discarded(_),
+                }
+                | PaneEvent::InputRestarting { serial, .. },
+            ) => shared.lock().predictor.discarded(serial),
             // A paste that could run commands waits for the person.
             ChannelEvent::Pane(PaneEvent::Input {
                 serial,
@@ -1184,9 +1281,11 @@ fn live(
 
 /// Sends `event` to the program in the channel's focus. One the connection refuses is lost.
 fn input(shared: &Shared, channel: &ChannelHandle, event: InputEvent) {
-    let view = shared.lock();
-    if channel.input(view.focus, vec![event]).is_err() {
-        view.forget_unsent();
+    let mut view = shared.lock();
+    let at = Instant::now();
+    match channel.input(view.focus, vec![event.clone()]) {
+        Ok(serial) => view.sent(&[event], serial, at),
+        Err(_) => view.forget_unsent(),
     }
 }
 

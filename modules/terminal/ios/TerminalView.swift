@@ -49,6 +49,7 @@ final class TerminalView: ExpoView {
     }
   }
   var pasteText: PasteText?
+  var clipboardReadText: ClipboardReadText?
   /** What programs may do with the pasteboard, as the person set it. */
   var clipboard = ClipboardAccess(writes: true, reads: false) {
     didSet { if clipboard != oldValue { terminal?.setClipboard(access: clipboard) } }
@@ -633,12 +634,32 @@ final class TerminalView: ExpoView {
   }
 
   /**
-   * Answers a program's read of the pasteboard: empty when it has no text, which is known without
-   * reading it, and nothing where the person keeps it from this app.
+   * Answers a program's read of the pasteboard: empty when it has no text, and nothing where the
+   * person keeps it from this app. An answer the system asked the person for that came too late
+   * refuses the reads after it, and the person learns why.
    */
   fileprivate func readPasteboard(for id: UInt64) {
-    let pasteboard = UIPasteboard.general
-    terminal?.clipboardText(id: id, text: pasteboard.hasStrings ? pasteboard.string : "")
+    let reads = PasteboardReads.shared
+    reads.read { [weak self, weak terminal] text, asked in
+      let answered = terminal?.clipboardText(id: id, text: text) ?? false
+      if asked, !answered, reads.refuse() { self?.tellReadsRefused() }
+    }
+  }
+
+  /** Tells the person programs read the pasteboard only once this app may without asking. */
+  private func tellReadsRefused() {
+    guard let text = clipboardReadText, window != nil,
+      let presenter = appContext?.utilities?.currentViewController()
+    else { return }
+    let alert = UIAlertController(title: text.title, message: text.message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: text.ok, style: .cancel))
+    let settings = UIAlertAction(title: text.settings, style: .default) { _ in
+      guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+      UIApplication.shared.open(url)
+    }
+    alert.addAction(settings)
+    alert.preferredAction = settings
+    presenter.present(alert, animated: true)
   }
 
   /** A program's bell, felt as a light tap while the app is in front. */

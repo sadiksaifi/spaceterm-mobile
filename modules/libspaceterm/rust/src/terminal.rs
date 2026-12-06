@@ -507,18 +507,20 @@ impl PaneTerminal {
     /// Answers the read `TerminalListener::clipboard_read` asked for as `id` with the pasteboard's
     /// text, empty when it has none, or `None` where the person kept it from this app. A read
     /// whose time ran out, or that the Pane's focus moved past, goes unanswered, as the Machine
-    /// has dropped it.
-    pub fn clipboard_text(&self, id: u64, text: Option<String>) {
+    /// has dropped it. Whether the answer went to the Machine.
+    pub fn clipboard_text(&self, id: u64, text: Option<String>) -> bool {
         let mut view = self.shared.lock();
         let Some(read) = view.read.take_if(|read| read.id == id) else {
-            return;
+            return false;
         };
         let current = view.visible && view.focus == read.generation;
         let (true, true, Some(channel)) = (current, Instant::now() < read.deadline, &view.channel)
         else {
-            return;
+            return false;
         };
-        let _ = channel.effect_done(read.generation, read.id, requests::read_completion(text));
+        channel
+            .effect_done(read.generation, read.id, requests::read_completion(text))
+            .is_ok()
     }
 
     /// Lets the Pane go: its channel is released and nothing more is told. Idempotent.

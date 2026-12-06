@@ -47,6 +47,14 @@ export const text = {
     confirm: "Paste",
     cancel: "Cancel",
   },
+  /** Once programs' reads of the clipboard are refused, as the system asks before each one. */
+  clipboardReadAlert: {
+    title: cased("Clipboard Not Shared", "Clipboard not shared"),
+    message:
+      "A program asked to read the clipboard. To let programs read it, set Paste from Other Apps to Allow in SpaceTerm’s settings.",
+    settings: "Settings",
+    ok: "OK",
+  },
   workspaces: "Workspaces",
   newWorkspace: "New Workspace",
   cancelSearch: cased("Cancel Search", "Cancel search"),

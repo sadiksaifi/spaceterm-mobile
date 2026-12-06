@@ -75,6 +75,12 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * person to allow it.
    */
   clipboard: { writes: boolean; reads: boolean };
+  /**
+   * The words of the alert that tells, once, why programs' reads of the pasteboard are refused:
+   * the system asked the person first, which outlasts the time the Machine waits. `settings`
+   * opens the app's settings.
+   */
+  clipboardReadText: { title: string; message: string; settings: string; ok: string };
   /** What the edit menu calls Open Link, which a Selection made on a link offers. */
   openLinkTitle: string;
   /** Each change of where the Pane's Terminal Session is, starting with the first. */

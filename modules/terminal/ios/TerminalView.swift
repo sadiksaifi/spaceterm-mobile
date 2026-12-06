@@ -176,7 +176,16 @@ final class TerminalView: ExpoView {
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
     var shown = inset
     shown.bottom = max(inset.bottom, keyboard > 0 ? keyboard + gap : 0)
+    // Whole rows only: the room they leave goes above the first row, under the header, so the
+    // last row stays the same distance above the bar or the keyboard.
+    let rowHeight = canvas.metrics.height
+    let room = bounds.height - shown.top - shown.bottom
+    if room > rowHeight {
+      shown.top += max(0, room.truncatingRemainder(dividingBy: rowHeight) - 0.01)
+    }
     let moved = shown.bottom != scroll.inset.bottom
+    // The rows move with the grid's top, and a slide starts from where they show now.
+    let from = line + Double((shown.top - scroll.inset.top) / rowHeight)
     // The lines go with the keyboard frame by frame, rather than as the scroll view's bounds.
     UIView.performWithoutAnimation {
       if canvas.inset != shown { canvas.inset = shown }
@@ -186,7 +195,7 @@ final class TerminalView: ExpoView {
     // A keyboard that slides in or out takes the lines with it, as it does a text view's.
     if moved, keyboardEdge.layer.animationKeys()?.isEmpty == false {
       slideEdge = edge
-      scroll.slide(from: line)
+      scroll.slide(from: from)
       if keyboardSlide == nil {
         let link = CADisplayLink(target: self, selector: #selector(keyboardSlid))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)

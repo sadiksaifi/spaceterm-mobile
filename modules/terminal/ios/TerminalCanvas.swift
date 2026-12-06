@@ -250,9 +250,17 @@ final class TerminalCanvas: UIView {
     let span = { (start: UInt16, length: UInt16) in
       CGRect(x: x(start), y: 0, width: CGFloat(length) * cell.width, height: height)
     }
+    // A colored cell at either edge of the line colors the margin beside it too, out to the screen's
+    // side, as Ghostty's extended padding does: a program's full-width rows look edge to edge, and
+    // lines on the default background keep their margins.
     for background in line.backgrounds {
+      var rect = span(background.start, background.len)
+      if background.start == 0 { rect = rect.union(CGRect(x: 0, y: 0, width: 1, height: height)) }
+      if UInt32(background.start) + UInt32(background.len) >= UInt32(screen.columns) {
+        rect.size.width = max(rect.width, bounds.width - rect.minX)
+      }
       context.setFillColor(cgColor(background.color))
-      context.fill(span(background.start, background.len))
+      context.fill(rect)
     }
     let thickness = max(1, (cell.height / 16).rounded())
     let baseline = self.baseline

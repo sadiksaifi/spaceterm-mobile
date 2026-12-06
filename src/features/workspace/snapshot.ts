@@ -35,8 +35,11 @@ const HEADER_CONTROLS_END = 10;
  */
 export const PAGE_TEXT_GAP = PAGE_TEXT_ROOM - HEADER_CONTROLS_END;
 
-/** How far in from the screen's sides a snapshot or terminal on the whole page has its text on iOS. */
-export const PAGE_TEXT_SIDE = 0;
+/**
+ * How far in from the screen's sides a snapshot or terminal on the whole page has its text on iOS:
+ * a margin a line's colored edge cells fill, out to the side.
+ */
+export const PAGE_TEXT_SIDE = 10;
 
 /**
  * Where a snapshot on the whole page, drawn as `text` at `scale`, has its top-left corner on iOS,

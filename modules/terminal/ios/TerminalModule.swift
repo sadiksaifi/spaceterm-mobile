@@ -23,6 +23,7 @@ public class TerminalModule: Module {
       Prop("keyboardLabel") { (view: TerminalView, label: String) in
         view.input.accessibilityLabel = label
       }
+      Prop("cursorLabel") { (view: TerminalView, label: String) in view.cursorLabel = label }
       Prop("pasteText") { (view: TerminalView, text: PasteText) in view.pasteText = text }
       Prop("openLinkTitle") { (view: TerminalView, title: String) in view.openLinkTitle = title }
       Prop("clipboard") { (view: TerminalView, access: ClipboardPermissions) in

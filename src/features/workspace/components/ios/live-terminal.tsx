@@ -78,6 +78,7 @@ export function LiveTerminal({
         }}
         active={active && cover.shown === null}
         keyboardLabel={copy.showKeyboard}
+        cursorLabel={copy.cursor}
         pasteText={copy.pasteAlert}
         clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
         openLinkTitle={copy.openLink}

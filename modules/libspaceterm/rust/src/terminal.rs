@@ -14,6 +14,7 @@ mod draw;
 mod links;
 mod reading;
 mod requests;
+mod semantics;
 
 pub use requests::ClipboardAccess;
 
@@ -21,6 +22,7 @@ use reading::{
     FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
 };
 use requests::{Action, Effects, Facts};
+use semantics::{Document, Semantics};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
@@ -81,6 +83,27 @@ pub trait TerminalListener: Send + Sync {
     fn clipboard_read(&self, id: u64);
     /// A program rang the bell in the Pane on screen.
     fn bell(&self);
+    /// The text assistive technology reads changed: read `PaneTerminal::text`. `announcement` is
+    /// the output a program wrote since, to read aloud without interrupting.
+    fn text_changed(&self, announcement: Option<String>);
+}
+
+/// The lines of the terminal as assistive technology reads them, as the Machine sends them while
+/// `PaneTerminal::set_reading` asks: their whole text, which a screen's cells may shorten.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalText {
+    /// Lines count within `epoch`, as a screen's do.
+    pub epoch: u64,
+    pub lines: Vec<TextLine>,
+    /// The line the cursor is on.
+    pub cursor: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TextLine {
+    pub line: u64,
+    /// Without its trailing blanks.
+    pub text: String,
 }
 
 /// A paste the Machine holds until the person confirms it, as it could run commands.
@@ -168,6 +191,53 @@ impl PaneTerminal {
     /// The screen to draw, `None` before the first and once the Pane has no Terminal Session.
     pub fn screen(&self) -> Option<TerminalScreen> {
         self.shared.lock().screen.clone()
+    }
+
+    /// Whether assistive technology reads the terminal. While it does, the Machine sends the
+    /// terminal's text, `PaneTerminal::text` gives it, and new output comes to
+    /// `TerminalListener::text_changed`. Otherwise the Machine sends no text at all.
+    pub fn set_reading(&self, reading: bool) {
+        let changed = {
+            let mut view = self.shared.lock();
+            let changed = view.reading != reading;
+            view.reading = reading;
+            if !reading {
+                view.text = None;
+            }
+            changed
+        };
+        if changed {
+            self.shared.inbox.push(Event::Reading);
+        }
+    }
+
+    /// The lines from `first` through `last` that the Machine sent text for, numbered as the
+    /// screen's are. `None` while it has sent none, or once the screen shows another epoch.
+    pub fn text(&self, first: u64, last: u64) -> Option<TerminalText> {
+        let view = self.shared.lock();
+        let document = view.text.as_ref()?;
+        let place = view.screen.as_ref()?.place;
+        let origin = document.origin(place.epoch, place.screen);
+        if origin.epoch != place.epoch {
+            return None;
+        }
+        let count = document.len() as u64;
+        let start = first.max(origin.first);
+        let end = last.min((origin.first + count).checked_sub(1)?);
+        let lines = (start..=end)
+            .filter_map(|line| {
+                let text = document.text(usize::try_from(line - origin.first).ok()?)?;
+                Some(TextLine {
+                    line,
+                    text: text.to_owned(),
+                })
+            })
+            .collect();
+        Some(TerminalText {
+            epoch: origin.epoch,
+            lines,
+            cursor: document.cursor().map(|line| origin.first + line as u64),
+        })
     }
 
     pub fn state(&self) -> TerminalState {
@@ -517,6 +587,8 @@ pub(crate) fn open(
             finds: 0,
             clipboard: ClipboardAccess::default(),
             read: None,
+            reading: false,
+            text: None,
         }),
     });
     // A change to the Machine's connection or Inventory wakes a terminal waiting for one.
@@ -592,6 +664,10 @@ struct View {
     clipboard: ClipboardAccess,
     /// The pasteboard read the platform has yet to answer.
     read: Option<Read>,
+    /// Whether assistive technology reads the terminal: see `PaneTerminal::set_reading`.
+    reading: bool,
+    /// The text the Machine sent last while it does.
+    text: Option<Arc<Document>>,
 }
 
 /// A program's read of the pasteboard, which the Machine drops at `deadline`.
@@ -787,6 +863,8 @@ enum Event {
     Changed,
     /// The person asked for a fresh shell: see `PaneTerminal::start`.
     Start,
+    /// Assistive technology started or stopped reading the terminal.
+    Reading,
     Stop,
 }
 
@@ -1084,6 +1162,8 @@ fn live(
     ask_pages(shared, &channel, claim, reading);
     let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
     let mut policy = Effects::default();
+    let mut semantics = Semantics::default();
+    demand(shared, &channel, &mut semantics);
     let mut activated: Option<Instant> = None;
     // Scrolling through history and touches stay on this device, so they tell the Machine
     // themselves, at most once a second.
@@ -1189,6 +1269,10 @@ fn live(
                 show(shared, reading);
                 continue;
             }
+            Some(Event::Reading) => {
+                demand(shared, &channel, &mut semantics);
+                continue;
+            }
             // A connection that ended without telling the channel, as one the system cut while
             // the app was in the background, is claimed again on the next.
             Some(Event::Changed) => {
@@ -1270,12 +1354,69 @@ fn live(
                     shared.listener.paste_requested();
                 }
             }
-            ChannelEvent::Pane(_) | ChannelEvent::Accessibility(_) => {}
+            ChannelEvent::Accessibility(update) => match semantics.receive(*update) {
+                Ok(Some(applied)) => {
+                    // The Machine sends the next revision once this one is acknowledged.
+                    if channel
+                        .acknowledge_accessibility(applied.generation, applied.revision)
+                        .is_err()
+                    {
+                        return Release::Reclaim;
+                    }
+                    published(shared, applied.previous.as_deref(), applied.document);
+                }
+                Ok(None) => {}
+                // A broken exchange starts again from a whole document.
+                Err(_) => {
+                    semantics.follow(false);
+                    demand(shared, &channel, &mut semantics);
+                }
+            },
+            ChannelEvent::Pane(_) => {}
             ChannelEvent::Closed(_) => {
                 shared.set_state(TerminalState::Connecting);
                 return Release::Reclaim;
             }
         }
+    }
+}
+
+/// Starts or ends the channel's demand for the terminal's text to match whether assistive
+/// technology reads it. Ending it drops the text, so nothing reads a stale one.
+fn demand(shared: &Shared, channel: &ChannelHandle, semantics: &mut Semantics) {
+    let reading = shared.lock().reading;
+    let Some(demand) = semantics.follow(reading) else {
+        return;
+    };
+    if let Ok(number) = channel.channel() {
+        let _ = channel.request(Operation::AccessibilityDemand {
+            channel: number,
+            demand,
+        });
+    }
+}
+
+/// Keeps `document`, the text the Machine sent, for the platform, and tells it what a program
+/// wrote since `previous`.
+fn published(shared: &Shared, previous: Option<&Document>, document: Arc<Document>) {
+    let announcement = {
+        let mut view = shared.lock();
+        if !view.reading {
+            return;
+        }
+        let place = view.screen.as_ref().map(|screen| screen.place);
+        let announcement = previous.zip(place).and_then(|(previous, place)| {
+            document.output_since(
+                document.origin(place.epoch, place.screen),
+                previous,
+                previous.origin(place.epoch, place.screen),
+            )
+        });
+        view.text = Some(document);
+        announcement
+    };
+    if !shared.stopped() {
+        shared.listener.text_changed(announcement);
     }
 }
 

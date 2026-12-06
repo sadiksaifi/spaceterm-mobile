@@ -29,6 +29,8 @@ export const text = {
   cancelSplit: cased("Cancel Split", "Cancel split"),
   zoomOut: cased("Zoom Out", "Zoom out"),
   showKeyboard: "Show keyboard",
+  /** What VoiceOver says of the terminal's line with the cursor on it. */
+  cursor: "Cursor",
   paste: "Paste",
   find: "Find",
   openLink: cased("Open Link", "Open link"),

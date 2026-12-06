@@ -207,6 +207,22 @@ final class TerminalCanvas: UIView {
     return (Float(max(0, column)), Float(max(0, row)))
   }
 
+  /** Line `line` where it is now, across the grid's width. */
+  func lineRect(_ line: UInt64) -> CGRect {
+    CGRect(
+      x: inset.left, y: inset.top + CGFloat(Double(line) - top) * rowHeight,
+      width: bounds.width - inset.left - inset.right, height: rowHeight)
+  }
+
+  /** The lines that show between the insets now, in part or whole. */
+  var shownLines: ClosedRange<UInt64>? {
+    let rows = (bounds.height - inset.top - inset.bottom) / rowHeight
+    guard rows > 0 else { return nil }
+    let first = max(0, top.rounded(.down))
+    let last = max(first, (top + Double(rows)).rounded(.up) - 1)
+    return UInt64(first)...UInt64(last)
+  }
+
   /** The cursor's cell where the lines are now, or `nil` without a cursor. */
   func cursorRect() -> CGRect? {
     guard let cursor = screen?.cursor else { return nil }

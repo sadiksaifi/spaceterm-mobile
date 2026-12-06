@@ -69,6 +69,8 @@ final class TerminalView: ExpoView {
   let onPasteboard = EventDispatcher()
   /** Open Link on a Selection made on a link, with its web address. */
   let onOpenLink = EventDispatcher()
+  /** What VoiceOver says of the line the cursor is on. */
+  var cursorLabel = ""
   /** What the edit menu calls Open Link. */
   var openLinkTitle: String {
     get { selection.openLinkTitle }
@@ -112,6 +114,13 @@ final class TerminalView: ExpoView {
   private static let findGap: CGFloat = 8
   /** Whether the app is in front, where the terminal's text and cursor may blink. */
   private var appActive = UIApplication.shared.applicationState == .active
+  /** VoiceOver's element for each line it reads, kept while the line shows, so its focus stays. */
+  private var lineElements: [UInt64: TerminalLineElement] = [:]
+  /** New output that waits to be read aloud with whatever more comes soon after. */
+  private var announcing: String?
+  /** How long new output waits for more, and the most of it read at once: the latest. */
+  private static let announceAfter: TimeInterval = 0.5
+  private static let announceLimit = 1000
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -248,6 +257,19 @@ final class TerminalView: ExpoView {
     center.addObserver(
       self, selector: #selector(syncBlink),
       name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(syncReading),
+      name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
+  }
+
+  /** The Machine sends the terminal's text only while VoiceOver runs, which reads it. */
+  @objc private func syncReading() {
+    let reading = UIAccessibility.isVoiceOverRunning
+    terminal?.setReading(reading: reading)
+    if !reading {
+      lineElements = [:]
+      announcing = nil
+    }
   }
 
   @objc private func appActivated() {
@@ -388,8 +410,37 @@ final class TerminalView: ExpoView {
       maxFramesPerSecond: UInt32(max(0, frames)), listener: events)
     opened = pane
     terminal?.setClipboard(access: clipboard)
+    syncReading()
     if UIApplication.shared.applicationState == .background { appHidden() }
     refresh()
+  }
+
+  /**
+   * The lines that show, each one element VoiceOver reads in order, the cursor's line saying so,
+   * then raising the keyboard, and Find's bar while it is open. Lines come from the text the
+   * Machine sends while VoiceOver runs; until then only the keyboard's element is there.
+   */
+  override var accessibilityElements: [Any]? {
+    get {
+      var elements: [Any] = lineAccessibilityElements()
+      elements.append(input)
+      if !findBar.isHidden { elements.append(findBar) }
+      return elements
+    }
+    set {}
+  }
+
+  // A three-finger swipe pages through the lines as a drag does.
+  override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+    guard let shown = canvas.shownLines else { return false }
+    let page = CGFloat(shown.count - 1) * canvas.rowHeight
+    switch direction {
+    case .up: scroll.nudge(by: -page)
+    case .down: scroll.nudge(by: page)
+    default: return false
+    }
+    UIAccessibility.post(notification: .pageScrolled, argument: nil)
+    return true
   }
 
   /** Starts a fresh shell in a Pane whose Terminal Session ended, or tries its directory again. */
@@ -440,6 +491,8 @@ final class TerminalView: ExpoView {
     terminal = nil
     opened = []
     told = nil
+    lineElements = [:]
+    announcing = nil
     canvas.show(nil)
     scroll.show(nil)
     selection.show(nil)
@@ -555,6 +608,89 @@ final class TerminalView: ExpoView {
   }
 }
 
+// MARK: VoiceOver
+
+extension TerminalView {
+  private func lineAccessibilityElements() -> [TerminalLineElement] {
+    guard let shown = canvas.shownLines,
+      let text = terminal?.text(first: shown.lowerBound, last: shown.upperBound)
+    else {
+      lineElements = [:]
+      return []
+    }
+    let grid = bounds.inset(by: canvas.inset)
+    var kept: [UInt64: TerminalLineElement] = [:]
+    let elements = text.lines.compactMap { line -> TerminalLineElement? in
+      let cursor = line.line == text.cursor
+      guard !line.text.isEmpty || cursor else { return nil }
+      let element = lineElements[line.line] ?? TerminalLineElement(accessibilityContainer: self)
+      element.accessibilityLabel = line.text
+      element.accessibilityValue = cursor ? cursorLabel : nil
+      element.accessibilityFrameInContainerSpace =
+        canvas.convert(canvas.lineRect(line.line), to: self).intersection(grid)
+      element.showKeyboard = input.accessibilityLabel ?? ""
+      element.onShowKeyboard = { [weak self] in self?.input.showKeyboard() }
+      kept[line.line] = element
+      return element
+    }
+    lineElements = kept
+    return elements
+  }
+
+  /**
+   * Reads aloud, without interrupting, output a program wrote, with what more comes within a
+   * moment, so a burst of output is read once, from its latest lines.
+   */
+  fileprivate func textChanged(announcing text: String?) {
+    guard let text, UIAccessibility.isVoiceOverRunning, window != nil else { return }
+    if let waiting = announcing {
+      announcing = waiting + "\n" + text
+      return
+    }
+    announcing = text
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.announceAfter) { [weak self] in
+      guard let self, let text = announcing else { return }
+      announcing = nil
+      let speech = NSAttributedString(
+        string: String(text.suffix(Self.announceLimit)),
+        attributes: [
+          .accessibilitySpeechQueueAnnouncement: true,
+          .accessibilitySpeechAnnouncementPriority: UIAccessibilityPriority.low,
+        ])
+      UIAccessibility.post(notification: .announcement, argument: speech)
+    }
+  }
+}
+
+/** One line of the terminal, as VoiceOver reads it. Activating it raises the keyboard. */
+private final class TerminalLineElement: UIAccessibilityElement {
+  /** What the action that raises the keyboard is called. */
+  var showKeyboard = ""
+  var onShowKeyboard: (() -> Void)?
+
+  override init(accessibilityContainer container: Any) {
+    super.init(accessibilityContainer: container)
+    accessibilityTraits = .staticText
+  }
+
+  override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+    get {
+      [
+        UIAccessibilityCustomAction(name: showKeyboard) { [weak self] _ in
+          self?.onShowKeyboard?()
+          return true
+        }
+      ]
+    }
+    set {}
+  }
+
+  override func accessibilityActivate() -> Bool {
+    onShowKeyboard?()
+    return true
+  }
+}
+
 /** `state` as JavaScript reads it. */
 private func stateEvent(_ state: TerminalState) -> [String: Any] {
   switch state {
@@ -605,6 +741,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func bell() {
     DispatchQueue.main.async { [weak self] in self?.view?.ring() }
+  }
+
+  func textChanged(announcement: String?) {
+    DispatchQueue.main.async { [weak self] in self?.view?.textChanged(announcing: announcement) }
   }
 
   private func schedule() {

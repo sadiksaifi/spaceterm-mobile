@@ -63,6 +63,8 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   active: boolean;
   /** What VoiceOver says for raising the keyboard. */
   keyboardLabel: string;
+  /** What VoiceOver says of the line the cursor is on, after the line's text. */
+  cursorLabel: string;
   /**
    * The words of the alert before a paste that could run commands: `lines` explains a paste of
    * several lines, `risky` one that can change how the terminal behaves too.

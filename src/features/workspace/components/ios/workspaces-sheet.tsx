@@ -66,14 +66,12 @@ import { useWorkspace } from "../../session";
 import { text } from "../../text";
 import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
 
-/** The sheet's height while searching: the search field and about two Workspaces. */
-const SEARCHING: PresentationDetent = { fraction: 0.3 };
-
 /**
  * Search and New Workspace, then the Workspaces Home lists, with the one on screen checked and its
  * Group open. Picking a Workspace closes the sheet on it. Touch and hold a row for its menu. `alertsView` shows Rename and Kill over the sheet while it is open.
- * While Search has the keyboard, New Workspace turns into Cancel, which clears and leaves Search
- * and brings the sheet back to half height, as the system's search does.
+ * Search takes the sheet to full height, as the system's search in a sheet does, and New Workspace
+ * turns into Cancel, which clears and leaves Search and brings the sheet back to the height it had.
+ * Dragging the sheet down from Search cancels it too.
  */
 export function WorkspacesSheet({
   open,
@@ -92,21 +90,9 @@ export function WorkspacesSheet({
   const [searching, setSearching] = useState(false);
   // The height the person left the sheet at, which it comes back to after Search.
   const [browsing, setBrowsing] = useState<PresentationDetent>("medium");
-  // The system raises a sheet by the keyboard's height and to its tallest height, so Search
-  // offers only a short one, which rides above the keyboard with the grid in view. SwiftUI needs
-  // the selection among the heights offered, and Expo moves the selection after the heights, so
-  // for a frame a change between Search and browsing offers both.
-  const [settled, setSettled] = useState(false);
-  const search = (on: boolean) => {
-    setSearching(on);
-    requestAnimationFrame(() => setSettled(on));
-  };
-  const detents: PresentationDetent[] =
-    searching !== settled
-      ? [SEARCHING, "medium", "large"]
-      : searching
-        ? [SEARCHING]
-        : ["medium", "large"];
+  // Search lasts while the field has the keyboard or a query, so a query sent with the keyboard's
+  // Search key keeps its matches in view, at full height, with Cancel.
+  const raised = searching || query !== "";
   const field = useRef<TextFieldRef>(null);
   const needle = query.trim().toLocaleLowerCase();
   // Search lists the matches on their own, out of their Groups.
@@ -130,15 +116,18 @@ export function WorkspacesSheet({
     setToggled((current) => new Map(current).set(group, open));
     setCollapsed(group, !open);
   };
-  // The field keeps its own text: the sheet's content stays mounted while it is closed, so it
-  // would come back with the old query over every Workspace. Clearing it clears both.
   // Cancel ends Search and leaves the sheet at the height it had before.
   const cancel = () => {
+    setQuery("");
+    setSearching(false);
+  };
+  // The field keeps its own text: the sheet's content stays mounted while it is closed, so it
+  // would come back with the old query over every Workspace. Leaving Search clears it.
+  useEffect(() => {
+    if (raised) return;
     void field.current?.clear();
     void field.current?.blur();
-    setQuery("");
-    search(false);
-  };
+  }, [raised]);
   const close = () => {
     cancel();
     setBrowsing("medium");
@@ -149,7 +138,6 @@ export function WorkspacesSheet({
   const gone = () => {
     setQuery("");
     setSearching(false);
-    setSettled(false);
     setBrowsing("medium");
     setToggled(new Map());
     session.sheetGone();
@@ -181,10 +169,13 @@ export function WorkspacesSheet({
     >
       <Group
         modifiers={[
-          presentationDetents(detents, {
-            selection: searching ? SEARCHING : browsing,
+          presentationDetents(["medium", "large"], {
+            selection: raised ? "large" : browsing,
             onSelectionChange: (detent) => {
-              if (!searching && (detent === "medium" || detent === "large")) setBrowsing(detent);
+              if (detent !== "medium" && detent !== "large") return;
+              if (!raised) setBrowsing(detent);
+              // Dragged down from Search.
+              else if (detent === "medium") cancel();
             },
           }),
           presentationDragIndicator("visible"),
@@ -193,10 +184,15 @@ export function WorkspacesSheet({
         {alertsView(
           <VStack spacing={0}>
             <HStack spacing={12} modifiers={[padding({ top: 24, horizontal: 16, bottom: 4 })]}>
-              <SearchField field={field} query={query} onChange={setQuery} onFocusChange={search} />
+              <SearchField
+                field={field}
+                query={query}
+                onChange={setQuery}
+                onFocusChange={setSearching}
+              />
               <Button
                 onPress={
-                  searching
+                  raised
                     ? cancel
                     : onNewWorkspace &&
                       (() => {
@@ -206,18 +202,18 @@ export function WorkspacesSheet({
                 }
                 modifiers={[
                   buttonStyle("plain"),
-                  disabled(!searching && !onNewWorkspace),
-                  accessibilityLabel(searching ? text.cancelSearch : text.newWorkspace),
+                  disabled(!raised && !onNewWorkspace),
+                  accessibilityLabel(raised ? text.cancelSearch : text.newWorkspace),
                 ]}
               >
                 {/* As the system's bar: the plus gives way to the X with the system's symbol
                     transition. The glass is a circle as tall as Search, so the two line up. */}
                 <Image
-                  systemName={searching ? "xmark" : "plus"}
+                  systemName={raised ? "xmark" : "plus"}
                   modifiers={[
                     font({ size: 22, weight: "medium" }),
                     contentTransition("symbolEffect"),
-                    animation(Animation.snappy(), searching),
+                    animation(Animation.snappy(), raised),
                     frame({ width: FIELD_HEIGHT, height: FIELD_HEIGHT }),
                     glassEffect({
                       glass: { variant: "regular", interactive: true },

@@ -6,6 +6,7 @@
 //! The platform scrolls point by point, so a screen carries the lines around the view as well:
 //! a screen's worth above and below it, drawn before the finger gets there.
 use super::draw::{Painter, TerminalCursor, TerminalLine};
+use super::graphics::TerminalImage;
 use super::links;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPhase};
@@ -46,6 +47,9 @@ pub struct TerminalScreen {
     pub mouse_tracking: bool,
     /// Terminal Find's results while it is open. Its matches show in `lines`.
     pub find: Option<TerminalFind>,
+    /// The images on `lines`, in the order they draw within their layer. One may start above the
+    /// first line or end below the last.
+    pub images: Vec<TerminalImage>,
 }
 
 /// What Terminal Find found, as Desktop finds it: in the history this device has read and the
@@ -715,6 +719,7 @@ impl Reading {
             },
             mouse_tracking,
             find,
+            images: Vec::new(),
         };
         Some((screen, window))
     }

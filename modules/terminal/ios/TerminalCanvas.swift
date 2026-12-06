@@ -85,6 +85,13 @@ final class TerminalCanvas: UIView {
   /** The row height the lines were drawn at. */
   private var drawnHeight: CGFloat = 0
 
+  /** The pixels of an image a screen places, by the number its `TerminalImage` gives it. */
+  var pixels: ((UInt64) -> TerminalPixels?)?
+  /** The images the screen places, each made once from its pixels while the screen shows it. */
+  private var pictures: [UInt64: CGImage] = [:]
+  /** The images on each line the screen carries, in the order they draw. */
+  private var imageLines: [UInt64: [TerminalImage]] = [:]
+
   /**
    * Whether anything may blink: the terminal shows with the app in front, and Reduce Motion is
    * off. Otherwise blinking text and the cursor show steadily.
@@ -248,6 +255,8 @@ final class TerminalCanvas: UIView {
       rows.values.forEach { $0.removeFromSuperlayer() }
       rows = [:]
       spare = []
+      pictures = [:]
+      imageLines = [:]
       blinkingLines = []
       composingLayer.isHidden = true
       syncBlink()
@@ -268,12 +277,21 @@ final class TerminalCanvas: UIView {
       if let line = previous?.cursor?.line { cursorLines.insert(line) }
       if let line = next.cursor?.line { cursorLines.insert(line) }
     }
+    // Lines whose images change redraw too, once each image's pixels are in hand.
+    let placed = Self.imageLines(next.images, within: lines)
+    let imagesChanged = Set(placed.keys).union(imageLines.keys).filter {
+      placed[$0] != imageLines[$0]
+    }
+    imageLines = placed
+    syncPictures(next.images)
     let scale = window?.screen.scale ?? traitCollection.displayScale
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     for line in lines {
       if let row = rows[line] {
-        if redrawn || cursorLines.contains(line) || previous?.line(line) != next.line(line) {
+        if redrawn || cursorLines.contains(line) || imagesChanged.contains(line)
+          || previous?.line(line) != next.line(line)
+        {
           row.setNeedsDisplay()
         }
         continue
@@ -299,6 +317,47 @@ final class TerminalCanvas: UIView {
       composingLayer.setNeedsDisplay()
     }
     placeRows()
+  }
+
+  /** The images on each of `lines` they reach, in the order they draw. */
+  private static func imageLines(_ images: [TerminalImage], within lines: Range<UInt64>)
+    -> [UInt64: [TerminalImage]]
+  {
+    var placed: [UInt64: [TerminalImage]] = [:]
+    for image in images {
+      let cell = UInt64(max(1, image.cellHeight))
+      let first = image.line + Int64(UInt64(image.offsetY) / cell)
+      let end = image.line + Int64((UInt64(image.offsetY) + UInt64(image.height) + cell - 1) / cell)
+      let from = max(first, Int64(lines.lowerBound))
+      let to = min(end, Int64(clamping: lines.upperBound))
+      guard from < to else { continue }
+      for line in from..<to { placed[UInt64(line), default: []].append(image) }
+    }
+    return placed
+  }
+
+  /** Makes each image the screen places from its pixels, and lets go of those it no longer does. */
+  private func syncPictures(_ images: [TerminalImage]) {
+    let shown = Set(images.map(\.image))
+    pictures = pictures.filter { shown.contains($0.key) }
+    for number in shown where pictures[number] == nil {
+      guard let pixels = pixels?(number), let picture = Self.picture(pixels) else { continue }
+      pictures[number] = picture
+    }
+  }
+
+  /** `pixels` as an image: straight alpha, as a program sends it, in sRGB. */
+  private static func picture(_ pixels: TerminalPixels) -> CGImage? {
+    let width = Int(pixels.width)
+    let height = Int(pixels.height)
+    guard width > 0, height > 0, pixels.rgba.count == width * height * 4,
+      let provider = CGDataProvider(data: pixels.rgba as CFData),
+      let space = CGColorSpace(name: CGColorSpace.sRGB)
+    else { return nil }
+    return CGImage(
+      width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+      space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+      provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
   }
 
   /** Starts the blink again from its visible half, as typing does while the cursor blinks. */
@@ -489,6 +548,13 @@ final class TerminalCanvas: UIView {
       let left = pixel(x(start))
       return CGRect(x: left, y: 0, width: pixel(x(start + length)) - left, height: height)
     }
+    let images = imageLines[number] ?? []
+    let drawImages = { (layer: ImageLayer) in
+      for image in images where image.layer == layer {
+        self.draw(image, on: number, height: height, scale: scale, in: context)
+      }
+    }
+    drawImages(.belowBackground)
     // A colored cell at either edge of the line colors the margin beside it too, out to the screen's
     // side, as Ghostty's extended padding does: a program's full-width rows look edge to edge, and
     // lines on the default background keep their margins.
@@ -506,6 +572,7 @@ final class TerminalCanvas: UIView {
       context.setFillColor(cgColor(found.color))
       context.fill(span(found.start, found.len))
     }
+    drawImages(.belowText)
     let thickness = max(1, (cell.height / 16).rounded())
     let baseline = self.baseline
     // Hidden in the blink's other half, as Desktop hides them.
@@ -560,6 +627,7 @@ final class TerminalCanvas: UIView {
         font: cell.font(bold: run.bold, italic: run.italic), in: context)
     }
     drawLines(true)
+    drawImages(.aboveText)
     if let cursor = screen.cursor, cursor.line == number,
       !cursor.blinking || !cursorBlinks || blinkVisible
     {
@@ -586,6 +654,51 @@ final class TerminalCanvas: UIView {
         context.stroke(rect.insetBy(dx: thickness / 2, dy: thickness / 2))
       }
     }
+  }
+
+  /**
+   * Draws the part of `image` that falls on line `number`, into the line's `context`, `height`
+   * tall. It lies where it does on the canvas whichever line draws it, so its parts meet across
+   * lines; the grid's sides cut it, as Desktop's do.
+   */
+  private func draw(
+    _ image: TerminalImage, on number: UInt64, height: CGFloat, scale: CGFloat,
+    in context: CGContext
+  ) {
+    guard let picture = pictures[image.image],
+      let source = picture.cropping(
+        to: CGRect(
+          x: Int(image.sourceX), y: Int(image.sourceY), width: Int(image.sourceWidth),
+          height: Int(image.sourceHeight)))
+    else { return }
+    let screenColumns = CGFloat(screen?.columns ?? 0)
+    // The Machine's cell pixels, scaled to the cell drawn, stretched rows included.
+    let row = Double(rowHeight)
+    let across = metrics.width / CGFloat(max(1, image.cellWidth))
+    let down = rowHeight / CGFloat(max(1, image.cellHeight))
+    // A line's layer starts on the pixel its line does, and its part of the image ends where the
+    // next line's starts, so no pixel is drawn twice.
+    let pixelTop = { (line: Double) in (line * row * Double(scale)).rounded() / Double(scale) }
+    let lineTop = pixelTop(Double(number))
+    let lineHeight = CGFloat(pixelTop(Double(number) + 1) - lineTop)
+    // On whole pixels, as the cells' backgrounds are, so its edges stay sharp.
+    let pixel = { (x: CGFloat) in (x * scale).rounded() / scale }
+    let left = pixel(
+      inset.left + CGFloat(image.column) * metrics.width + CGFloat(image.offsetX) * across)
+    let top = pixel(CGFloat(Double(image.line) * row - lineTop) + CGFloat(image.offsetY) * down)
+    let rect = CGRect(
+      x: left, y: top, width: pixel(left + CGFloat(image.width) * across) - left,
+      height: pixel(top + CGFloat(image.height) * down) - top)
+    let grid = CGRect(
+      x: inset.left, y: 0, width: screenColumns * metrics.width, height: min(height, lineHeight))
+    context.saveGState()
+    context.clip(to: grid)
+    // Images draw upward; the line's context runs downward.
+    context.translateBy(x: 0, y: rect.minY + rect.maxY)
+    context.scaleBy(x: 1, y: -1)
+    context.interpolationQuality = .high
+    context.draw(source, in: rect)
+    context.restoreGState()
   }
 
   /**

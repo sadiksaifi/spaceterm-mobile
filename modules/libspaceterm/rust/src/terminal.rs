@@ -11,6 +11,7 @@
 //! as on Desktop under ADR 0051: predictions draw over the Machine's screen, underlined, and go as
 //! its echo arrives or proves them wrong. A frozen screen shows only what the Machine sent.
 mod draw;
+mod graphics;
 mod links;
 mod reading;
 mod requests;
@@ -18,6 +19,7 @@ mod semantics;
 
 pub use requests::ClipboardAccess;
 
+use graphics::{ChunkRequest, Graphics, Library, TerminalPixels};
 use reading::{
     FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
 };
@@ -42,6 +44,7 @@ use spaceterm_client::protocol::{
     limits,
 };
 use spaceterm_protocol::pane::effects::Hyperlink;
+use spaceterm_protocol::pane::graphics as images;
 use spaceterm_terminal_client::prediction::Predictor;
 use spaceterm_terminal_client::screen::ScreenDecoder;
 use spaceterm_terminal_client::scrollback::PageRequest;
@@ -242,6 +245,12 @@ impl PaneTerminal {
 
     pub fn state(&self) -> TerminalState {
         self.shared.lock().state
+    }
+
+    /// The pixels of image `image`, as a screen's `TerminalImage` names it, while a screen shows
+    /// it. `None` once none does.
+    pub fn image(&self, image: u64) -> Option<TerminalPixels> {
+        self.shared.library.pixels(image)
     }
 
     /// Sends a key, typed text or paste while the terminal is live, and returns whether it was.
@@ -560,6 +569,7 @@ pub(crate) fn open(
         pane,
         listener,
         inbox: Inbox::default(),
+        library: Arc::default(),
         stopped: AtomicBool::new(false),
         routes: routes.clone(),
         revisions: revisions.clone(),
@@ -616,6 +626,8 @@ struct Shared {
     pane: Id,
     listener: Arc<dyn TerminalListener>,
     inbox: Inbox,
+    /// The pixels of the images the worker's `Graphics` holds.
+    library: Arc<Library>,
     stopped: AtomicBool,
     routes: async_channel::Receiver<()>,
     revisions: async_channel::Receiver<()>,
@@ -845,6 +857,12 @@ enum Event {
     Channel(u64, ChannelEvent),
     /// The answer to a page of history claim `claim` asked for.
     Page(u64, PageRequest, Option<Page>),
+    /// The answer to a chunk of an image claim `claim` asked for.
+    Chunk(
+        u64,
+        ChunkRequest,
+        Option<Result<images::Chunk, images::Error>>,
+    ),
     Swipe(i32, SwipePhase, (f32, f32)),
     Pointer(PointerPhase, (f32, f32)),
     /// The platform moved the view: see `View::scroll`.
@@ -941,12 +959,15 @@ enum Release {
 fn run(shared: &Arc<Shared>) {
     claim_until_done(shared);
     shared.retire();
+    shared.library.clear();
 }
 
 fn claim_until_done(shared: &Arc<Shared>) {
     let mut claims = 0;
     // Kept across claims, so a reconnect to the same Session keeps the history read.
     let mut reading = Reading::default();
+    // Kept across claims only to draw the screen left while the next claim comes.
+    let mut graphics = Graphics::new(Arc::clone(&shared.library));
     // The person asked for a fresh shell, which the next claim that finds none starts.
     let mut asked = false;
     while !shared.stopped() {
@@ -979,28 +1000,41 @@ fn claim_until_done(shared: &Arc<Shared>) {
             Claimed::Attached(..) if shared.stopped() => return,
             Claimed::Attached(channel, lease, size, styles) => {
                 reading.attach(lease.session);
+                // Image keys mean something only within the lease that named them.
+                graphics.clear();
                 let claimed = (lease, size, styles);
-                let release = live(shared, &link, channel, claims, claimed, &mut reading);
+                let release = live(
+                    shared,
+                    &link,
+                    channel,
+                    claims,
+                    claimed,
+                    &mut reading,
+                    &mut graphics,
+                );
                 // A channel that ended releases its binding before the next claim takes one, and
                 // its predictions go with it: the screen left shows only what the Machine sent.
                 shared.retire();
                 if reading.predict(None) {
-                    show(shared, &mut reading);
+                    show(shared, &mut reading, &graphics);
                 }
                 if let Release::Done = release {
                     return;
                 }
             }
             Claimed::Restored(restored) => {
+                graphics.clear();
                 shared.set_state(shown(&restored));
                 // Another client may start the Session, which a new Inventory shows.
                 asked = wait(shared, None) == Woken::Start;
             }
             Claimed::Unavailable => {
+                graphics.clear();
                 shared.set_state(TerminalState::DirectoryUnavailable);
                 asked = wait(shared, None) == Woken::Start;
             }
             Claimed::Gone => {
+                graphics.clear();
                 shared.set_state(TerminalState::Closed);
                 return;
             }
@@ -1126,6 +1160,7 @@ fn live(
     claim: u64,
     claimed: (Lease, PaneSize, u64),
     reading: &mut Reading,
+    graphics: &mut Graphics,
 ) -> Release {
     let (lease, size, styles) = claimed;
     let channel = Arc::new(channel);
@@ -1184,7 +1219,7 @@ fn live(
             (view.predictor.overlay(), view.predictor.deadline())
         };
         if reading.predict(overlay) {
-            show(shared, reading);
+            show(shared, reading, graphics);
         }
         let expires = [expire_paste(shared), due].into_iter().flatten().min();
         let wait = expires.map_or(Duration::from_secs(3600), |expires| {
@@ -1193,10 +1228,19 @@ fn live(
         let event = match shared.inbox.next(wait) {
             Some(Event::Channel(number, event)) if number == claim => event,
             Some(Event::Stop) => return Release::Done,
+            Some(Event::Chunk(number, request, answer)) => {
+                if number == claim {
+                    if graphics.chunk(request, answer) {
+                        show(shared, reading, graphics);
+                    }
+                    ask_chunks(shared, link, &channel, claim, graphics);
+                }
+                continue;
+            }
             Some(Event::Page(number, request, page)) => {
                 if number == claim {
                     reading.page(request, page);
-                    show(shared, reading);
+                    show(shared, reading, graphics);
                     ask_pages(shared, &channel, claim, reading);
                     if let Some(copy) = reading.copied() {
                         copied(shared, &copy);
@@ -1223,7 +1267,7 @@ fn live(
                 if let Some((line, serial)) = scroll {
                     // Shown even where the view stays, so the platform learns its move was made.
                     reading.scroll(line, serial);
-                    show(shared, reading);
+                    show(shared, reading, graphics);
                     ask_pages(shared, &channel, claim, reading);
                 }
                 continue;
@@ -1248,25 +1292,25 @@ fn live(
                     (view.finds, view.find.clone())
                 };
                 reading.find(number, query);
-                show(shared, reading);
+                show(shared, reading, graphics);
                 ask_pages(shared, &channel, claim, reading);
                 continue;
             }
             Some(Event::FindStep(step)) => {
                 if reading.find_step(step) {
-                    show(shared, reading);
+                    show(shared, reading, graphics);
                     ask_pages(shared, &channel, claim, reading);
                 }
                 continue;
             }
             Some(Event::Follow) => {
                 if reading.follow() {
-                    show(shared, reading);
+                    show(shared, reading, graphics);
                 }
                 continue;
             }
             Some(Event::Restyled) => {
-                show(shared, reading);
+                show(shared, reading, graphics);
                 continue;
             }
             Some(Event::Reading) => {
@@ -1298,6 +1342,16 @@ fn live(
                 if channel.acknowledge(number).is_err() {
                     return Release::Reclaim;
                 }
+                let manifest = decoded
+                    .graphics
+                    .as_ref()
+                    .and_then(|manifest| manifest.as_ref().ok());
+                graphics.frame(
+                    manifest,
+                    decoded.history,
+                    decoded.geometry,
+                    decoded.modes.alternate_screen,
+                );
                 let screen = reading.frame(decoded);
                 // Each frame confirms the predictions it echoes and drops the rest it proves wrong.
                 let overlay = {
@@ -1306,8 +1360,9 @@ fn live(
                     view.predictor.overlay()
                 };
                 reading.predict(overlay);
-                show(shared, reading);
+                show(shared, reading, graphics);
                 ask_pages(shared, &channel, claim, reading);
+                ask_chunks(shared, link, &channel, claim, graphics);
                 // Typing waits for the channel's own screen: the last one may be of a Session the
                 // Machine has since replaced, as after it restarted.
                 shared.set_state(TerminalState::Live);
@@ -1430,12 +1485,15 @@ fn input(shared: &Shared, channel: &ChannelHandle, event: InputEvent) {
     }
 }
 
-/// Draws the view of `reading` in the current theme, and tells the platform.
-fn show(shared: &Shared, reading: &mut Reading) {
+/// Draws the view of `reading` in the current theme, with the images on its lines, and tells
+/// the platform.
+fn show(shared: &Shared, reading: &mut Reading, graphics: &Graphics) {
     let theme = shared.lock().style.clone();
-    let Some((screen, window)) = reading.present(&theme) else {
+    let Some((mut screen, window)) = reading.present(&theme) else {
         return;
     };
+    let last = screen.first + (screen.lines.len() as u64).saturating_sub(1);
+    screen.images = graphics.placements(screen.first, last);
     {
         let mut view = shared.lock();
         view.screen = Some(screen);
@@ -1494,6 +1552,41 @@ fn ask_pages(shared: &Arc<Shared>, channel: &ChannelHandle, claim: u64, reading:
     }
     if !unsent.is_empty() {
         reading.unsent(&unsent);
+    }
+}
+
+/// Asks the Machine for the chunks of images `graphics` wants. Each answer comes back to the
+/// worker as `Event::Chunk`.
+fn ask_chunks(
+    shared: &Arc<Shared>,
+    link: &CoreLink,
+    channel: &ChannelHandle,
+    claim: u64,
+    graphics: &mut Graphics,
+) {
+    let Ok(number) = channel.channel() else {
+        return;
+    };
+    for request in graphics.requests() {
+        let operation = Operation::Graphics {
+            channel: number,
+            image: request.image,
+            offset: request.offset as u64,
+        };
+        let shared = Arc::downgrade(shared);
+        let sent = link.request_then(operation, move |reply| {
+            let answer = match reply {
+                Ok(ReplyBody::Graphics(chunk)) => Some(chunk),
+                _ => None,
+            };
+            if let Some(shared) = shared.upgrade() {
+                shared.inbox.push(Event::Chunk(claim, request, answer));
+            }
+        });
+        if sent.is_err() {
+            graphics.unsent(request);
+            return;
+        }
     }
 }
 

@@ -126,6 +126,7 @@ final class TerminalView: ExpoView {
     super.init(appContext: appContext)
     canvas.translatesAutoresizingMaskIntoConstraints = false
     canvas.onGrid = { [weak self] in self?.connect() }
+    canvas.pixels = { [weak self] image in self?.terminal?.image(image: image) }
     addSubview(canvas)
     NSLayoutConstraint.activate([
       canvas.topAnchor.constraint(equalTo: topAnchor),

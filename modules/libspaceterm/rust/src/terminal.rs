@@ -18,7 +18,8 @@ use spaceterm_client::connection::link::{
 };
 use spaceterm_client::hierarchy::Id;
 use spaceterm_client::pane::{
-    AttachmentClaim, FocusTarget, PaneSize, PasteOutcome, PresentationStyle, effects,
+    AttachmentClaim, FocusTarget, PaneSize, PasteConfirmation, PasteOutcome, PresentationStyle,
+    effects,
 };
 use spaceterm_client::protocol::{
     ClaimReply, InputEvent, InputOutcome, Operation, PaneEvent, Refusal, ReplyBody, Restored,
@@ -28,7 +29,7 @@ use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_terminal_client::screen::ScreenDecoder;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 /// How long a claim waits for the Machine's answer.
@@ -48,6 +49,19 @@ pub trait TerminalListener: Send + Sync {
     fn screen_changed(&self);
     /// Read `PaneTerminal::state`.
     fn state_changed(&self);
+    /// A paste waits for the person to confirm it: read `PaneTerminal::paste_request`, then call
+    /// `PaneTerminal::resolve_paste`.
+    fn paste_requested(&self);
+}
+
+/// A paste the Machine holds until the person confirms it, as it could run commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct PasteRequest {
+    pub lines: u32,
+    pub bytes: u32,
+    /// It holds control characters or would end a bracketed paste, so it can change the
+    /// terminal's behavior as well as run commands.
+    pub risky: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -146,6 +160,7 @@ impl PaneTerminal {
         let style = presentation(&style);
         let mut view = self.shared.lock();
         view.style = style.clone();
+        view.styles += 1;
         if let Some(channel) = &view.channel
             && let Ok(number) = channel.channel()
         {
@@ -163,6 +178,28 @@ impl PaneTerminal {
         if let Some(channel) = &view.channel {
             let _ = channel.view(visible, FRAME_RATE);
         }
+    }
+
+    /// The paste waiting for the person, if any.
+    pub fn paste_request(&self) -> Option<PasteRequest> {
+        self.shared.lock().paste.map(|paste| PasteRequest {
+            lines: paste.line_count,
+            bytes: paste.byte_len,
+            risky: paste.control_bytes || paste.closing_fence,
+        })
+    }
+
+    /// Pastes the waiting paste, or drops it. A paste of a channel since lost is gone already.
+    pub fn resolve_paste(&self, confirm: bool) {
+        let mut view = self.shared.lock();
+        let (Some(paste), Some(channel)) = (view.paste.take(), &view.channel) else {
+            return;
+        };
+        let resolve = InputEvent::ResolvePaste {
+            id: paste.id,
+            confirm,
+        };
+        let _ = channel.input(FOCUS, vec![resolve]);
     }
 
     /// Lets the Pane go: its channel is released and nothing more is told. Idempotent.
@@ -217,8 +254,10 @@ pub(crate) fn open(
         view: Mutex::new(View {
             size: pane_size(size).unwrap_or(fallback),
             style: presentation(&style),
+            styles: 0,
             visible: true,
             channel: None,
+            paste: None,
             screen: None,
             state: TerminalState::Connecting,
         }),
@@ -258,9 +297,13 @@ struct Shared {
 struct View {
     size: PaneSize,
     style: PresentationStyle,
+    /// Counts the platform's changes to `style`.
+    styles: u64,
     visible: bool,
-    /// The claimed channel while the terminal is live.
+    /// The claimed channel while the terminal is live. Dropping it releases the Pane.
     channel: Option<Arc<ChannelHandle>>,
+    /// The paste `channel`'s Machine holds for the person to confirm.
+    paste: Option<PasteConfirmation>,
     screen: Option<TerminalScreen>,
     state: TerminalState,
 }
@@ -290,6 +333,7 @@ impl Shared {
             view.state = state;
             if state != TerminalState::Live {
                 view.channel = None;
+                view.paste = None;
             }
             let clears = matches!(state, TerminalState::Ended | TerminalState::Closed);
             let cleared = clears && view.screen.take().is_some();
@@ -353,21 +397,25 @@ impl Inbox {
     }
 }
 
-/// Forwards one claim's channel events to the worker, marked with the claim.
+/// Forwards one claim's channel events to the worker, marked with the claim. The connection
+/// holds it while the channel lasts, so it does not keep the terminal.
 struct Sink {
-    shared: Arc<Shared>,
+    shared: Weak<Shared>,
     claim: u64,
 }
 
 impl ChannelSink for Sink {
     fn deliver(&self, event: ChannelEvent) {
-        self.shared.inbox.push(Event::Channel(self.claim, event));
+        if let Some(shared) = self.shared.upgrade() {
+            shared.inbox.push(Event::Channel(self.claim, event));
+        }
     }
 }
 
 /// What a claim came to.
 enum Claimed {
-    Attached(ChannelHandle),
+    /// The size the claim gave the Machine, and the count of the style it gave.
+    Attached(ChannelHandle, PaneSize, u64),
     /// The Pane has no running shell.
     Restored(Box<Restored>),
     Gone,
@@ -384,6 +432,14 @@ enum Release {
 }
 
 fn run(shared: &Arc<Shared>) {
+    claim_until_done(shared);
+    // The terminal ends with no channel, so the Machine frees the Pane's binding.
+    let mut view = shared.lock();
+    view.channel = None;
+    view.paste = None;
+}
+
+fn claim_until_done(shared: &Arc<Shared>) {
     let mut claims = 0;
     while !shared.stopped() {
         let Some(link) = shared.live_link() else {
@@ -413,8 +469,16 @@ fn run(shared: &Arc<Shared>) {
             claimed => claimed,
         };
         match claimed {
-            Claimed::Attached(channel) => {
-                if let Release::Done = live(shared, channel, claims) {
+            // A terminal released while it claimed drops the channel it got.
+            Claimed::Attached(..) if shared.stopped() => return,
+            Claimed::Attached(channel, size, styles) => {
+                let release = live(shared, channel, claims, (size, styles));
+                // A channel that ended releases its binding before the next claim takes one.
+                let mut view = shared.lock();
+                view.channel = None;
+                view.paste = None;
+                drop(view);
+                if let Release::Done = release {
                     return;
                 }
             }
@@ -454,40 +518,63 @@ fn wait(shared: &Shared, limit: Option<Duration>) {
 
 fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentClaim) -> Claimed {
     let sink = Arc::new(Sink {
-        shared: Arc::clone(shared),
+        shared: Arc::downgrade(shared),
         claim: number,
     });
     let Ok(channel) = link.open_channel(sink) else {
         return Claimed::Unanswered;
     };
-    let (size, style) = {
+    let (size, style, styles) = {
         let view = shared.lock();
-        (view.size, view.style.clone())
+        (view.size, view.style.clone(), view.styles)
     };
     let Ok(reply) = channel.claim(shared.attachment, shared.pane, claim, size, Some(style)) else {
         return Claimed::Unanswered;
     };
     match reply.wait_for(CLAIM_WAIT) {
-        Some(Ok(ReplyBody::Claim(ClaimReply::Attached { .. }))) => Claimed::Attached(channel),
+        Some(Ok(ReplyBody::Claim(ClaimReply::Attached { .. }))) => {
+            Claimed::Attached(channel, size, styles)
+        }
         Some(Ok(ReplyBody::Claim(ClaimReply::Restored(restored)))) => Claimed::Restored(restored),
         Some(Err(RequestError::Refused(Refusal::Missing))) => Claimed::Gone,
         _ => Claimed::Unanswered,
     }
 }
 
-/// Shows the claimed channel's screens until it ends.
-fn live(shared: &Arc<Shared>, channel: ChannelHandle, claim: u64) -> Release {
+/// Shows the claimed channel's screens until it ends. `claimed` is the size and the count of the
+/// style the claim gave the Machine; the platform may have changed either since.
+fn live(
+    shared: &Arc<Shared>,
+    channel: ChannelHandle,
+    claim: u64,
+    claimed: (PaneSize, u64),
+) -> Release {
     let channel = Arc::new(channel);
-    let visible = shared.lock().visible;
-    // Focus comes first: input outside the channel's focus generation is discarded.
-    if channel.view(visible, FRAME_RATE).is_err()
-        || channel
-            .input(FOCUS, vec![InputEvent::Focus(FocusTarget::Terminal)])
-            .is_err()
     {
-        return Release::Reclaim;
+        // Under the lock, so no change from the platform falls between what the channel was told
+        // and the channel being there to tell.
+        let mut view = shared.lock();
+        // Focus comes first: input outside the channel's focus generation is discarded.
+        if channel.view(view.visible, FRAME_RATE).is_err()
+            || channel
+                .input(FOCUS, vec![InputEvent::Focus(FocusTarget::Terminal)])
+                .is_err()
+        {
+            return Release::Reclaim;
+        }
+        if view.size != claimed.0 {
+            let _ = channel.input(FOCUS, vec![InputEvent::Resize(view.size)]);
+        }
+        if view.styles != claimed.1
+            && let Ok(number) = channel.channel()
+        {
+            let _ = channel.request(Operation::Style {
+                channel: number,
+                style: view.style.clone(),
+            });
+        }
+        view.channel = Some(Arc::clone(&channel));
     }
-    shared.lock().channel = Some(Arc::clone(&channel));
     shared.set_state(TerminalState::Live);
     let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
     loop {
@@ -499,17 +586,21 @@ fn live(shared: &Arc<Shared>, channel: ChannelHandle, claim: u64) -> Release {
         match event {
             ChannelEvent::Frame(frame) => {
                 let number = frame.frame;
-                let drawn = decoder
-                    .apply(frame.frame, frame.base, frame.update, |_| None)
-                    .map(draw::draw);
-                // A frame that cannot apply leaves the decoder empty, and the Machine's next
-                // frame after the acknowledgement is a keyframe.
-                let _ = channel.acknowledge(number);
-                if let Ok(screen) = drawn {
-                    shared.lock().screen = Some(screen);
-                    if !shared.stopped() {
-                        shared.listener.screen_changed();
-                    }
+                // The Machine builds its next frame on the one acknowledged, and sends none until
+                // then. A frame that does not apply, or an acknowledgement the connection cannot
+                // take, ends the channel, and the next claim starts from a whole screen.
+                let Ok(decoded) = decoder.apply(frame.frame, frame.base, frame.update, |_| None)
+                else {
+                    return Release::Reclaim;
+                };
+                if channel.acknowledge(number).is_err() {
+                    return Release::Reclaim;
+                }
+                let theme = shared.lock().style.clone();
+                let screen = draw::draw(decoded, &theme);
+                shared.lock().screen = Some(screen);
+                if !shared.stopped() {
+                    shared.listener.screen_changed();
                 }
             }
             ChannelEvent::Pane(PaneEvent::Ended) => {
@@ -519,16 +610,15 @@ fn live(shared: &Arc<Shared>, channel: ChannelHandle, claim: u64) -> Release {
             // A new claim says why the Session ended, and starts nothing.
             ChannelEvent::Pane(event) if event.last() => return Release::Reclaim,
             ChannelEvent::Pane(PaneEvent::Effect(request)) => deny(&channel, &request),
-            // This device pastes without asking first, as it types.
+            // A paste that could run commands waits for the person.
             ChannelEvent::Pane(PaneEvent::Input {
                 outcome: InputOutcome::Paste(PasteOutcome::ConfirmationRequired(paste)),
                 ..
             }) => {
-                let resolve = InputEvent::ResolvePaste {
-                    id: paste.id,
-                    confirm: true,
-                };
-                let _ = channel.input(FOCUS, vec![resolve]);
+                shared.lock().paste = Some(paste);
+                if !shared.stopped() {
+                    shared.listener.paste_requested();
+                }
             }
             ChannelEvent::Pane(_) | ChannelEvent::Accessibility(_) => {}
             ChannelEvent::Closed(_) => {

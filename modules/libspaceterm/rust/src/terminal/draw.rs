@@ -1,5 +1,6 @@
 //! A decoded screen as the platform draws it: each row's backgrounds, text and lines in cell
 //! columns, with every color resolved.
+use spaceterm_protocol::pane::PresentationStyle;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_terminal_client::render::{
     self, Cell, CellStyle, Color, ColorSource, Colors, DecorationKind, DecorationSpan,
@@ -89,20 +90,40 @@ pub struct TerminalCursor {
     pub italic: bool,
 }
 
-/// `screen` as the platform draws it.
-pub(crate) fn draw(screen: &DecodedScreen<Hyperlink>) -> TerminalScreen {
-    let theme = &screen.colors;
+/// `screen` as the platform draws it in `theme`, this device's Terminal Theme. The Session's
+/// colors are those of the client that set its theme last, so a color only shows from the frame
+/// where a program chose it.
+pub(crate) fn draw(screen: &DecodedScreen<Hyperlink>, theme: &PresentationStyle) -> TerminalScreen {
+    let session = &screen.colors;
     let rgba = |[r, g, b]: [u8; 3]| Color { r, g, b, a: 255 };
-    let mut palette = [rgba([0; 3]); 256];
-    for (slot, color) in palette.iter_mut().zip(&theme.palette) {
-        *slot = rgba(*color);
-    }
     let mut overrides = [false; 256];
     for (index, overridden) in overrides.iter_mut().enumerate() {
-        *overridden = theme.palette_overrides[index / 64] & (1 << (index % 64)) != 0;
+        *overridden = session.palette_overrides[index / 64] & (1 << (index % 64)) != 0;
     }
-    let foreground = rgba(theme.foreground);
-    let background = rgba(theme.background);
+    let mut palette = [rgba([0; 3]); 256];
+    for (index, slot) in palette.iter_mut().enumerate() {
+        let own = theme.palette.get(index).filter(|_| !overrides[index]);
+        *slot = rgba(*own.or(session.palette.get(index)).unwrap_or(&[0; 3]));
+    }
+    let chosen = |overridden: bool, session: [u8; 3], own: [u8; 3]| {
+        rgba(if overridden { session } else { own })
+    };
+    let foreground = chosen(
+        session.foreground_overridden,
+        session.foreground,
+        theme.foreground,
+    );
+    let background = chosen(
+        session.background_overridden,
+        session.background,
+        theme.background,
+    );
+    let cursor_color = chosen(session.cursor_overridden, session.cursor, theme.cursor);
+    let cursor_text = chosen(
+        session.cursor_overridden,
+        session.cursor_text,
+        theme.cursor_text.unwrap_or(theme.background),
+    );
     let highlight = HighlightColors {
         background: foreground,
         foreground: Some(background),
@@ -110,7 +131,7 @@ pub(crate) fn draw(screen: &DecodedScreen<Hyperlink>) -> TerminalScreen {
     let colors = Colors {
         foreground,
         background,
-        foreground_overridden: theme.foreground_overridden,
+        foreground_overridden: session.foreground_overridden,
         palette: &palette,
         palette_overrides: &overrides,
         reversed: screen.modes.reversed,
@@ -133,7 +154,7 @@ pub(crate) fn draw(screen: &DecodedScreen<Hyperlink>) -> TerminalScreen {
         rows: screen.geometry.rows,
         background: pack(colors.effective_background()),
         lines,
-        cursor: cursor(screen),
+        cursor: cursor(screen, pack(cursor_color), pack(cursor_text)),
     }
 }
 
@@ -232,13 +253,16 @@ fn line(row: &[CellSnapshot<Hyperlink>], colors: &Colors<'_>, index: usize) -> T
     }
 }
 
-fn cursor(screen: &DecodedScreen<Hyperlink>) -> Option<TerminalCursor> {
+fn cursor(
+    screen: &DecodedScreen<Hyperlink>,
+    color: u32,
+    text_color: u32,
+) -> Option<TerminalCursor> {
     let position = screen.cursor.position.filter(|_| screen.cursor.visible)?;
     let cell = screen
         .rows
         .get(usize::from(position.row))
         .and_then(|row| row.get(usize::from(position.column)));
-    let rgba = |[r, g, b]: [u8; 3]| pack(Color { r, g, b, a: 255 });
     Some(TerminalCursor {
         row: position.row,
         column: position.column,
@@ -249,8 +273,8 @@ fn cursor(screen: &DecodedScreen<Hyperlink>) -> Option<TerminalCursor> {
             3 => CursorShape::HollowBlock,
             _ => CursorShape::Block,
         },
-        color: rgba(screen.colors.cursor),
-        text_color: rgba(screen.colors.cursor_text),
+        color,
+        text_color,
         text: cell
             .filter(|cell| !cell.invisible && !cell.spacer_tail)
             .map(|cell| cell.text.to_string())
@@ -319,6 +343,7 @@ fn column(value: usize) -> u16 {
 mod tests {
     use super::*;
     use spaceterm_protocol::pane::Color as WireColor;
+    use spaceterm_protocol::pane::PresentationStyle;
     use spaceterm_protocol::protocol::screen::{
         Cells, Colors as WireColors, Cursor, CursorPosition, Geometry, Modes, Row, Run,
         ScreenUpdate, Style, StyleRef,
@@ -340,9 +365,43 @@ mod tests {
         }
     }
 
-    fn keyframe(rows: Vec<Row>, cursor: Cursor) -> TerminalScreen {
+    /// This device's theme in the tests: white on black, a green cursor, red as ANSI red.
+    fn theme() -> PresentationStyle {
+        let mut palette = [[0x80; 3]; 16];
+        palette[1] = [0xff, 0, 0];
+        PresentationStyle {
+            light: false,
+            foreground: [0xff; 3],
+            background: [0; 3],
+            palette,
+            cursor: [0, 0xff, 0],
+            cursor_text: None,
+            bold_as_bright: false,
+        }
+    }
+
+    /// The Session's colors as the Machine sends them, the same as this device's theme.
+    fn session_colors() -> WireColors {
         let mut palette = vec![[0x80; 3]; 256];
         palette[1] = [0xff, 0, 0];
+        WireColors {
+            foreground: [0xff; 3],
+            background: [0; 3],
+            cursor: [0, 0xff, 0],
+            cursor_text: [0; 3],
+            palette,
+            foreground_overridden: false,
+            background_overridden: false,
+            cursor_overridden: false,
+            palette_overrides: [0; 4],
+        }
+    }
+
+    fn keyframe(rows: Vec<Row>, cursor: Cursor) -> TerminalScreen {
+        keyframe_in(rows, cursor, session_colors())
+    }
+
+    fn keyframe_in(rows: Vec<Row>, cursor: Cursor, colors: WireColors) -> TerminalScreen {
         let update = ScreenUpdate {
             cursor,
             geometry: Some(Geometry {
@@ -351,23 +410,13 @@ mod tests {
                 cell_pixels: None,
             }),
             modes: Some(Modes::default()),
-            colors: Some(WireColors {
-                foreground: [0xff; 3],
-                background: [0; 3],
-                cursor: [0, 0xff, 0],
-                cursor_text: [0; 3],
-                palette,
-                foreground_overridden: false,
-                background_overridden: false,
-                cursor_overridden: false,
-                palette_overrides: [0; 4],
-            }),
+            colors: Some(colors),
             rows,
             ..ScreenUpdate::default()
         };
         update.validate().unwrap();
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
-        draw(decoder.apply(1, None, update, |_| None).unwrap())
+        draw(decoder.apply(1, None, update, |_| None).unwrap(), &theme())
     }
 
     #[test]
@@ -463,5 +512,55 @@ mod tests {
             [(0, 1, "x", true), (1, 2, "界", false), (3, 1, "y", true)]
         );
         assert_eq!(screen.cursor, None);
+    }
+
+    #[test]
+    fn this_devices_theme_colors_the_screen_unless_the_program_chose_a_color() {
+        // Another client's theme came with the frame. The program set ANSI red, and nothing else.
+        let mut colors = session_colors();
+        colors.foreground = [0x11; 3];
+        colors.background = [0x22; 3];
+        colors.cursor = [0x33; 3];
+        colors.palette[1] = [0, 0, 0xff];
+        colors.palette[2] = [0x44; 3];
+        colors.palette_overrides[0] = 1 << 1;
+        let palette = |index| {
+            StyleRef::Inline(Style {
+                foreground: WireColor::Palette(index),
+                background: WireColor::Default,
+                underline_color: WireColor::Default,
+                flags: 0,
+                underline: 0,
+            })
+        };
+        let row = Row {
+            index: 0,
+            wrapped: false,
+            runs: vec![
+                run("a", StyleRef::Default, Cells::Narrow),
+                run("b", palette(1), Cells::Narrow),
+                run("c", palette(2), Cells::Narrow),
+            ],
+        };
+        let cursor = Cursor {
+            position: Some(CursorPosition {
+                column: 5,
+                row: 0,
+                width: 1,
+            }),
+            visible: true,
+            blinking: false,
+            shape: 0,
+        };
+        let screen = keyframe_in(vec![row], cursor, colors);
+
+        assert_eq!(screen.background, BLACK);
+        let colors: Vec<_> = screen.lines[0]
+            .text
+            .iter()
+            .map(|run| (run.text.as_str(), run.color))
+            .collect();
+        assert_eq!(colors, [("a", WHITE), ("b", BLUE), ("c", 0x8080_80ff)]);
+        assert_eq!(screen.cursor.map(|cursor| cursor.color), Some(CURSOR));
     }
 }

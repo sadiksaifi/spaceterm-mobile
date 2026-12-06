@@ -7,10 +7,10 @@ import UniformTypeIdentifiers
 /**
  * A Pane's live terminal. It claims the Pane while it is on screen, draws each screen the Machine
  * pushes, and sends what is typed, all natively. It fills the screen, and its lines run on under
- * the bars that float over it; the grid fills the room between them, `inset`, so the Terminal
- * Session takes that size while this device is its Pane's Active Client. The keyboard covers its
- * bottom rows rather than resizing it, and the rows shown move to keep the cursor's above the
- * keyboard. A vertical swipe scrolls through history as any iOS scroll view does, or goes to the
+ * the bars that float over it; the grid fills the room between them, `inset`, or between the header
+ * and the keyboard while it is up, so the Terminal Session takes that size while this device is
+ * its Pane's Active Client. A full-screen program fits what shows, as on any other client. The
+ * lines slide with the keyboard as it comes and goes. A vertical swipe scrolls through history as any iOS scroll view does, or goes to the
  * program that asked for the wheel.
  */
 final class TerminalView: ExpoView {
@@ -38,7 +38,6 @@ final class TerminalView: ExpoView {
   var inset = UIEdgeInsets.zero {
     didSet {
       guard inset != oldValue else { return }
-      canvas.inset = inset
       setNeedsLayout()
     }
   }
@@ -168,14 +167,14 @@ final class TerminalView: ExpoView {
     let line = scroll.top
     let edge = keyboardEdge.layer.presentation()?.frame.minY ?? keyboardEdge.frame.minY
     super.layoutSubviews()
-    // The keyboard covers the grid's bottom rows rather than resize it: a shell redraws its prompt
-    // on every resize. The rows shown stay clear of it, as of the bar.
+    // The grid fits above the keyboard, as it does above the bar.
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
     var shown = inset
     shown.bottom = max(inset.bottom, keyboard > 0 ? keyboard + gap : 0)
     let moved = shown.bottom != scroll.inset.bottom
     // The lines go with the keyboard frame by frame, rather than as the scroll view's bounds.
     UIView.performWithoutAnimation {
+      if canvas.inset != shown { canvas.inset = shown }
       scroll.inset = shown
       scroll.layout()
     }

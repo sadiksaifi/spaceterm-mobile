@@ -23,7 +23,15 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   var onContent: ((UInt64) -> Void)?
   /** Told when the person's move, and any glide after it, ends. */
   var onRest: (() -> Void)?
-  var rowHeight: CGFloat = 1
+  /** A row's height. A new one keeps the same line at the view's top. */
+  var rowHeight: CGFloat = 1 {
+    didSet {
+      guard rowHeight != oldValue, oldValue > 0 else { return }
+      placing = true
+      view.contentOffset.y *= rowHeight / oldValue
+      placing = false
+    }
+  }
   var inset = UIEdgeInsets.zero
 
   private var screen: TerminalScreen?
@@ -166,7 +174,8 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
 
   /** The rows that fit whole between the insets. */
   private var fits: Int {
-    max(1, Int((view.bounds.height - inset.top - inset.bottom) / rowHeight))
+    // Rounded, as stretched rows fill the room exactly.
+    max(1, Int((view.bounds.height - inset.top - inset.bottom) / rowHeight + 0.001))
   }
 
   /**
@@ -217,12 +226,20 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   /**
    * The line at the top that keeps the cursor's row in view while the view follows the screen.
    * Without a cursor, the screen's rows shown stay, as a program that hides it may still draw near
-   * the top.
+   * the top. A screen shorter than the view, as one about to grow to fit it, has the history
+   * above it shown when its cursor is on its last row: the terminal grows such a screen by pulling
+   * that history down, so the lines stay where they are when the grown screen comes.
    */
   private func following(_ screen: TerminalScreen) -> Double {
     let place = screen.place
     let rows = Int(screen.rows)
-    guard rows > fits else { return Double(place.screen) }
+    guard rows > fits else {
+      guard let cursor = screen.cursor, cursor.line &- place.screen == UInt64(rows - 1) else {
+        return Double(place.screen)
+      }
+      let history = Int(min(place.screen &- place.oldest, UInt64(Int.max)))
+      return Double(place.screen) - Double(min(fits - rows, history))
+    }
     let shown = Int(max(0, top - Double(place.screen)).rounded(.down))
     let row = screen.cursor.map { Int($0.line &- place.screen) + 1 - fits } ?? shown
     return Double(place.screen) + Double(min(max(0, row), rows - fits))

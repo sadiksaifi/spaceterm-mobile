@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
  * the bars that float over it; the grid fills the room between them, `inset`, or between the header
  * and the keyboard while it is up, so the Terminal Session takes that size while this device is
  * its Pane's Active Client. A full-screen program fits what shows, as on any other client. The
- * lines slide with the keyboard as it comes and goes. A vertical swipe scrolls through history as any iOS scroll view does, or goes to the
- * program that asked for the wheel.
+ * lines slide with the keyboard as it comes and goes. A vertical swipe scrolls through history as
+ * any iOS scroll view does, or goes to the program that asked for the wheel.
  */
 final class TerminalView: ExpoView {
   var machineId = ""
@@ -26,8 +26,7 @@ final class TerminalView: ExpoView {
     didSet {
       guard fontSize != oldValue else { return }
       canvas.metrics = CellMetrics(size: fontSize)
-      scroll.rowHeight = canvas.metrics.height
-      scroll.layout()
+      setNeedsLayout()
     }
   }
   /** The space between the grid and the bars or the keyboard. */
@@ -104,7 +103,7 @@ final class TerminalView: ExpoView {
       scroller.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
       scroller.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
     ])
-    scroll.rowHeight = canvas.metrics.height
+    scroll.rowHeight = canvas.rowHeight
     scroll.onTop = { [weak self] top in self?.canvas.scroll(to: top) }
     scroll.onLine = { [weak self] line, serial in self?.terminal?.scroll(line: line, serial: serial) }
     scroll.attach(to: self)
@@ -136,7 +135,7 @@ final class TerminalView: ExpoView {
     }
     input.takesTap = { [weak self] in !(self?.tapTaken ?? false) }
     addSubview(input)
-    swipe.rowHeight = { [weak self] in self?.canvas.metrics.height ?? 1 }
+    swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
       guard let self else { return }
       let cell = canvas.cell(at: convert(point, to: canvas))
@@ -176,26 +175,19 @@ final class TerminalView: ExpoView {
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
     var shown = inset
     shown.bottom = max(inset.bottom, keyboard > 0 ? keyboard + gap : 0)
-    // Whole rows only: the room they leave goes above the first row, under the header, so the
-    // last row stays the same distance above the bar or the keyboard.
-    let rowHeight = canvas.metrics.height
-    let room = bounds.height - shown.top - shown.bottom
-    if room > rowHeight {
-      shown.top += max(0, room.truncatingRemainder(dividingBy: rowHeight) - 0.01)
-    }
     let moved = shown.bottom != scroll.inset.bottom
-    // The rows move with the grid's top, and a slide starts from where they show now.
-    let from = line + Double((shown.top - scroll.inset.top) / rowHeight)
     // The lines go with the keyboard frame by frame, rather than as the scroll view's bounds.
     UIView.performWithoutAnimation {
       if canvas.inset != shown { canvas.inset = shown }
+      // Rows stretch to fill the grid, so it starts and ends the same distance from the bars.
+      scroll.rowHeight = canvas.rowHeight
       scroll.inset = shown
       scroll.layout()
     }
     // A keyboard that slides in or out takes the lines with it, as it does a text view's.
     if moved, keyboardEdge.layer.animationKeys()?.isEmpty == false {
       slideEdge = edge
-      scroll.slide(from: from)
+      scroll.slide(from: line)
       if keyboardSlide == nil {
         let link = CADisplayLink(target: self, selector: #selector(keyboardSlid))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
@@ -276,7 +268,7 @@ final class TerminalView: ExpoView {
   private func placeText(base: UInt64) {
     let text = selection.text
     text.base = base
-    text.cell = CGSize(width: canvas.metrics.width, height: canvas.metrics.height)
+    text.cell = CGSize(width: canvas.metrics.width, height: canvas.rowHeight)
     text.inset = canvas.inset
     text.frame = CGRect(origin: .zero, size: scroll.view.contentSize)
     text.refresh()

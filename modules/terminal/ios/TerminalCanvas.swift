@@ -73,6 +73,8 @@ final class TerminalCanvas: UIView {
   private var spare: [RowLayer] = []
   /** The line at the view's top: a fraction shows only part of that line. */
   private var top: Double = 0
+  /** The row height the lines were drawn at. */
+  private var drawnHeight: CGFloat = 0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -89,18 +91,31 @@ final class TerminalCanvas: UIView {
     fatalError("init(coder:) is not supported")
   }
 
+  /** The rows that fit between the insets at the font's own height. */
+  private var lines: Int {
+    Int((bounds.height - inset.top - inset.bottom) / metrics.height)
+  }
+
+  /**
+   * A row's height: the font's, stretched by the fraction of a row the whole rows would leave, so
+   * the rows fill the room between the insets exactly and the grid ends where they do.
+   */
+  var rowHeight: CGFloat {
+    let height = bounds.height - inset.top - inset.bottom
+    return lines >= 1 ? max(metrics.height, height / CGFloat(lines)) : metrics.height
+  }
+
   /** The grid that fits, or `nil` without room for a terminal. */
   var grid: TerminalSize? {
     let width = bounds.width - inset.left - inset.right
-    let height = bounds.height - inset.top - inset.bottom
     let columns = Int(width / metrics.width)
-    let lines = Int(height / metrics.height)
+    let lines = lines
     guard columns >= 2, lines >= 2 else { return nil }
     let scale = window?.screen.scale ?? traitCollection.displayScale
     return TerminalSize(
       columns: UInt16(min(columns, Int(UInt16.max))), rows: UInt16(min(lines, Int(UInt16.max))),
       cellWidth: UInt16((metrics.width * scale).rounded()),
-      cellHeight: UInt16((metrics.height * scale).rounded()))
+      cellHeight: UInt16((rowHeight * scale).rounded()))
   }
 
   override func layoutSubviews() {
@@ -128,7 +143,7 @@ final class TerminalCanvas: UIView {
   func cell(at point: CGPoint) -> (column: Float, row: Float) {
     let column = (point.x - inset.left) / metrics.width
     let screenTop = Double(screen?.place.screen ?? 0)
-    let row = Double((point.y - inset.top) / metrics.height) + top - screenTop
+    let row = Double((point.y - inset.top) / rowHeight) + top - screenTop
     return (Float(max(0, column)), Float(max(0, row)))
   }
 
@@ -199,39 +214,55 @@ final class TerminalCanvas: UIView {
    */
   private func placeRows() {
     let scale = window?.screen.scale ?? traitCollection.displayScale
-    let height = Double(metrics.height)
-    let offset = (top * height * Double(scale)).rounded() / Double(scale)
+    let rowHeight = rowHeight
+    // A stretched row draws its backgrounds and text anew.
+    if rowHeight != drawnHeight {
+      drawnHeight = rowHeight
+      rows.values.forEach { $0.setNeedsDisplay() }
+    }
+    let height = Double(rowHeight)
+    let pixel = { (y: Double) in CGFloat((y * Double(scale)).rounded() / Double(scale)) }
+    let offset = Double(pixel(top * height))
+    // Each row starts on a pixel and reaches the next row's, so no seam shows between them.
+    let reach = ceil(rowHeight * scale) / scale
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     for (line, row) in rows {
       row.contentsScale = scale
       row.frame = CGRect(
-        x: 0, y: inset.top + CGFloat(Double(line) * height - offset), width: bounds.width,
-        height: metrics.height)
+        x: 0, y: inset.top + pixel(Double(line) * height - offset), width: bounds.width,
+        height: reach)
     }
     CATransaction.commit()
   }
 
-  /** Draws line `number` into `context`, the line's own, from its top-left. */
-  fileprivate func draw(line number: UInt64, in context: CGContext) {
+  /** The text's baseline in a row: the font's, centered in the stretched row on whole points. */
+  private var baseline: CGFloat {
+    metrics.baseline + ((rowHeight - metrics.height) / 2).rounded(.down)
+  }
+
+  /** Draws line `number`, `height` tall, into `context`, the line's own, from its top-left. */
+  fileprivate func draw(line number: UInt64, height: CGFloat, in context: CGContext) {
     guard let screen, let line = screen.line(number) else { return }
     let cell = metrics
+    // To the layer's edge, so stretched rows' backgrounds meet.
     let x = { (column: UInt16) in self.inset.left + CGFloat(column) * cell.width }
     let span = { (start: UInt16, length: UInt16) in
-      CGRect(x: x(start), y: 0, width: CGFloat(length) * cell.width, height: cell.height)
+      CGRect(x: x(start), y: 0, width: CGFloat(length) * cell.width, height: height)
     }
     for background in line.backgrounds {
       context.setFillColor(cgColor(background.color))
       context.fill(span(background.start, background.len))
     }
     let thickness = max(1, (cell.height / 16).rounded())
+    let baseline = self.baseline
     let drawLines = { (kinds: Set<LineKind>) in
       for drawn in line.lines where kinds.contains(drawn.kind) {
         var rect = span(drawn.start, drawn.len)
         switch drawn.kind {
-        case .underline: rect.origin.y = cell.baseline + thickness
+        case .underline: rect.origin.y = baseline + thickness
         case .overline: rect.origin.y = 0
-        case .strikethrough: rect.origin.y = (cell.baseline * 0.65).rounded()
+        case .strikethrough: rect.origin.y = (baseline * 0.65).rounded()
         }
         rect.size.height = thickness
         context.setFillColor(cgColor(drawn.color))
@@ -257,10 +288,10 @@ final class TerminalCanvas: UIView {
           cursor.text, at: rect.minX, perCell: false, color: cursor.textColor,
           font: cell.font(bold: cursor.bold, italic: cursor.italic), in: context)
       case .bar:
-        context.fill(CGRect(x: rect.minX, y: 0, width: thickness * 2, height: cell.height))
+        context.fill(CGRect(x: rect.minX, y: 0, width: thickness * 2, height: height))
       case .underline:
         context.fill(
-          CGRect(x: rect.minX, y: cell.height - thickness * 2, width: rect.width, height: thickness * 2))
+          CGRect(x: rect.minX, y: height - thickness * 2, width: rect.width, height: thickness * 2))
       case .hollowBlock:
         context.setStrokeColor(cgColor(cursor.color))
         context.setLineWidth(thickness)
@@ -278,7 +309,7 @@ final class TerminalCanvas: UIView {
     in context: CGContext
   ) {
     guard !text.isEmpty else { return }
-    let baseline = metrics.baseline
+    let baseline = self.baseline
     let fill = cgColor(color)
     guard perCell else {
       return drawShaped(text, at: CGPoint(x: x, y: baseline), font: font, color: fill, in: context)
@@ -347,7 +378,7 @@ private final class RowLayer: CALayer {
   override func action(forKey event: String) -> (any CAAction)? { nil }
 
   override func draw(in context: CGContext) {
-    canvas?.draw(line: line, in: context)
+    canvas?.draw(line: line, height: bounds.height, in: context)
   }
 }
 

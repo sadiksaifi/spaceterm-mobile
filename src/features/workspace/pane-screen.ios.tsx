@@ -11,7 +11,7 @@ import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { BarInset, HeaderInset } from "./frame-model";
 import type PaneScreenContract from "./pane-screen";
 import type { WorkspaceSession } from "./session";
-import { PANE_TEXT_SCALE, TILE_TEXT } from "./snapshot";
+import { PANE_TEXT_SCALE, pageTop, TILE_TEXT } from "./snapshot";
 import { useTerminalColors } from "./terminal";
 
 /**
@@ -41,7 +41,11 @@ export default function PaneScreen({
     <View
       style={[
         styles.fill,
-        { paddingTop: header, paddingBottom: inset, backgroundColor: terminal.background },
+        {
+          paddingTop: pageTop(header, TILE_TEXT, PANE_TEXT_SCALE),
+          paddingBottom: inset,
+          backgroundColor: terminal.background,
+        },
       ]}
     >
       {/* Another Pane's screen in its place comes in a host of its own, as on the canvas. */}

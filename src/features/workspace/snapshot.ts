@@ -21,6 +21,20 @@ export const TILE_TEXT: SnapshotText = {
 export const PANE_TEXT_SCALE = 1.5;
 
 /**
+ * How far below the header a snapshot or terminal on the whole page starts its text on iOS: just
+ * clear of it, as a phone leaves a terminal little room.
+ */
+export const PAGE_TEXT_GAP = 4;
+
+/**
+ * Where a snapshot on the whole page, drawn as `text` at `scale`, goes on iOS for its text to start
+ * `PAGE_TEXT_GAP` below the header's lower edge, `header`: its top runs under the header.
+ */
+export function pageTop(header: number, text: SnapshotText, scale: number) {
+  return header + PAGE_TEXT_GAP - text.vertical * scale;
+}
+
+/**
  * A Pane's Session state, drawn where its screen would be, this many times its text's size, and
  * this faint: the app's words, not the terminal's.
  */

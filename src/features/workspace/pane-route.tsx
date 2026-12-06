@@ -19,19 +19,24 @@ import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
-import { PANE_TEXT_SCALE, SNAPSHOT_TEXT, textBottom, TILE_TEXT } from "./snapshot";
+import { PANE_TEXT_SCALE, pageTop, SNAPSHOT_TEXT, textBottom, TILE_TEXT } from "./snapshot";
 import { EDGE_SWIPE, paneTransition, riseShows, zoomOutWay, type PaneLeaving } from "./zoom-out";
 
 type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
 
 /**
  * How each platform draws a Pane's text on the whole page: on its screen, and as its Tab's `only`
- * Pane on the canvas.
+ * Pane on the canvas, from `top` down, below a header that ends at `header`.
  */
 const PAGE =
   process.env.EXPO_OS === "ios"
-    ? { text: TILE_TEXT, screen: PANE_TEXT_SCALE, only: PANE_TEXT_SCALE }
-    : { text: SNAPSHOT_TEXT, screen: 2, only: 1.6 };
+    ? {
+        text: TILE_TEXT,
+        screen: PANE_TEXT_SCALE,
+        only: PANE_TEXT_SCALE,
+        top: (header: number, scale: number) => pageTop(header, TILE_TEXT, scale),
+      }
+    : { text: SNAPSHOT_TEXT, screen: 2, only: 1.6, top: (header: number) => header };
 
 /**
  * How long the header takes to draw a name it is told as the stack reports its progress: the word
@@ -152,7 +157,7 @@ export default function PaneRoute() {
     if (way !== "shrink") return;
     slide.zoomOut(
       paneId,
-      { anchor: header, scale: PANE_TEXT_SCALE },
+      { anchor: PAGE.top(header, PANE_TEXT_SCALE), scale: PANE_TEXT_SCALE },
       (covered) => popAs(covered ? "zoom" : "fade"),
       session.paneMoved,
     );
@@ -226,9 +231,12 @@ export default function PaneRoute() {
       height,
       bar,
       coveredTo:
-        header + textBottom(under === null ? undefined : screens[under.id]?.rows, PAGE.text, page),
+        PAGE.top(header, page) +
+        textBottom(under === null ? undefined : screens[under.id]?.rows, PAGE.text, page),
       // Its text starts at its top; with none, its Session's state is in the middle of its page.
-      ownFrom: own ? header + PAGE.text.vertical * PAGE.screen : (header + height - bar) / 2,
+      ownFrom: own
+        ? PAGE.top(header, PAGE.screen) + PAGE.text.vertical * PAGE.screen
+        : (header + height - bar) / 2,
     });
     // Where the screen will be once the header has drawn the name, at the pace it rises now. The
     // stack's words can come two to a frame, which says nothing of the pace: it is taken over a

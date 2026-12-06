@@ -19,7 +19,7 @@ mod semantics;
 
 pub use requests::ClipboardAccess;
 
-use graphics::{ChunkRequest, Graphics, Library, TerminalPixels};
+use graphics::{ChunkRequest, Graphics, Library, TerminalPicture};
 use reading::{
     FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
 };
@@ -248,9 +248,9 @@ impl PaneTerminal {
     }
 
     /// The pixels of image `image`, as a screen's `TerminalImage` names it, while a screen shows
-    /// it. `None` once none does.
-    pub fn image(&self, image: u64) -> Option<TerminalPixels> {
-        self.shared.library.pixels(image)
+    /// it or history keeps it. `None` once neither does.
+    pub fn image(&self, image: u64) -> Option<Arc<TerminalPicture>> {
+        self.shared.library.picture(image)
     }
 
     /// Sends a key, typed text or paste while the terminal is live, and returns whether it was.

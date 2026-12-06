@@ -56,12 +56,27 @@ pub enum ImageLayer {
     AboveText,
 }
 
-/// An image's pixels, four bytes each, red, green, blue and alpha, row after row.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct TerminalPixels {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
+/// An image's pixels, four bytes each, red, green, blue and alpha, the colors premultiplied by
+/// alpha, row after row. They are the terminal's own, shared rather than copied, and stay while
+/// this lives, even once the terminal lets the image go.
+#[derive(uniffi::Object)]
+pub struct TerminalPicture(Arc<Picture>);
+
+#[uniffi::export]
+impl TerminalPicture {
+    pub fn width(&self) -> u32 {
+        self.0.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.0.height
+    }
+
+    /// Where the pixels start in this process's memory: `width * height * 4` bytes, which never
+    /// change or move while this lives.
+    pub fn address(&self) -> u64 {
+        self.0.rgba.as_ptr() as usize as u64
+    }
 }
 
 /// The pixels of the images a terminal holds, by the number `TerminalImage::image` gives them.
@@ -72,17 +87,13 @@ pub(crate) struct Library(Mutex<HashMap<u64, Arc<Picture>>>);
 pub(crate) struct Picture {
     width: u32,
     height: u32,
-    rgba: Vec<u8>,
+    rgba: Box<[u8]>,
 }
 
 impl Library {
-    pub(crate) fn pixels(&self, image: u64) -> Option<TerminalPixels> {
+    pub(crate) fn picture(&self, image: u64) -> Option<Arc<TerminalPicture>> {
         let picture = self.lock().get(&image).cloned()?;
-        Some(TerminalPixels {
-            width: picture.width,
-            height: picture.height,
-            rgba: picture.rgba.clone(),
-        })
+        Some(Arc::new(TerminalPicture(picture)))
     }
 
     pub(crate) fn clear(&self) {
@@ -348,9 +359,14 @@ impl Graphics {
         if transfer.received < length {
             return false;
         }
-        let Some(Transfer { image, rgba, .. }) = self.transfer.take() else {
+        let Some(Transfer {
+            image, mut rgba, ..
+        }) = self.transfer.take()
+        else {
             return false;
         };
+        // Here rather than on the platform's main thread, which then draws them as they are.
+        premultiply(&mut rgba);
         self.pictures += 1;
         let number = self.pictures;
         self.library.lock().insert(
@@ -358,7 +374,7 @@ impl Graphics {
             Arc::new(Picture {
                 width: image.width,
                 height: image.height,
-                rgba,
+                rgba: rgba.into_boxed_slice(),
             }),
         );
         self.held.insert(
@@ -534,6 +550,16 @@ impl Graphics {
     }
 }
 
+/// Multiplies each pixel's colors by its alpha, as a program sends them straight.
+fn premultiply(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+}
+
 /// The layer of z-index `z`, at Desktop's thresholds, which are the protocol's.
 fn layer(z: i32) -> ImageLayer {
     if z < i32::MIN / 2 {
@@ -651,7 +677,7 @@ mod tests {
         // Nothing more is asked for until an answer comes.
         assert!(graphics.requests().is_empty());
         for request in first {
-            let bytes = vec![7; CHUNK_BYTES];
+            let bytes = vec![0x80; CHUNK_BYTES];
             let chunk = Chunk {
                 image: request.image,
                 offset: request.offset,
@@ -667,7 +693,7 @@ mod tests {
             let chunk = Chunk {
                 image: request.image,
                 offset: request.offset,
-                bytes: vec![7; CHUNK_BYTES.min(length)],
+                bytes: vec![0x80; CHUNK_BYTES.min(length)],
             };
             whole = graphics.chunk(request, Some(Ok(chunk)));
         }
@@ -675,9 +701,16 @@ mod tests {
         let drawn = graphics.placements(103, 103);
         assert_eq!(drawn.len(), 1);
         assert_eq!((drawn[0].line, drawn[0].column), (103, 2));
-        let pixels = library.pixels(drawn[0].image).unwrap();
-        assert_eq!((pixels.width, pixels.height), (512, 700));
-        assert!(pixels.rgba.iter().all(|byte| *byte == 7));
+        let picture = library.picture(drawn[0].image).unwrap();
+        assert_eq!((picture.width(), picture.height()), (512, 700));
+        // Half alpha halves the colors.
+        assert!(
+            picture
+                .0
+                .rgba
+                .chunks(4)
+                .all(|pixel| pixel == [64, 64, 64, 0x80])
+        );
         // Lines it does not reach have no images.
         assert!(graphics.placements(105, 120).is_empty());
         assert!(graphics.placements(0, 102).is_empty());
@@ -734,8 +767,8 @@ mod tests {
             false,
         );
         assert_eq!(lines(&graphics), [(50, numbers[0].1)]);
-        assert!(library.pixels(numbers[0].1).is_some());
-        assert!(library.pixels(numbers[1].1).is_none());
+        assert!(library.picture(numbers[0].1).is_some());
+        assert!(library.picture(numbers[1].1).is_none());
         // The oldest lines leave history, and the keyboard goes down: the new epoch numbers the
         // lines from the oldest one left, which at the same width are the same lines.
         let empty = manifest(vec![], vec![]);
@@ -745,7 +778,7 @@ mod tests {
         // Clearing history takes it.
         graphics.frame(Some(&empty), history(2, 40, 40), grid(80), false);
         assert!(lines(&graphics).is_empty());
-        assert!(library.pixels(numbers[0].1).is_none());
+        assert!(library.picture(numbers[0].1).is_none());
     }
 
     #[test]
@@ -860,11 +893,11 @@ mod tests {
             false,
         );
         fetch(&mut graphics, 1);
-        assert!(library.pixels(kept[0]).is_none());
+        assert!(library.picture(kept[0]).is_none());
         assert!(
             kept[1..]
                 .iter()
-                .all(|number| library.pixels(*number).is_some())
+                .all(|number| library.picture(*number).is_some())
         );
         assert_eq!(
             lines(&graphics)
@@ -915,8 +948,8 @@ mod tests {
         fetch(&mut graphics, 2);
         let new = graphics.placements(0, 0)[0].image;
         assert_ne!(new, old);
-        assert!(library.pixels(old).is_none());
-        assert_eq!(library.pixels(new).unwrap().rgba[0], 2);
+        assert!(library.picture(old).is_none());
+        assert_eq!(library.picture(new).unwrap().0.rgba[3], 2);
     }
 
     #[test]

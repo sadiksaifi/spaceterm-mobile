@@ -86,7 +86,7 @@ final class TerminalCanvas: UIView {
   private var drawnHeight: CGFloat = 0
 
   /** The pixels of an image a screen places, by the number its `TerminalImage` gives it. */
-  var pixels: ((UInt64) -> TerminalPixels?)?
+  var pixels: ((UInt64) -> TerminalPicture?)?
   /** The images the screen places, each made once from its pixels while the screen shows it. */
   private var pictures: [UInt64: CGImage] = [:]
   /** The images on each line the screen carries, in the order they draw. */
@@ -346,17 +346,32 @@ final class TerminalCanvas: UIView {
     }
   }
 
-  /** `pixels` as an image: straight alpha, as a program sends it, in sRGB. */
-  private static func picture(_ pixels: TerminalPixels) -> CGImage? {
-    let width = Int(pixels.width)
-    let height = Int(pixels.height)
-    guard width > 0, height > 0, pixels.rgba.count == width * height * 4,
-      let provider = CGDataProvider(data: pixels.rgba as CFData),
+  /**
+   * `pixels` as an image in sRGB. It reads the terminal's pixels where they are, already
+   * premultiplied, and keeps them while it lives, so making it copies and converts nothing.
+   */
+  private static func picture(_ pixels: TerminalPicture) -> CGImage? {
+    let width = Int(pixels.width())
+    let height = Int(pixels.height())
+    guard width > 0, height > 0, let data = UnsafeRawPointer(bitPattern: UInt(pixels.address())),
       let space = CGColorSpace(name: CGColorSpace.sRGB)
     else { return nil }
+    let owner = Unmanaged.passRetained(pixels)
+    guard
+      let provider = CGDataProvider(
+        dataInfo: owner.toOpaque(), data: data, size: width * height * 4,
+        releaseData: { owner, _, _ in
+          guard let owner else { return }
+          Unmanaged<TerminalPicture>.fromOpaque(owner).release()
+        })
+    else {
+      owner.release()
+      return nil
+    }
     return CGImage(
       width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
-      space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+      space: space,
+      bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
   }
 

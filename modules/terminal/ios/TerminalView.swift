@@ -342,9 +342,20 @@ final class TerminalView: ExpoView {
     syncFocus()
   }
 
-  /** Programs lose the clipboard while Find's query takes the typing, as on Desktop. */
+  /**
+   * Programs lose the clipboard, and hear focus leave, while Find's query takes the typing, or a
+   * sheet or alert presented over the terminal does, as on Desktop. The system dims what such a
+   * presentation covers, the terminal included. The paste alert covers it too, while the Machine
+   * holds the Pane's focus for the paste, which follows this once the paste goes.
+   */
   @objc private func syncFocus() {
-    terminal?.setFocused(focused: !findBar.field.isFirstResponder)
+    terminal?.setFocused(
+      focused: !findBar.field.isFirstResponder && tintAdjustmentMode != .dimmed)
+  }
+
+  override func tintColorDidChange() {
+    super.tintColorDidChange()
+    syncFocus()
   }
 
   /**

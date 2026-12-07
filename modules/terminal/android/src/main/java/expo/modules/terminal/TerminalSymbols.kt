@@ -33,6 +33,8 @@ class TerminalSymbols(density: Float) {
    * whether it was.
    */
   fun draw(text: String, cell: RectF, color: Int, canvas: Canvas): Boolean {
+    // Longer text is never one, and is not asked of libspaceterm: a screen has a new run each time.
+    if (text.isEmpty() || Character.charCount(text.codePointAt(0)) != text.length) return false
     val left = cell.left
     val top = cell.top
     val width = maxOf(1, cell.width().roundToInt())

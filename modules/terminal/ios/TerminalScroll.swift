@@ -87,13 +87,15 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     view.setContentOffset(view.contentOffset, animated: false)
   }
 
-  /** Takes the terminal's latest screen. `nil` starts over, as for another terminal. */
+  /**
+   * Takes the terminal's latest screen, `nil` while it has none. Moves count on across that, as the
+   * terminal's screens tell the last it made whichever Session they show.
+   */
   func show(_ next: TerminalScreen?) {
     let previous = screen
     screen = next
     guard let next else {
       sliding = nil
-      serial = 0
       sent = nil
       kept = nil
       return
@@ -115,6 +117,12 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     } else {
       settle()
     }
+  }
+
+  /** Starts over, as for another terminal, whose moves count from the first. */
+  func reset() {
+    show(nil)
+    serial = 0
   }
 
   /** Fits the view's new size or metrics. */

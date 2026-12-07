@@ -573,7 +573,7 @@ final class TerminalView: ExpoView {
     lineElements = [:]
     announcing = nil
     canvas.show(nil)
-    scroll.show(nil)
+    scroll.reset()
     selection.show(nil)
     // Its paste went with its channel.
     pasteAlert?.dismiss(animated: false)

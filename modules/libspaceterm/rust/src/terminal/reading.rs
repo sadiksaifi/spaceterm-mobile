@@ -944,6 +944,21 @@ mod tests {
         assert_eq!(window(&mut reading), (4996..5004, 5000, 4));
     }
 
+    #[test]
+    fn a_scroll_made_between_claims_moves_only_the_same_sessions_view() {
+        let mut reading = reading(Modes::default());
+        // The same Session again: the move applies to its history.
+        reading.attach([1; 32]);
+        assert!(reading.scroll(3000, 1));
+        frame(&mut reading, 1, Modes::default(), Vec::new());
+        assert_eq!(window(&mut reading), (2996..3008, 3000, 1));
+        // Another Session's view starts at its screen, and still tells the move was made.
+        reading.attach([2; 32]);
+        reading.scroll(2000, 2);
+        frame(&mut reading, 1, Modes::default(), Vec::new());
+        assert_eq!(window(&mut reading), (4996..5004, 5000, 2));
+    }
+
     /// Screen row `index` showing `text`, wrapped onto the next row or not.
     fn row(index: u16, text: &str, wrapped: bool) -> Row {
         Row {

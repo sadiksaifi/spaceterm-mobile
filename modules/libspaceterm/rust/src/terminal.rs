@@ -1050,6 +1050,12 @@ fn claim_until_done(shared: &Arc<Shared>) {
             Claimed::Attached(..) if shared.stopped() => return,
             Claimed::Attached(channel, lease, size, styles) => {
                 reading.attach(lease.session);
+                // A move the platform made while no channel was there applies now, so the screens
+                // tell it was made: within the same Session's history, or nowhere in another's.
+                let scroll = shared.lock().scroll.take();
+                if let Some((line, serial)) = scroll {
+                    reading.scroll(line, serial);
+                }
                 // Image keys mean something only within the lease that named them.
                 graphics.clear();
                 let claimed = (lease, size, styles);

@@ -134,8 +134,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
   private var slideFrom = 0
   private var slideTo = 0
   /**
-   * The text the keyboard typed since anything else was sent, its last `TYPED_TAIL` units, which
-   * a keyboard deletes again by its length.
+   * The text the keyboard typed since anything else was sent, over any number of its commits, its
+   * last `TYPED_TAIL` units, which a keyboard deletes again by its length. A keyboard deletes only
+   * what it typed through its connections since this view took focus.
    */
   private val typedTail = StringBuilder()
   /** Whether the keyboard wants to hear where the cursor is each time it moves. */
@@ -252,10 +253,12 @@ class KeyInputView(context: Context) : View(context), RowActions {
     for (connection in connections) connection.drop()
     connections.clear()
     compose(null)
+    typedTail.clear()
   }
 
-  private fun send(typed: Typed) {
-    typedTail.clear()
+  /** Sends `typed`, which is the keyboard's own text where `typing`, as `typedTail` keeps it. */
+  private fun send(typed: Typed, typing: Boolean = false) {
+    if (!typing) typedTail.clear()
     latches = keys.latches()
     // The row going down with the keyboard types nothing.
     if (hasFocus()) onTyped?.invoke(typed)
@@ -714,7 +717,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
       editable.clear()
       tellComposing()
       if (text.isEmpty()) return
-      send(if (committing) keys.commit(text) else keys.typeText(text))
+      send(if (committing) keys.commit(text) else keys.typeText(text), typing = true)
       typedTail.append(text)
       if (typedTail.length > TYPED_TAIL) {
         // On a character's start, never inside one.

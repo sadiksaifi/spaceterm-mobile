@@ -122,6 +122,12 @@ class KeyInputView(context: Context) : View(context), RowActions {
   private var rowTop: Int? = null
   /** The row goes down with the keyboard, which takes it away once it is gone. */
   private var leaving = false
+  /**
+   * Another window, as a dialog, took the focus and the keyboard with it, for only as long as it
+   * has the focus. Meanwhile, and until the keyboard is back, the row's top stays where it was,
+   * so the terminal keeps its grid and a program does not redraw for the moment.
+   */
+  private var keyboardAway = false
   /** The keyboard's top, from the window's bottom, as its slide started and where it ends. */
   private var slideFrom = 0
   private var slideTo = 0
@@ -172,6 +178,8 @@ class KeyInputView(context: Context) : View(context), RowActions {
       showRow()
     } else {
       removeCallbacks(putAway)
+      removeCallbacks(keyboardBack)
+      keyboardAway = false
       accent = 0
       cursorMonitored = false
       isFocusableInTouchMode = false
@@ -195,16 +203,35 @@ class KeyInputView(context: Context) : View(context), RowActions {
   // Back from a dialog that took the window's focus, the keyboard it took comes back.
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
-    val hardware = resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-    if (hasWindowFocus && hasFocus() && active && !hardware && !imeVisible()) {
-      post { if (hasFocus() && hasWindowFocus()) inputMethods.showSoftInput(this, 0) }
+    removeCallbacks(keyboardBack)
+    if (!hasWindowFocus) {
+      if (hasFocus() && rowTop != null) keyboardAway = true
+      return
     }
+    val hardware = resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    if (hasFocus() && active && !hardware && !imeVisible()) {
+      // The keyboard went down with the focus, not because the person put it away.
+      removeCallbacks(putAway)
+      post { if (hasFocus() && hasWindowFocus()) inputMethods.showSoftInput(this, 0) }
+      // A keyboard that does not start back up in that time stays down.
+      if (keyboardAway) postDelayed(keyboardBack, KEYBOARD_SWITCH)
+    } else {
+      keyboardBack.run()
+    }
+  }
+
+  private val keyboardBack = Runnable {
+    if (!keyboardAway) return@Runnable
+    keyboardAway = false
+    tellRowTop()
   }
 
   private fun imeVisible() = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
   override fun onDetachedFromWindow() {
     sliding = false
+    keyboardAway = false
+    removeCallbacks(keyboardBack)
     removeRow()
     removeCallbacks(putAway)
     removeCallbacks(rowGone)
@@ -308,6 +335,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
    * leaves it as it is until the keyboard starts to move, so the terminal moves with it.
    */
   private fun tellRowTop() {
+    if (keyboardAway) return
     val content = row?.parent as? View
     val insets = ViewCompat.getRootWindowInsets(this)
     val ime = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
@@ -346,6 +374,11 @@ class KeyInputView(context: Context) : View(context), RowActions {
     ): WindowInsetsAnimationCompat.BoundsCompat {
       if (keyboard(animation)) {
         slideTo = keyboardEdge(ViewCompat.getRootWindowInsets(this@KeyInputView))
+        // The keyboard a dialog took comes back, as the window has the focus again.
+        if (keyboardAway && hasWindowFocus() && imeVisible()) {
+          removeCallbacks(keyboardBack)
+          keyboardAway = false
+        }
         tellRowTop()
       }
       return bounds

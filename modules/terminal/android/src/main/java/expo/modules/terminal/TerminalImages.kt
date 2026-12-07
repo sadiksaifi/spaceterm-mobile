@@ -61,6 +61,9 @@ class TerminalImages {
     }
   }
 
+  /** How many of `images` have their pixels made, and draw. */
+  fun ready(images: List<TerminalImage>): Int = images.count { it.image in bitmaps }
+
   /** The images on line `line`, or `null` without any. */
   fun on(line: ULong): List<TerminalImage>? = lines[line]
 

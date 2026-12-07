@@ -20,6 +20,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.CursorShape
 import uniffi.spaceterm_mobile.TerminalCursor
+import uniffi.spaceterm_mobile.TerminalImage
+import uniffi.spaceterm_mobile.TerminalLine
 import uniffi.spaceterm_mobile.TerminalScreen
 import uniffi.spaceterm_mobile.TerminalSize
 
@@ -118,6 +120,9 @@ class TerminalCanvas(context: Context) :
 
   private val symbols = TerminalSymbols(resources.displayMetrics.density)
   private var drawer = LineDrawer(metrics, symbols)
+  private val recordings = LineRecordings()
+  /** How lines were laid out when they were recorded. */
+  private var recordedLayout: LineLayout? = null
   private val fill = Paint().apply { style = Paint.Style.FILL }
   private val cursorStroke = Paint().apply { style = Paint.Style.STROKE }
   private val cell = RectF()
@@ -162,6 +167,7 @@ class TerminalCanvas(context: Context) :
 
   override fun onDetachedFromWindow() {
     resetBlink()
+    recordings.keep(null)
     super.onDetachedFromWindow()
   }
 
@@ -198,6 +204,7 @@ class TerminalCanvas(context: Context) :
     if (next != null && next.place.epoch != screen?.place?.epoch) origin = next.place.screen.toDouble()
     screen = next
     images.show(next)
+    recordings.keep(next?.takeIf { it.lines.isNotEmpty() }?.let { it.first..it.first + (it.lines.size - 1).toULong() })
     // A scroll bar that shows against the screen's background, as iOS's indicator style.
     if (next != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       val light = luminance(next.background) >= 0.5
@@ -317,6 +324,11 @@ class TerminalCanvas(context: Context) :
     val offset = rowStart(top)
     val cursor = screen.cursor
     val grid = TerminalImages.Grid(inset.left, screen.columns.toInt(), metrics.width, rowHeight, origin)
+    val layout = LineLayout(metrics, inset.left, width, screen.columns, rowHeight, origin)
+    if (layout != recordedLayout) {
+      recordedLayout = layout
+      recordings.redraw()
+    }
     canvas.save()
     canvas.clipRect(0f, clip, width.toFloat(), height.toFloat())
     for ((index, line) in screen.lines.withIndex()) {
@@ -324,15 +336,19 @@ class TerminalCanvas(context: Context) :
       val start = rowStart(number.toDouble())
       // Each row starts on a pixel and ends where the next row starts, so no seam shows between
       // them and the last one ends where the grid does.
-      drawer.height = rowStart(number.toDouble() + 1) - start.toFloat()
+      val lineHeight = rowStart(number.toDouble() + 1) - start.toFloat()
       val y = inset.top + (start - offset)
-      if (y + drawer.height <= clip || y >= height) continue
+      if (y + lineHeight <= clip || y >= height) continue
+      drawer.height = lineHeight
       canvas.save()
       canvas.translate(0f, y)
-      canvas.clipRect(0f, 0f, width.toFloat(), drawer.height)
+      canvas.clipRect(0f, 0f, width.toFloat(), lineHeight)
       val placed = images.on(number)
-      val lineHeight = drawer.height
-      drawer.draw(line, canvas, placed?.let { { layer -> images.draw(it, layer, number, lineHeight, grid, canvas) } })
+      val blinks = line.text.any { it.blinking } || line.lines.any { it.blinking }
+      val key = LineKey(line, placed, placed?.let(images::ready), lineHeight, !blinks || blinkVisible)
+      recordings.draw(canvas, number, key, width, lineHeight) { target ->
+        drawer.draw(line, target, placed?.let { { layer -> images.draw(it, layer, number, lineHeight, grid, target) } })
+      }
       if (cursor != null && cursor.line == number && (!cursor.blinking || !cursorBlinks || blinkVisible)) {
         drawCursor(canvas)
       }
@@ -423,6 +439,28 @@ class TerminalCanvas(context: Context) :
     }
   }
 }
+
+/** What every line's recording is laid out by. */
+private data class LineLayout(
+  val metrics: CellMetrics,
+  val left: Float,
+  val width: Int,
+  val columns: UShort,
+  val rowHeight: Float,
+  val origin: Double
+)
+
+/**
+ * All that a line's recording shows: the line, the images on it and how many of them have their
+ * pixels, its row's height, and whether its blinking text shows.
+ */
+private data class LineKey(
+  val line: TerminalLine,
+  val images: List<TerminalImage>?,
+  val ready: Int?,
+  val height: Float,
+  val blinkShows: Boolean
+)
 
 /** One character of composed text, in its cells from the cursor's row. */
 private class ComposedCell(val text: String, val row: Int, val column: Int, val width: Int)

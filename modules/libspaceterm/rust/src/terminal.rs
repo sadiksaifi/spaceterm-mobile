@@ -467,19 +467,19 @@ impl PaneTerminal {
         else {
             return;
         };
-        if Instant::now() >= expires {
-            return;
-        }
-        let resolve = InputEvent::ResolvePaste {
-            id: paste.id,
-            confirm,
-        };
         let channel = Arc::clone(channel);
-        let at = Instant::now();
-        match channel.input(view.focus, vec![resolve.clone()]) {
-            Ok(serial) => view.sent(&[resolve], serial, at),
-            Err(_) => view.forget_unsent(),
+        if Instant::now() < expires {
+            let resolve = InputEvent::ResolvePaste {
+                id: paste.id,
+                confirm,
+            };
+            let at = Instant::now();
+            match channel.input(view.focus, vec![resolve.clone()]) {
+                Ok(serial) => view.sent(&[resolve], serial, at),
+                Err(_) => view.forget_unsent(),
+            }
         }
+        view.refocus(&channel);
     }
 
     /// Opens Terminal Find on `query`, or changes its query, as Desktop's Find does: matching
@@ -506,14 +506,14 @@ impl PaneTerminal {
 
     /// Answers the read `TerminalListener::clipboard_read` asked for as `id` with the pasteboard's
     /// text, empty when it has none, or `None` where the person kept it from this app. A read
-    /// whose time ran out, or that the Pane's focus moved past, goes unanswered, as the Machine
-    /// has dropped it. Whether the answer went to the Machine.
+    /// whose time ran out, or that the Pane's focus moved past, as to a paste confirmation, goes
+    /// unanswered, as the Machine has dropped it. Whether the answer went to the Machine.
     pub fn clipboard_text(&self, id: u64, text: Option<String>) -> bool {
         let mut view = self.shared.lock();
         let Some(read) = view.read.take_if(|read| read.id == id) else {
             return false;
         };
-        let current = view.visible && view.focus == read.generation;
+        let current = view.visible && view.focus == read.generation && view.paste.is_none();
         let (true, true, Some(channel)) = (current, Instant::now() < read.deadline, &view.channel)
         else {
             return false;
@@ -772,6 +772,26 @@ impl View {
             self.forget_unsent();
         }
         sent
+    }
+
+    /// Gives focus to the paste confirmation the Machine holds as `paste`, as Desktop's dialog
+    /// takes it from the terminal: programs lose the clipboard while the person decides. It
+    /// stays in the focus generation of the terminal it came from, as the Machine requires.
+    fn confirm_paste(&mut self, channel: &ChannelHandle, paste: u64) {
+        let target = FocusTarget::PasteConfirmation { id: paste };
+        if channel
+            .input(self.focus, vec![InputEvent::Focus(target)])
+            .is_err()
+        {
+            self.forget_unsent();
+        }
+    }
+
+    /// Gives focus back to the terminal once a paste confirmation went, while it shows.
+    fn refocus(&mut self, channel: &ChannelHandle) {
+        if self.visible {
+            self.focus(channel, FocusTarget::Terminal);
+        }
     }
 
     /// Drops the input the connection could not send: it is never sent later.
@@ -1450,6 +1470,7 @@ fn live(
                         paste,
                         expires: sent + PASTE_ANSWERABLE,
                     });
+                    view.confirm_paste(&channel, paste.id);
                 }
                 if !shared.stopped() {
                     shared.listener.paste_requested();
@@ -1658,6 +1679,9 @@ fn expire_paste(shared: &Shared) -> Option<Instant> {
             return Some(expires);
         }
         view.paste = None;
+        if let Some(channel) = view.channel.clone() {
+            view.refocus(&channel);
+        }
     }
     if !shared.stopped() {
         shared.listener.paste_requested();
@@ -1677,6 +1701,7 @@ fn effect(
         let facts = Facts {
             focus: view.focus,
             visible: view.visible,
+            confirming: view.paste.is_some(),
             access: view.clipboard,
         };
         let action = policy.decide(request, facts, Instant::now());

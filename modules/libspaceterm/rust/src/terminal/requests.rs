@@ -1,7 +1,8 @@
 //! What this device does with a program's requests, as Desktop does with them: a copy goes to the
 //! pasteboard unless the person turned that off, the pasteboard is read only once the person
 //! allowed it, and a bell rings at most once in `BELL_RATE_LIMIT`. Only the Pane on screen, in
-//! the focus the request was raised under, acts on one, and only within the time it has left.
+//! the focus the request was raised under, acts on one, and only within the time it has left;
+//! none while a paste confirmation holds its focus.
 use spaceterm_client::pane::effects::{Completion, Effect, MAX_CLIPBOARD_BYTES, Request};
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,9 @@ pub(crate) struct Facts {
     pub(crate) focus: u64,
     /// The Pane shows, so the person is in it.
     pub(crate) visible: bool,
+    /// A paste confirmation holds the Pane's focus, as Desktop's dialog takes it from the
+    /// terminal.
+    pub(crate) confirming: bool,
     pub(crate) access: ClipboardAccess,
 }
 
@@ -60,6 +64,7 @@ pub(crate) struct Effects {
 impl Effects {
     pub(crate) fn decide(&mut self, request: &Request, facts: Facts, now: Instant) -> Action {
         let current = facts.visible
+            && !facts.confirming
             && request.generation == facts.focus
             && (1..=MAX_REMAINING_MS).contains(&request.remaining_ms);
         let denied = Action::Complete(Completion::Denied);
@@ -132,6 +137,7 @@ mod tests {
         Facts {
             focus: 4,
             visible: true,
+            confirming: false,
             access,
         }
     }
@@ -177,7 +183,12 @@ mod tests {
             focus: 5,
             ..facts(all)
         };
-        for facts in [hidden, refocused] {
+        // The person decides on a paste, which a program could swap or read meanwhile.
+        let confirming = Facts {
+            confirming: true,
+            ..facts(all)
+        };
+        for facts in [hidden, refocused, confirming] {
             assert!(denied(&effects.decide(&write("hello"), facts, now)));
             assert!(denied(&effects.decide(&read(), facts, now)));
         }

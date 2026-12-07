@@ -59,7 +59,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
   /**
    * The text an input method is composing and its caret, each time they change; `null` once it
-   * is committed or dropped.
+   * is committed or dropped, and throughout a password's composition.
    */
   var onComposing: ((Composing?) -> Unit)? = null
 
@@ -752,12 +752,16 @@ class KeyInputView(context: Context) : View(context), RowActions {
       )
     }
 
-    /** Tells the text being composed and its caret, from the start of the composing text. */
+    /**
+     * Tells the text being composed and its caret, from the start of the composing text. A
+     * password's stays with the keyboard until it is committed: it neither draws over the
+     * terminal nor goes to the keyboard's cursor updates.
+     */
     private fun tellComposing() {
       val editable = editable
       val start = editable?.let { getComposingSpanStart(it) } ?: -1
       val end = editable?.let { getComposingSpanEnd(it) } ?: -1
-      if (editable == null || start < 0 || end <= start) return compose(null)
+      if (secure || editable == null || start < 0 || end <= start) return compose(null)
       val caret = Selection.getSelectionEnd(editable).coerceIn(start, end) - start
       compose(Composing(editable.subSequence(start, end).toString(), caret))
     }

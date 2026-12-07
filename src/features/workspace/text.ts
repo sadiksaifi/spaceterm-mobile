@@ -102,12 +102,12 @@ export function coverText(
       return missing === "worktree"
         ? {
             title: cased("Worktree Missing", "Worktree missing"),
-            body: "Restore it with Git and choose Try Again.",
+            body: `Restore it with Git and choose ${text.tryAgain}.`,
             action: text.tryAgain,
           }
         : {
             title: cased("Directory Unavailable", "Directory unavailable"),
-            body: "Restore access and choose Try Again.",
+            body: `Restore access and choose ${text.tryAgain}.`,
             action: text.tryAgain,
           };
     case "connecting":

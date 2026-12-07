@@ -473,7 +473,7 @@ impl Graphics {
             self.failed.insert(image.key, Error::TooLarge);
             return;
         };
-        if !self.make_room(length) {
+        if !self.make_room(image.key, length) {
             self.failed.insert(image.key, Error::Capacity);
             return;
         }
@@ -494,15 +494,34 @@ impl Graphics {
         });
     }
 
-    /// Frees room for `length` more bytes, dropping the placements kept in history from the
-    /// oldest line on, and their images. Whether there is room.
-    fn make_room(&mut self, length: usize) -> bool {
+    /// Frees room for `length` more bytes of `key`, dropping the placements kept in history from
+    /// the oldest line on, and their images, then the earlier version of `key` that only stands in
+    /// for it until it arrives. Whether there is room.
+    fn make_room(&mut self, key: ImageKey, length: usize) -> bool {
         self.kept.sort_by_key(|kept| kept.line);
         while self.bytes().saturating_add(length) > BUDGET && !self.kept.is_empty() {
             let oldest = self.kept.remove(0);
             self.kept
                 .retain(|kept| kept.placement.image != oldest.placement.image);
             self.prune();
+        }
+        if self.bytes().saturating_add(length) > BUDGET {
+            let stand_ins: Vec<ImageKey> = self
+                .held
+                .keys()
+                .filter(|held| {
+                    held.image_id == key.image_id
+                        && !self.images.iter().any(|image| image.key == **held)
+                        && !self.kept.iter().any(|kept| kept.placement.image == **held)
+                })
+                .copied()
+                .collect();
+            let mut library = self.library.lock();
+            for held in stand_ins {
+                if let Some(held) = self.held.remove(&held) {
+                    library.remove(&held.number);
+                }
+            }
         }
         self.bytes().saturating_add(length) <= BUDGET
     }
@@ -950,6 +969,50 @@ mod tests {
         assert_ne!(new, old);
         assert!(library.picture(old).is_none());
         assert_eq!(library.picture(new).unwrap().0.rgba[3], 2);
+    }
+
+    #[test]
+    fn an_images_next_version_takes_the_room_of_the_last_when_the_budget_is_full() {
+        let library = Arc::new(Library::default());
+        let mut graphics = Graphics::new(Arc::clone(&library));
+        // Three images of 20 MiB each fill most of the budget.
+        let (width, height) = (2560, 2048);
+        let shown: Vec<Image> = (1..=3).map(|id| image(key(id, 1), width, height)).collect();
+        let placements = shown
+            .iter()
+            .enumerate()
+            .map(|(row, image)| placement(image, row as i32 * 2, 1))
+            .collect();
+        graphics.frame(
+            Some(&manifest(shown.clone(), placements)),
+            history(1, 0, 0),
+            grid(80),
+            false,
+        );
+        fetch(&mut graphics, 1);
+        assert_eq!(graphics.placements(0, 10).len(), 3);
+        let old = graphics.placements(0, 0)[0].image;
+        // The first image changes to a version of the same size.
+        let next = image(key(1, 2), width, height);
+        let changed = vec![next.clone(), shown[1].clone(), shown[2].clone()];
+        let placements = changed
+            .iter()
+            .enumerate()
+            .map(|(row, image)| placement(image, row as i32 * 2, 1))
+            .collect();
+        graphics.frame(
+            Some(&manifest(changed, placements)),
+            history(1, 0, 0),
+            grid(80),
+            false,
+        );
+        fetch(&mut graphics, 2);
+        let drawn = graphics.placements(0, 0);
+        assert_eq!(drawn.len(), 1);
+        assert_ne!(drawn[0].image, old);
+        assert!(library.picture(old).is_none());
+        assert_eq!(graphics.placements(0, 10).len(), 3);
+        assert!(graphics.bytes() <= BUDGET);
     }
 
     #[test]

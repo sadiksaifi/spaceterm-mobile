@@ -511,12 +511,11 @@ final class TerminalCanvas: UIView {
   fileprivate func drawComposing(scale: CGFloat, in context: CGContext) {
     guard let composing, let screen, let cursor = screen.cursor else { return }
     let layout = composedLayout(composing, from: cursor)
-    let cell = metrics
     let height = rowHeight
+    let drawer = lineDrawer(height: height, scale: scale)
     let pixel = { (x: CGFloat) in (x * scale).rounded() / scale }
-    let x = { (column: Int) in pixel(self.inset.left + CGFloat(column) * cell.width) }
-    let thickness = max(1, (cell.height / 16).rounded())
-    let baseline = self.baseline
+    let x = { (column: Int) in pixel(self.inset.left + CGFloat(column) * self.metrics.width) }
+    let thickness = drawer.thickness
     context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
     for drawn in layout.cells {
       let top = CGFloat(drawn.row) * height
@@ -525,13 +524,13 @@ final class TerminalCanvas: UIView {
         height: height)
       context.setFillColor(cgColor(screen.background))
       context.fill(rect)
-      draw(
-        drawn.text, at: rect.minX, perCell: false, color: foreground, font: cell.regular,
-        in: context, baseline: top + baseline)
+      drawer.drawText(
+        drawn.text, at: rect.minX, perCell: false, color: foreground, font: metrics.regular,
+        in: context, baseline: top + drawer.baseline)
       context.setFillColor(cgColor(foreground))
       context.fill(
         CGRect(
-          x: rect.minX, y: top + min(baseline + thickness, height - thickness * 3),
+          x: rect.minX, y: top + min(drawer.baseline + thickness, height - thickness * 3),
           width: rect.width, height: thickness))
     }
     context.setFillColor(cgColor(cursor.color))
@@ -541,9 +540,14 @@ final class TerminalCanvas: UIView {
         height: height))
   }
 
-  /** The text's baseline in a row: the font's, centered in the stretched row on whole points. */
-  private var baseline: CGFloat {
-    metrics.baseline + ((rowHeight - metrics.height) / 2).rounded(.down)
+  /** Draws the canvas's lines `height` tall, `scale` pixels to a point. */
+  private func lineDrawer(height: CGFloat, scale: CGFloat) -> LineDrawer {
+    LineDrawer(
+      metrics: metrics, left: inset.left, columns: screen?.columns ?? 0, right: bounds.width,
+      height: height,
+      // The font's, centered in the stretched row on whole points.
+      baseline: metrics.baseline + ((rowHeight - metrics.height) / 2).rounded(.down),
+      scale: scale, blinkVisible: blinkVisible)
   }
 
   /**
@@ -554,99 +558,18 @@ final class TerminalCanvas: UIView {
     line number: UInt64, height: CGFloat, scale: CGFloat, in context: CGContext
   ) {
     guard let screen, let line = screen.line(number) else { return }
-    let cell = metrics
-    // To the layer's edge, so stretched rows' backgrounds meet.
-    let x = { (column: UInt16) in self.inset.left + CGFloat(column) * cell.width }
-    // On the screen's pixels, so cells side by side meet with no seam, as their symbols do.
-    let pixel = { (x: CGFloat) in (x * scale).rounded() / scale }
-    let span = { (start: UInt16, length: UInt16) in
-      let left = pixel(x(start))
-      return CGRect(x: left, y: 0, width: pixel(x(start + length)) - left, height: height)
-    }
+    let drawer = lineDrawer(height: height, scale: scale)
     let images = imageLines[number] ?? []
-    let drawImages = { (layer: ImageLayer) in
+    drawer.draw(line, in: context, images: images.isEmpty ? nil : { layer in
       for image in images where image.layer == layer {
         self.draw(image, on: number, height: height, scale: scale, in: context)
       }
-    }
-    drawImages(.belowBackground)
-    // A colored cell at either edge of the line colors the margin beside it too, out to the screen's
-    // side, as Ghostty's extended padding does: a program's full-width rows look edge to edge, and
-    // lines on the default background keep their margins.
-    for background in line.backgrounds {
-      var rect = span(background.start, background.len)
-      if background.start == 0 { rect = rect.union(CGRect(x: 0, y: 0, width: 1, height: height)) }
-      if UInt32(background.start) + UInt32(background.len) >= UInt32(screen.columns) {
-        rect.size.width = max(rect.width, bounds.width - rect.minX)
-      }
-      context.setFillColor(cgColor(background.color))
-      context.fill(rect)
-    }
-    // Find's matches stay in their cells.
-    for found in line.found {
-      context.setFillColor(cgColor(found.color))
-      context.fill(span(found.start, found.len))
-    }
-    drawImages(.belowText)
-    let thickness = max(1, (cell.height / 16).rounded())
-    let baseline = self.baseline
-    // Hidden in the blink's other half, as Desktop hides them.
-    let shows = { (blinking: Bool) in !blinking || self.blinkVisible }
-    // Low enough to clear the text, with room for a double or curly underline in the row.
-    let underline = min(baseline + thickness, height - thickness * 3)
-    let drawLines = { (over: Bool) in
-      for drawn in line.lines
-      where (drawn.kind == .strikethrough) == over && shows(drawn.blinking) {
-        let rect = span(drawn.start, drawn.len)
-        context.setFillColor(cgColor(drawn.color))
-        // Desktop's styles, in its proportions to the line's thickness.
-        let fill = { (y: CGFloat, from: CGFloat, width: CGFloat) in
-          let width = min(width, rect.maxX - from)
-          context.fill(CGRect(x: from, y: y, width: width, height: thickness))
-        }
-        let pattern = { (on: CGFloat, off: CGFloat) in
-          for x in stride(from: rect.minX, to: rect.maxX, by: on + off) {
-            fill(underline, x, on)
-          }
-        }
-        switch drawn.kind {
-        case .underline: fill(underline, rect.minX, rect.width)
-        case .doubleUnderline:
-          fill(underline, rect.minX, rect.width)
-          fill(underline + thickness * 2, rect.minX, rect.width)
-        case .dottedUnderline: pattern(thickness, thickness)
-        case .dashedUnderline: pattern(thickness * 3, thickness * 2)
-        case .curlyUnderline:
-          self.drawWave(
-            in: rect, center: underline + thickness * 1.5, thickness: thickness, scale: scale,
-            color: cgColor(drawn.color), context: context)
-        case .overline: fill(0, rect.minX, rect.width)
-        case .strikethrough: fill((baseline * 0.65).rounded(), rect.minX, rect.width)
-        }
-      }
-    }
-    drawLines(false)
-    // Core Text draws upward from the baseline; the layer's context runs downward.
-    context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-    for run in line.text where shows(run.blinking) {
-      // Box drawing, blocks and Powerline separators fill their cells, so they join across rows.
-      if !run.perCell,
-        TerminalSymbols.draw(
-          run.text, in: span(run.column, run.width), scale: scale, color: cgColor(run.color),
-          context: context)
-      {
-        continue
-      }
-      draw(
-        run.text, at: x(run.column), perCell: run.perCell, color: run.color,
-        font: cell.font(bold: run.bold, italic: run.italic), in: context)
-    }
-    drawLines(true)
-    drawImages(.aboveText)
+    })
     if let cursor = screen.cursor, cursor.line == number,
       !cursor.blinking || !cursorBlinks || blinkVisible
     {
-      let rect = span(cursor.column, cursor.width)
+      let rect = drawer.span(cursor.column, cursor.width)
+      let thickness = drawer.thickness
       context.setFillColor(cgColor(cursor.color))
       switch cursor.shape {
       case .block:
@@ -654,9 +577,9 @@ final class TerminalCanvas: UIView {
         if !TerminalSymbols.draw(
           cursor.text, in: rect, scale: scale, color: cgColor(cursor.textColor), context: context)
         {
-          draw(
+          drawer.drawText(
             cursor.text, at: rect.minX, perCell: false, color: cursor.textColor,
-            font: cell.font(bold: cursor.bold, italic: cursor.italic), in: context)
+            font: metrics.font(bold: cursor.bold, italic: cursor.italic), in: context)
         }
       case .bar:
         context.fill(CGRect(x: rect.minX, y: 0, width: thickness * 2, height: height))
@@ -714,82 +637,6 @@ final class TerminalCanvas: UIView {
     context.interpolationQuality = .high
     context.draw(source, in: rect)
     context.restoreGState()
-  }
-
-  /**
-   * Draws a curly underline across `rect`, as Desktop's: a wave `thickness` thick around `center`,
-   * rising and falling 0.8 of its thickness, one wave every nine thicknesses.
-   */
-  private func drawWave(
-    in rect: CGRect, center: CGFloat, thickness: CGFloat, scale: CGFloat, color: CGColor,
-    context: CGContext
-  ) {
-    let amplitude = thickness * 0.8
-    let wavelength = thickness * 9
-    let step = 1 / scale
-    let path = CGMutablePath()
-    path.move(to: CGPoint(x: rect.minX, y: center))
-    for x in stride(from: rect.minX + step, through: rect.maxX, by: step) {
-      let phase = (x - rect.minX) / wavelength * 2 * .pi
-      path.addLine(to: CGPoint(x: x, y: center - sin(phase) * amplitude))
-    }
-    context.saveGState()
-    context.clip(to: CGRect(x: rect.minX, y: 0, width: rect.width, height: bounds.height))
-    context.addPath(path)
-    context.setStrokeColor(color)
-    context.setLineWidth(thickness)
-    context.strokePath()
-    context.restoreGState()
-  }
-
-  /**
-   * Draws `text` from `x`. Per cell, each character takes the next column, its glyph from `font`
-   * where it has one and from a font that has it otherwise. Else the text is shaped as a whole.
-   */
-  private func draw(
-    _ text: String, at x: CGFloat, perCell: Bool, color: UInt32, font: CTFont,
-    in context: CGContext, baseline: CGFloat? = nil
-  ) {
-    guard !text.isEmpty else { return }
-    let baseline = baseline ?? self.baseline
-    let fill = cgColor(color)
-    guard perCell else {
-      return drawShaped(text, at: CGPoint(x: x, y: baseline), font: font, color: fill, in: context)
-    }
-    var glyphs: [CGGlyph] = []
-    // In text space, which the flipped text matrix turns upside down.
-    var positions: [CGPoint] = []
-    for (column, scalar) in text.unicodeScalars.enumerated() {
-      guard scalar != " " else { continue }
-      let point = CGPoint(x: x + CGFloat(column) * metrics.width, y: baseline)
-      var units = Array(String(scalar).utf16)
-      var glyph = [CGGlyph](repeating: 0, count: units.count)
-      if units.count == 1, CTFontGetGlyphsForCharacters(font, &units, &glyph, 1) {
-        glyphs.append(glyph[0])
-        positions.append(CGPoint(x: point.x, y: -point.y))
-      } else {
-        drawShaped(String(scalar), at: point, font: font, color: fill, in: context)
-      }
-    }
-    guard !glyphs.isEmpty else { return }
-    // The text position is the text matrix's offset, which a shaped character leaves moved.
-    context.textPosition = .zero
-    context.setFillColor(fill)
-    CTFontDrawGlyphs(font, glyphs, positions, glyphs.count, context)
-  }
-
-  /** Draws `text` shaped by Core Text, with fallback fonts for what `font` lacks. */
-  private func drawShaped(
-    _ text: String, at point: CGPoint, font: CTFont, color: CGColor, in context: CGContext
-  ) {
-    let attributes: [NSAttributedString.Key: Any] = [
-      NSAttributedString.Key(kCTFontAttributeName as String): font,
-      NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
-    ]
-    let line = CTLineCreateWithAttributedString(
-      NSAttributedString(string: text, attributes: attributes))
-    context.textPosition = point
-    CTLineDraw(line, context)
   }
 }
 
@@ -849,13 +696,6 @@ private final class ComposingLayer: CALayer {
   override func draw(in context: CGContext) {
     canvas?.drawComposing(scale: contentsScale, in: context)
   }
-}
-
-/** `0xRRGGBBAA` as a color. */
-private func cgColor(_ rgba: UInt32) -> CGColor {
-  CGColor(
-    srgbRed: CGFloat((rgba >> 24) & 0xff) / 255, green: CGFloat((rgba >> 16) & 0xff) / 255,
-    blue: CGFloat((rgba >> 8) & 0xff) / 255, alpha: CGFloat(rgba & 0xff) / 255)
 }
 
 private func color(_ rgba: UInt32) -> UIColor {

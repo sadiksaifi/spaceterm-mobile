@@ -200,6 +200,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened = emptyList<String>()
   private val events = TerminalEvents(this)
+  private val frameRate = TerminalFrameRate(this) { appContext.currentActivity }
   /** The state `onState` last told. */
   private var told: TerminalState? = null
   /** Where the key row's keys settle, from the window's top, while the row shows. */
@@ -256,6 +257,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     canvas.scroller = scroll
     canvas.images.pixels = { image -> terminal?.image(image) }
     canvas.overlay = selection::draw
+    canvas.drawn = frameRate::drew
     scroll.onTop = { top ->
       canvas.scroll(top)
       input.cursorMoved()
@@ -308,6 +310,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
   /** Follows a touch on the terminal; whether the terminal takes it from the views under it. */
   private fun take(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) frameRate.touched()
     val taken = touch.handle(event)
     // The views around it, such as a list it sits in, leave it the touch too.
     if (taken) parent?.requestDisallowInterceptTouchEvent(true)
@@ -382,7 +385,6 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     connect()
     tellPasteboard()
     syncBlink()
-    syncFrameRate()
   }
 
   override fun onDetachedFromWindow() {
@@ -392,7 +394,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     viewTreeObserver.removeOnGlobalFocusChangeListener(focusChanged)
     accessibilityManager.removeTouchExplorationStateChangeListener(touchExploration)
     close()
-    TerminalFrameRate.show(this, shown = false, appContext.currentActivity)
+    frameRate.stop()
     super.onDetachedFromWindow()
   }
 
@@ -444,13 +446,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   override fun onWindowVisibilityChanged(visibility: Int) {
     super.onWindowVisibilityChanged(visibility)
     syncBlink()
-    syncFrameRate()
-  }
-
-  /** The display refreshes as fast as it can while the terminal shows. */
-  private fun syncFrameRate() {
-    val shown = isAttachedToWindow && windowVisibility == VISIBLE
-    TerminalFrameRate.show(this, shown, appContext.currentActivity)
+    if (visibility != VISIBLE) frameRate.stop()
   }
 
   /**

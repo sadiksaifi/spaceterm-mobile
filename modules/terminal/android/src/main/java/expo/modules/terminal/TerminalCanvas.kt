@@ -82,6 +82,9 @@ class TerminalCanvas(context: Context) :
   /** The images the screen places. */
   val images = TerminalImages()
 
+  /** Told each time the lines draw. */
+  var drawn: (() -> Unit)? = null
+
   /** Drawn over the lines, under their fade, as the Selection is. */
   var overlay: ((Canvas) -> Unit)? = null
 
@@ -358,6 +361,7 @@ class TerminalCanvas(context: Context) :
     overlay?.invoke(canvas)
     drawFade(canvas)
     canvas.restore()
+    drawn?.invoke()
   }
 
   /**

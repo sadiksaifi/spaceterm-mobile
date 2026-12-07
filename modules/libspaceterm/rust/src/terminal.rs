@@ -447,6 +447,7 @@ impl PaneTerminal {
         let mut view = self.shared.lock();
         let shown = visible && !view.visible;
         let hidden = !visible && view.visible;
+        let focused = view.has_focus();
         view.visible = visible;
         if shown {
             // A terminal that waited to claim while hidden claims now.
@@ -456,18 +457,45 @@ impl PaneTerminal {
             return;
         };
         // Focus leaves before the screens stop, and comes back after they start.
-        if hidden {
+        if hidden && focused {
             view.focus(&channel, FocusTarget::Unfocused);
         }
         let _ = channel.view(visible, view.frame_rate);
         if shown {
-            view.focus(&channel, FocusTarget::Terminal);
+            if view.has_focus() {
+                view.focus(&channel, FocusTarget::Terminal);
+            }
             if let Ok(number) = channel.channel() {
                 let _ = channel.request(Operation::Activate { channel: number });
             }
         }
         // The Machine cancels a waiting paste as focus changes.
-        let asked = (shown || hidden) && view.paste.take().is_some();
+        let asked = focused != view.has_focus() && view.paste.take().is_some();
+        drop(view);
+        if asked && !self.shared.stopped() {
+            self.shared.listener.paste_requested();
+        }
+    }
+
+    /// Whether the terminal, rather than a view over it such as Terminal Find's query, takes
+    /// what the person types. Programs reach the clipboard only while it shows and does, as
+    /// Clipboard Authority follows Terminal Input Focus on Desktop.
+    pub fn set_focused(&self, focused: bool) {
+        let mut view = self.shared.lock();
+        let before = view.has_focus();
+        view.focused = focused;
+        let after = view.has_focus();
+        let Some(channel) = view.channel.clone().filter(|_| before != after) else {
+            return;
+        };
+        let target = if after {
+            FocusTarget::Terminal
+        } else {
+            FocusTarget::Unfocused
+        };
+        view.focus(&channel, target);
+        // As in `set_visible`.
+        let asked = view.paste.take().is_some();
         drop(view);
         if asked && !self.shared.stopped() {
             self.shared.listener.paste_requested();
@@ -545,7 +573,7 @@ impl PaneTerminal {
         let Some(read) = view.read.take_if(|read| read.id == id) else {
             return false;
         };
-        let current = view.visible && view.focus == read.generation && view.paste.is_none();
+        let current = view.has_focus() && view.focus == read.generation && view.paste.is_none();
         let (true, true, Some(channel)) = (current, Instant::now() < read.deadline, &view.channel)
         else {
             return false;
@@ -613,6 +641,7 @@ pub(crate) fn open(
             styles: 0,
             frame_rate: frame_rate(display),
             visible: true,
+            focused: true,
             focus: 0,
             channel: None,
             lease: None,
@@ -678,6 +707,8 @@ struct View {
     /// The most screens a second the Machine sends: see `frame_rate`.
     frame_rate: u8,
     visible: bool,
+    /// See `PaneTerminal::set_focused`.
+    focused: bool,
     /// The focus generation of `channel`, which every Input on it carries: one more with each
     /// change of focus, as the Machine takes only a later one and discards input of an earlier one.
     focus: u64,
@@ -796,6 +827,11 @@ impl View {
         }
     }
 
+    /// Whether the terminal shows and takes what the person types, so its channel has focus.
+    fn has_focus(&self) -> bool {
+        self.visible && self.focused
+    }
+
     /// Moves `channel`'s focus to `target`, in a generation of its own. Whether it was sent.
     fn focus(&mut self, channel: &ChannelHandle, target: FocusTarget) -> bool {
         self.focus += 1;
@@ -822,9 +858,9 @@ impl View {
         }
     }
 
-    /// Gives focus back to the terminal once a paste confirmation went, while it shows.
+    /// Gives focus back to the terminal once a paste confirmation went, while it has it.
     fn refocus(&mut self, channel: &ChannelHandle) {
-        if self.visible {
+        if self.has_focus() {
             self.focus(channel, FocusTarget::Terminal);
         }
     }
@@ -1293,7 +1329,7 @@ fn live(
         view.link = Some(link.clone());
         view.lease = Some(lease);
         // Focus comes first: input outside the channel's focus generation is discarded.
-        let target = if view.visible {
+        let target = if view.has_focus() {
             FocusTarget::Terminal
         } else {
             FocusTarget::Unfocused

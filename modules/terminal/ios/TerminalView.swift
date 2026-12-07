@@ -273,6 +273,9 @@ final class TerminalView: ExpoView {
       self, selector: #selector(findKeyboardLeft), name: UITextField.textDidEndEditingNotification,
       object: findBar.field)
     center.addObserver(
+      self, selector: #selector(syncFocus), name: UITextField.textDidBeginEditingNotification,
+      object: findBar.field)
+    center.addObserver(
       self, selector: #selector(appHidden), name: UIApplication.didEnterBackgroundNotification,
       object: nil)
     center.addObserver(
@@ -334,6 +337,12 @@ final class TerminalView: ExpoView {
 
   @objc private func findKeyboardLeft() {
     keyboardLeaves(.find)
+    syncFocus()
+  }
+
+  /** Programs lose the clipboard while Find's query takes the typing, as on Desktop. */
+  @objc private func syncFocus() {
+    terminal?.setFocused(focused: !findBar.field.isFirstResponder)
   }
 
   /**
@@ -491,6 +500,7 @@ final class TerminalView: ExpoView {
       maxFramesPerSecond: UInt32(max(0, frames)), listener: events)
     opened = pane
     terminal?.setClipboard(access: clipboard)
+    syncFocus()
     syncReading()
     if UIApplication.shared.applicationState == .background { appHidden() }
     refresh()

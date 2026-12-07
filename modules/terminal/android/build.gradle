@@ -1,0 +1,27 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.terminal'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.terminal"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // The view that takes the keys, with the key row over the keyboard.
+  implementation project(':key-row')
+  // The Pane's connection, its screens and what each key sends are libspaceterm's.
+  implementation project(':libspaceterm')
+  // The bindings' types are JNA's.
+  implementation 'net.java.dev.jna:jna:5.19.1@aar'
+}

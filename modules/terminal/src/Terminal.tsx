@@ -103,8 +103,9 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
 };
 
 /**
- * iOS only. A Pane's live terminal, drawn and typed into natively: the screens, the keys and the
- * connection never pass through JavaScript. It draws nothing until the Pane's first screen
- * arrives, nor once the Pane has no Terminal Session, so what is behind it shows then.
+ * A Pane's live terminal, drawn and typed into natively: the screens, the keys and the connection
+ * never pass through JavaScript. It draws nothing until the Pane's first screen arrives, nor once
+ * the Pane has no Terminal Session, so what is behind it shows then. Lengths are iOS's points and
+ * Android's density-independent pixels.
  */
 export const Terminal = requireNativeView<TerminalProps>("SpaceTermTerminal");

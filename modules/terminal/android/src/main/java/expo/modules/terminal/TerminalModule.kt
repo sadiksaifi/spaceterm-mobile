@@ -1,0 +1,71 @@
+package expo.modules.terminal
+
+import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.records.Field
+import expo.modules.kotlin.records.Record
+import uniffi.spaceterm_mobile.ClipboardAccess
+import uniffi.spaceterm_mobile.TerminalStyle
+
+class TerminalModule : Module() {
+  override fun definition() = ModuleDefinition {
+    // Expo module names share one namespace, so the name carries the app's.
+    Name("SpaceTermTerminal")
+
+    View(TerminalView::class) {
+      Prop("machineId") { view: TerminalView, id: String -> view.machineId = id }
+      Prop("workspaceId") { view: TerminalView, id: String -> view.workspaceId = id }
+      Prop("paneId") { view: TerminalView, id: String -> view.paneId = id }
+      Prop("colors") { view: TerminalView, colors: TerminalColors -> view.style = colors.style }
+      Prop("fontSize") { view: TerminalView, size: Double -> view.fontSize = size.toFloat() }
+      Prop("inset") { view: TerminalView, inset: TerminalInset -> view.inset = inset }
+      Prop("active") { view: TerminalView, active: Boolean -> view.active = active }
+      Prop("keyboardLabel") { view: TerminalView, label: String -> view.input.contentDescription = label }
+      Prop("clipboard") { view: TerminalView, access: ClipboardPermissions ->
+        view.clipboard = ClipboardAccess(writes = access.writes, reads = access.reads)
+      }
+
+      Events("onState", "onUnsent")
+
+      // The view lets go of its terminal on the main thread, so these reach it there too.
+      AsyncFunction("start") { view: TerminalView -> view.start() }.runOnQueue(Queues.MAIN)
+      AsyncFunction("retry") { view: TerminalView -> view.retry() }.runOnQueue(Queues.MAIN)
+
+      OnViewDidUpdateProps { view: TerminalView -> view.connect() }
+    }
+  }
+}
+
+/** The Terminal Theme as JavaScript gives it, colors as `#rrggbb`. */
+data class TerminalColors(
+  @Field val background: String = "#000000",
+  @Field val foreground: String = "#ffffff",
+  @Field val cursor: String = "#ffffff",
+  @Field val normal: List<String> = emptyList(),
+  @Field val bright: List<String> = emptyList()
+) : Record {
+  val style: TerminalStyle
+    get() = TerminalStyle(
+      foreground = rgb(foreground), background = rgb(background), cursor = rgb(cursor),
+      palette = (normal + bright).map(::rgb)
+    )
+}
+
+/** What programs may do with the clipboard, as the person set it. */
+data class ClipboardPermissions(
+  @Field val writes: Boolean = true,
+  @Field val reads: Boolean = false
+) : Record
+
+/** In density-independent pixels: see the `inset` prop. */
+data class TerminalInset(
+  @Field val horizontal: Double = 0.0,
+  @Field val vertical: Double = 0.0,
+  @Field val top: Double = 0.0,
+  @Field val bottom: Double = 0.0,
+  @Field val lead: Double = 0.0
+) : Record
+
+/** `#rrggbb` as `0xRRGGBB`; black when it is not one. */
+private fun rgb(hex: String): UInt = hex.drop(1).toUIntOrNull(16) ?: 0u

@@ -1,0 +1,148 @@
+import folderOffIcon from "@expo/material-symbols/folder_off.xml";
+import terminalIcon from "@expo/material-symbols/terminal.xml";
+import { Button, LoadingIndicator, OutlinedButton, Text } from "@expo/ui/jetpack-compose";
+import { padding } from "@expo/ui/jetpack-compose/modifiers";
+import { use, useRef } from "react";
+import { StyleSheet, View } from "react-native";
+
+import { Terminal, type TerminalHandle } from "@/modules/terminal";
+import type { Workspace } from "@/shared/machines/model";
+import { usePreferences } from "@/shared/preferences/provider";
+import { useColors } from "@/shared/theme/colors";
+import { ScreenHost } from "@/shared/ui/android/screen-host";
+import {
+  Centered,
+  StateActions,
+  StateBody,
+  StateTile,
+  StateTitle,
+} from "@/shared/ui/android/state";
+
+import { BarInset, HeaderInset } from "../../frame-model";
+import { useMenuControls, useTerminalCover } from "../../live-terminal-state";
+import type { WorkspaceSession } from "../../session";
+import { useTerminalColors } from "../../terminal";
+import type { TerminalCover } from "../../terminal-state";
+import { coverText, text as copy } from "../../text";
+
+/** How far the grid lies from the top app bar, the bar or the key row under it, and the sides. */
+const GAP = 12;
+const SIDE = 12;
+
+/**
+ * A Pane's live terminal over its snapshot, on the whole page under the top app bar, with its grid
+ * `GAP` below that bar and above the bar or the key row under it, and `SIDE` in from the sides.
+ * Mount one per Pane at a time: a second claim of the Pane on the same connection takes the first
+ * one's place.
+ *
+ * A Pane with no shell shows why in its place, with its actions, and one whose terminal has been
+ * connecting a while says so. Either takes the keyboard down: nothing typed would reach a shell.
+ */
+export function LiveTerminal({
+  session,
+  paneId,
+  active,
+  onClosePane,
+}: {
+  session: WorkspaceSession;
+  paneId: string;
+  active: boolean;
+  /** Close Pane, absent while it cannot be asked for. */
+  onClosePane: (() => void) | undefined;
+}) {
+  const colors = useTerminalColors();
+  const { fontSize, privacy } = usePreferences();
+  const bottom = use(BarInset);
+  const top = use(HeaderInset);
+  const terminal = useRef<TerminalHandle>(null);
+  const cover = useTerminalCover(paneId);
+  const controls = useMenuControls(paneId, terminal);
+  return (
+    <>
+      <Terminal
+        // A Pane of its own: another Pane's held modifiers and keyboard do not carry over.
+        key={`terminal/${paneId}`}
+        ref={terminal}
+        style={StyleSheet.absoluteFill}
+        machineId={session.machineId}
+        workspaceId={session.workspaceId}
+        paneId={paneId}
+        colors={colors}
+        fontSize={fontSize}
+        inset={{ horizontal: SIDE, vertical: GAP, top, bottom, lead: GAP }}
+        active={active && cover.shown === null}
+        keyboardLabel={copy.showKeyboard}
+        cursorLabel={copy.cursor}
+        pasteText={copy.pasteAlert}
+        pasteTooLargeText={copy.pasteTooLargeAlert}
+        clipboardReadText={copy.clipboardReadAlert}
+        clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
+        openLinkTitle={copy.openLink}
+        onState={(event) => {
+          cover.onState(event);
+          controls.onState(event);
+        }}
+        onUnsent={cover.onUnsent}
+        onPasteboard={controls.onPasteboard}
+      />
+      {cover.shown !== null && (
+        <Cover
+          cover={cover.shown}
+          missing={session.view.workspace.missing}
+          onAction={
+            cover.shown.kind === "connecting"
+              ? () => void terminal.current?.retry()
+              : cover.shown.starting
+                ? undefined
+                : () => void terminal.current?.start()
+          }
+          onClosePane={cover.shown.kind === "connecting" ? null : onClosePane}
+        />
+      )}
+    </>
+  );
+}
+
+/** The Pane's state over its terminal, in Material's colors, where the Machine's state shows. */
+function Cover({
+  cover,
+  missing,
+  onAction,
+  onClosePane,
+}: {
+  cover: TerminalCover;
+  missing: Workspace["missing"];
+  onAction: (() => void) | undefined;
+  onClosePane: (() => void) | undefined | null;
+}) {
+  const colors = useColors();
+  const bottom = use(BarInset);
+  const { title, body, action } = coverText(cover, missing);
+  const connecting = cover.kind === "connecting";
+  return (
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}>
+      <ScreenHost>
+        <Centered bottom={bottom}>
+          {connecting ? (
+            // The title under it says what the shape means, and screen readers read it.
+            <LoadingIndicator modifiers={[padding(0, 0, 0, 20)]} />
+          ) : (
+            <StateTile icon={cover.kind === "ended" ? terminalIcon : folderOffIcon} />
+          )}
+          <StateTitle>{title}</StateTitle>
+          {body !== undefined && <StateBody>{body}</StateBody>}
+          <StateActions>
+            <Button onClick={onAction} enabled={!!onAction}>
+              <Text>{action}</Text>
+            </Button>
+            {onClosePane !== null && (
+              <OutlinedButton onClick={onClosePane} enabled={!!onClosePane}>
+                <Text>{copy.closePane}</Text>
+              </OutlinedButton>
+            )}
+          </StateActions>
+        </Centered>
+      </ScreenHost>
+    </View>
+  );
+}

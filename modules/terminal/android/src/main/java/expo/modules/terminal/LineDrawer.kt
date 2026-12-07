@@ -1,0 +1,214 @@
+package expo.modules.terminal
+
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import kotlin.math.PI
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import uniffi.spaceterm_mobile.ImageLayer
+import uniffi.spaceterm_mobile.LineKind
+import uniffi.spaceterm_mobile.TerminalLine
+
+/**
+ * Draws one of a terminal's lines onto a canvas whose origin is the line's top-left, as both the
+ * live terminal and a Pane's snapshot draw theirs: backgrounds, Find's matches, underlines and
+ * overlines, text, then strikethroughs, each in its cells. Lengths are in pixels.
+ */
+class LineDrawer(val metrics: CellMetrics) {
+  /** Where the first column starts. */
+  var left = 0f
+  /** The screen's columns. A background out to the last one colors the margin out to `right`. */
+  var columns = 0
+  /** The line's right edge: the view's side. */
+  var right = 0f
+  var height = metrics.height
+  /** The text's baseline from the line's top. */
+  var baseline = metrics.baseline
+  /** Whether blinking text and lines show: in the first half of each blink, or when nothing blinks. */
+  var blinkVisible = true
+
+  private val fill = Paint().apply { style = Paint.Style.FILL }
+  private val stroke = Paint().apply {
+    style = Paint.Style.STROKE
+    isAntiAlias = true
+  }
+  private val text = Paint().apply {
+    isAntiAlias = true
+    isSubpixelText = true
+    textSize = metrics.size
+    // Each character keeps its own cell, as on Desktop: no ligatures across cells.
+    fontFeatureSettings = "'liga' 0, 'calt' 0"
+  }
+  private val rect = RectF()
+  private val wave = Path()
+
+  /**
+   * Draws `line`. `images` draws what goes under the backgrounds, under the text and over it, each
+   * as its turn comes.
+   */
+  fun draw(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
+    images?.invoke(ImageLayer.BELOW_BACKGROUND)
+    // A colored cell at either edge of the line colors the margin beside it too, out to the screen's
+    // side, as Ghostty's extended padding does: a program's full-width rows look edge to edge, and
+    // lines on the default background keep their margins.
+    for (background in line.backgrounds) {
+      val start = background.start.toInt()
+      val length = background.len.toInt()
+      span(start, length, rect)
+      if (start == 0) rect.left = 0f
+      if (start + length >= columns) rect.right = max(rect.right, right)
+      fill.color = argb(background.color)
+      canvas.drawRect(rect, fill)
+    }
+    // Find's matches stay in their cells.
+    for (found in line.found) {
+      fill.color = argb(found.color)
+      canvas.drawRect(span(found.start.toInt(), found.len.toInt(), rect), fill)
+    }
+    images?.invoke(ImageLayer.BELOW_TEXT)
+    drawLines(line, over = false, canvas)
+    for (run in line.text) {
+      if (!shows(run.blinking)) continue
+      drawText(
+        run.text, x(run.column.toInt()), run.perCell, run.color,
+        metrics.typeface(run.bold, run.italic), canvas
+      )
+    }
+    drawLines(line, over = true, canvas)
+    images?.invoke(ImageLayer.ABOVE_TEXT)
+  }
+
+  /** The thickness of an underline or a strikethrough. */
+  val thickness: Float get() = max(1f, (metrics.height / 16).roundToInt().toFloat())
+
+  /** Where column `column` starts. */
+  fun x(column: Int): Float = left + column * metrics.width
+
+  /**
+   * `length` cells from column `start`, the line's height, on whole pixels, so cells side by side
+   * meet with no seam. Written into `into`, which it returns.
+   */
+  fun span(start: Int, length: Int, into: RectF = RectF()): RectF {
+    into.set(pixel(x(start)), 0f, pixel(x(start + length)), height)
+    return into
+  }
+
+  private fun pixel(x: Float): Float = x.roundToInt().toFloat()
+
+  /** Hidden in the blink's other half, as Desktop hides them. */
+  private fun shows(blinking: Boolean) = !blinking || blinkVisible
+
+  /** The line's underlines and overlines, or with `over` its strikethroughs. */
+  private fun drawLines(line: TerminalLine, over: Boolean, canvas: Canvas) {
+    val thickness = thickness
+    // Low enough to clear the text, with room for a double or curly underline in the row.
+    val underline = min(baseline + thickness, height - thickness * 3)
+    for (drawn in line.lines) {
+      if ((drawn.kind == LineKind.STRIKETHROUGH) != over || !shows(drawn.blinking)) continue
+      val cells = span(drawn.start.toInt(), drawn.len.toInt(), RectF())
+      fill.color = argb(drawn.color)
+      // Desktop's styles, in its proportions to the line's thickness.
+      val bar = { y: Float, from: Float, width: Float ->
+        canvas.drawRect(from, y, from + min(width, cells.right - from), y + thickness, fill)
+      }
+      val pattern = { on: Float, off: Float ->
+        var x = cells.left
+        while (x < cells.right) {
+          bar(underline, x, on)
+          x += on + off
+        }
+      }
+      when (drawn.kind) {
+        LineKind.UNDERLINE -> bar(underline, cells.left, cells.width())
+        LineKind.DOUBLE_UNDERLINE -> {
+          bar(underline, cells.left, cells.width())
+          bar(underline + thickness * 2, cells.left, cells.width())
+        }
+        LineKind.DOTTED_UNDERLINE -> pattern(thickness, thickness)
+        LineKind.DASHED_UNDERLINE -> pattern(thickness * 3, thickness * 2)
+        LineKind.CURLY_UNDERLINE -> drawWave(cells, underline + thickness * 1.5f, thickness, drawn.color, canvas)
+        LineKind.OVERLINE -> bar(0f, cells.left, cells.width())
+        LineKind.STRIKETHROUGH -> bar((baseline * 0.65f).roundToInt().toFloat(), cells.left, cells.width())
+      }
+    }
+  }
+
+  /**
+   * Draws a curly underline across `cells`, as Desktop's: a wave `thickness` thick around `center`,
+   * rising and falling 0.8 of its thickness, one wave every nine thicknesses.
+   */
+  private fun drawWave(cells: RectF, center: Float, thickness: Float, color: UInt, canvas: Canvas) {
+    val amplitude = thickness * 0.8f
+    val wavelength = thickness * 9
+    wave.rewind()
+    wave.moveTo(cells.left, center)
+    var x = cells.left + 1
+    while (x <= cells.right) {
+      val phase = (x - cells.left) / wavelength * 2 * PI.toFloat()
+      wave.lineTo(x, center - sin(phase) * amplitude)
+      x += 1
+    }
+    stroke.color = argb(color)
+    stroke.strokeWidth = thickness
+    canvas.save()
+    canvas.clipRect(cells.left, 0f, cells.right, height)
+    canvas.drawPath(wave, stroke)
+    canvas.restore()
+  }
+
+  /**
+   * Draws `text` from `x`, on `baseline` or the line's. Per cell, each character takes the next
+   * column, from `typeface` where it has the character and from a font that has it otherwise.
+   * Else the text is shaped as a whole.
+   */
+  fun drawText(
+    text: String,
+    x: Float,
+    perCell: Boolean,
+    color: UInt,
+    typeface: Typeface,
+    canvas: Canvas,
+    baseline: Float = this.baseline
+  ) {
+    if (text.isEmpty()) return
+    val paint = this.text
+    paint.typeface = typeface
+    paint.color = argb(color)
+    if (!perCell) return canvas.drawText(text, x, baseline, paint)
+    // Printable ASCII takes exactly a cell in a monospaced face, so a stretch of it draws at once.
+    var column = 0
+    var index = 0
+    var stretch = -1
+    var stretchColumn = 0
+    val flush = { end: Int ->
+      if (stretch >= 0) canvas.drawText(text, stretch, end, x + stretchColumn * metrics.width, baseline, paint)
+      stretch = -1
+    }
+    while (index < text.length) {
+      val point = text.codePointAt(index)
+      val count = Character.charCount(point)
+      if (point in 0x21..0x7e) {
+        if (stretch < 0) {
+          stretch = index
+          stretchColumn = column
+        }
+      } else {
+        flush(index)
+        if (point != ' '.code) {
+          canvas.drawText(text, index, index + count, x + column * metrics.width, baseline, paint)
+        }
+      }
+      index += count
+      column += 1
+    }
+    flush(text.length)
+  }
+}
+
+/** `0xRRGGBBAA` as Android's `0xAARRGGBB`. */
+fun argb(rgba: UInt): Int = ((rgba shl 24) or (rgba shr 8)).toInt()

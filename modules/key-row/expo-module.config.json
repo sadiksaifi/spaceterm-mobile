@@ -4,6 +4,6 @@
     "modules": []
   },
   "android": {
-    "modules": ["expo.modules.keyrow.KeyRowModule"]
+    "modules": []
   }
 }

@@ -37,9 +37,9 @@ import { useColors } from "@/shared/theme/colors";
 import { ScreenHost } from "@/shared/ui/android/screen-host";
 
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
+import { LiveTerminal } from "./components/android/live-terminal";
 import { PaneSnapshot } from "./components/android/pane-snapshot";
-import { PaneKeys } from "./components/pane-keys";
-import { BarInset } from "./frame-model";
+import { BarInset, closePaneAction } from "./frame-model";
 import { paneOpener } from "./open-pane";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
@@ -58,14 +58,15 @@ const MENU_WIDTH = 196;
 /**
  * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars, or a
  * Tab of several as the canvas of their tiles. The frame covers both with the Machine's state
- * while it is not connected.
+ * while it is not connected. With `live`, a Tab of one Pane shows its live terminal over its
+ * snapshot and takes its keys here, as its Pane's screen would.
  */
 export default function CanvasScreen({
   session,
+  live = false,
   keys = false,
 }: {
   session: WorkspaceSession;
-  /** Android has no live terminal yet. */
   live?: boolean;
   keys?: boolean;
 }) {
@@ -83,13 +84,26 @@ export default function CanvasScreen({
   if (only !== null) {
     return (
       // The whole page under the top app bar, in the terminal's background.
-      <View style={[styles.fill, { paddingBottom: inset, backgroundColor: terminal.background }]}>
-        <ScreenHost>
-          <Box modifiers={[fillMaxSize()]}>
-            <PaneSnapshot screen={session.screens[only.id]} terminal={terminal} scale={1.6} />
-          </Box>
-        </ScreenHost>
-        <PaneKeys pane={only.id} active={keys} terminal={terminal} />
+      <View style={[styles.fill, { backgroundColor: terminal.background }]}>
+        {/* TalkBack reads the live terminal, not the snapshot under it. */}
+        <View
+          style={[styles.fill, { paddingBottom: inset }]}
+          importantForAccessibility={live ? "no-hide-descendants" : "auto"}
+        >
+          <ScreenHost>
+            <Box modifiers={[fillMaxSize()]}>
+              <PaneSnapshot screen={session.screens[only.id]} terminal={terminal} scale={1.6} />
+            </Box>
+          </ScreenHost>
+        </View>
+        {live && (
+          <LiveTerminal
+            session={session}
+            paneId={only.id}
+            active={keys}
+            onClosePane={closePaneAction(session, only)}
+          />
+        )}
       </View>
     );
   }

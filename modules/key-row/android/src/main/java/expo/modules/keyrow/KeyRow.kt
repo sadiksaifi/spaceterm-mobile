@@ -81,6 +81,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -165,6 +166,12 @@ private val DOCKED_SIDE = 16.dp
 private val DOCKED_BELOW = 16.dp
 /** Room over the row for the stick's well, which swells past it. */
 private val ABOVE = 12.dp
+
+/**
+ * How far the top of the row's keys is from the top of the system keyboard, or of the navigation
+ * bar while there is no system keyboard and the row takes the pill bar's place.
+ */
+internal fun rowHeight(imeVisible: Boolean): Dp = HEIGHT + if (imeVisible) BELOW else DOCKED_BELOW
 /** The space around each key's fill: from the capsule's top, bottom and ends, and between keys. */
 private val INSET = 4.dp
 /** A key's round fill, and the least width of a key. */

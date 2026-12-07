@@ -11,6 +11,7 @@ import android.text.Selection
 import android.view.Gravity
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
@@ -25,29 +26,45 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import expo.modules.kotlin.AppContext
-import expo.modules.kotlin.viewevent.EventDispatcher
-import expo.modules.kotlin.views.ExpoView
 import uniffi.spaceterm_mobile.Key
 import uniffi.spaceterm_mobile.KeyInput
 import uniffi.spaceterm_mobile.Latch
 import uniffi.spaceterm_mobile.Latches
-import uniffi.spaceterm_mobile.Modes
 import uniffi.spaceterm_mobile.Modifiers
 import uniffi.spaceterm_mobile.Modifier as KeyModifier
 import uniffi.spaceterm_mobile.Typed
 
 /**
- * What a terminal will take its keys through: a tap raises the system keyboard with the key row
- * over it, and each key, from either or from a hardware keyboard, is sent as the bytes a terminal
- * reads. It stands in for the terminal's own view until there is one, which will take this role
- * over.
+ * Where a terminal takes its keys: a tap raises the system keyboard with the key row over it, and
+ * each key, from either or a hardware keyboard, goes to `onTyped` with the row's modifiers
+ * applied. Text an input method composes stays with the keyboard, shown through `onComposing`,
+ * until it is committed; only then does it go to `onTyped`, as on Desktop.
  *
  * Android has no view that rides on the keyboard, so the row is drawn over the activity's content
  * while this view has the keyboard, on the keyboard's top edge as it moves.
  */
-class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context, appContext), RowActions {
-  private val onSend by EventDispatcher()
+class KeyInputView(context: Context) : View(context), RowActions {
+  /** What each key typed, for the terminal to send. */
+  var onTyped: ((Typed) -> Unit)? = null
+
+  /** Whether a tap now raises the keyboard. */
+  var takesTap: () -> Boolean = { true }
+
+  /** Told as the view takes the keys, with true, and as it lets them go. */
+  var onFocus: ((Boolean) -> Unit)? = null
+
+  /**
+   * The text an input method is composing and its caret, each time they change; `null` once it
+   * is committed or dropped.
+   */
+  var onComposing: ((Composing?) -> Unit)? = null
+
+  /**
+   * Where the top of the row's keys settles as the keyboard comes and goes, in pixels from the
+   * window's top, each time that changes; `null` once the row is gone. It is where the keyboard
+   * ends up, not where it is on its way there.
+   */
+  var onRowTop: ((Int?) -> Unit)? = null
 
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
   var active = true
@@ -56,13 +73,6 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       // Unfocusable while inactive, so focus cannot come back to it by itself.
       isFocusable = value
       if (!value) hideKeyboard()
-    }
-
-  /** The terminal's input modes, which change what some keys send. */
-  var modes = Modes(applicationCursor = false, bracketedPaste = false)
-    set(value) {
-      field = value
-      keys.setModes(value)
     }
 
   private val keys = KeyInput()
@@ -78,12 +88,16 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   private val connections = mutableListOf<Connection>()
   /** A hardware keyboard's accent waiting for the letter it goes on. */
   private var accent = 0
+  /** What `onComposing` last told. */
+  private var composing: Composing? = null
+  /** What `onRowTop` last told. */
+  private var rowTop: Int? = null
 
   init {
     // Focusable in touch mode only while it has the keyboard: a view that is gives focus back to
     // itself when it clears it, so the keyboard would not stay down.
     isFocusable = true
-    setOnClickListener { if (active) showKeyboard() }
+    setOnClickListener { if (active && takesTap()) showKeyboard() }
   }
 
   // A button TalkBack activates, as a tap raises the keyboard.
@@ -92,7 +106,9 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   private val inputMethods
     get() = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
 
-  private fun showKeyboard() {
+  /** Raises the keyboard as a tap does, as when the terminal takes it back from another view. */
+  fun showKeyboard() {
+    if (!active) return
     isFocusableInTouchMode = true
     requestFocus()
     // Once the keyboard has connected to the focused view.
@@ -108,6 +124,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
 
   override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
     super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    onFocus?.invoke(gainFocus)
     if (gainFocus && active) {
       showRow()
     } else {
@@ -138,29 +155,40 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
   private fun dropConnection() {
     for (connection in connections) connection.drop()
     connections.clear()
+    compose(null)
   }
 
-  /** Reports what a key typed as the bytes xterm sends for it, for the echo. */
   private fun send(typed: Typed) {
     latches = keys.latches()
-    val bytes = typed.bytes()
-    if (bytes.isEmpty()) return
-    onSend(mapOf("bytes" to bytes.map { it.toInt() and 0xff }))
+    onTyped?.invoke(typed)
+  }
+
+  private fun compose(next: Composing?) {
+    if (next == composing) return
+    composing = next
+    onComposing?.invoke(next)
+  }
+
+  /** Sends what is being composed as committed, as when a key of the row is tapped. */
+  private fun commitComposing() {
+    for (connection in connections) connection.commitComposing()
   }
 
   // The row
 
   private fun showRow() {
     if (row != null) return
-    val content = appContext.currentActivity?.findViewById<ViewGroup>(android.R.id.content) ?: return
+    val content = rootView.findViewById<ViewGroup>(android.R.id.content) ?: return
     val view = ComposeView(content.context).apply {
       // The row takes taps without taking the focus, which would close the keyboard.
       isFocusable = false
-      descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+      descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
       // Insets reach the views beside it too.
       consumeWindowInsets = false
       setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
       setContent { KeyRowTheme { KeyRow(this@KeyInputView) } }
+      // Laid out again each frame the keyboard moves, as the row's room under it changes.
+      addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> tellRowTop() }
     }
     content.addView(
       view,
@@ -173,9 +201,27 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
     val view = row ?: return
     (view.parent as? ViewGroup)?.removeView(view)
     row = null
+    tellRowTop()
+  }
+
+  /** Tells where the row's keys settle: on the keyboard where it ends up, or on the navigation bar. */
+  private fun tellRowTop() {
+    val content = row?.parent as? View
+    val top = content?.let {
+      val insets = ViewCompat.getRootWindowInsets(this)
+      val ime = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+      val below = insets?.getInsets(WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+      val origin = IntArray(2).also(it::getLocationInWindow)[1]
+      origin + it.height - below - (rowHeight(ime).value * resources.displayMetrics.density).toInt()
+    }
+    if (top == rowTop) return
+    rowTop = top
+    onRowTop?.invoke(top)
   }
 
   override fun press(key: RowKey) {
+    // A key of the row commits what is being composed first, as tapping away from a text field does.
+    if (!(key is RowKey.Named && key.key == Key.BACKSPACE) && key !is RowKey.Toggle) commitComposing()
     when (key) {
       is RowKey.Named -> if (!deletesComposing(key.key)) send(keys.press(key.key))
       is RowKey.Text -> send(keys.typeText(key.text))
@@ -201,11 +247,17 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
     if (latches[modifier] != Latch.OFF) latches = keys.tap(modifier)
   }
 
-  override fun send(key: Key) = send(keys.press(key))
+  override fun send(key: Key) {
+    commitComposing()
+    send(keys.press(key))
+  }
 
   override fun hold(): (Key) -> Unit {
     val hold = keys.beginHold()
-    return { key -> if (!deletesComposing(key)) send(hold.send(key)) }
+    return { key ->
+      if (key != Key.BACKSPACE) commitComposing()
+      if (!deletesComposing(key)) send(hold.send(key))
+    }
   }
 
   /** The row's Delete takes back text still being composed before it reaches the terminal. */
@@ -269,25 +321,63 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       editable?.clear()
     }
 
+    // Text that replaces what is being composed is its commit; other text is typed.
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
       if (!live) return false
+      val committing = isComposing()
       super.commitText(text, newCursorPosition)
-      flush()
+      flush(committing)
       return true
     }
 
     override fun finishComposingText(): Boolean {
       if (!live) return false
       super.finishComposingText()
-      flush()
+      flush(true)
       return true
     }
+
+    override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+      if (!live) return false
+      super.setComposingText(text, newCursorPosition)
+      flush(true)
+      return true
+    }
+
+    override fun setComposingRegion(start: Int, end: Int): Boolean {
+      if (!live) return false
+      super.setComposingRegion(start, end)
+      flush(true)
+      return true
+    }
+
+    override fun setSelection(start: Int, end: Int): Boolean {
+      if (!live) return false
+      super.setSelection(start, end)
+      tellComposing()
+      return true
+    }
+
+    /**
+     * Sends what is being composed as committed, as when the keys go elsewhere, and tells the
+     * keyboard, which otherwise goes on composing it.
+     */
+    fun commitComposing() {
+      val editable = editable ?: return
+      if (!live || !isComposing()) return
+      removeComposingSpans(editable)
+      flush(true)
+      inputMethods.restartInput(this@KeyInputView)
+    }
+
+    private fun isComposing(): Boolean = editable?.let { getComposingSpanStart(it) != -1 } == true
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
       if (!live) return false
       val (before, after) = around { it.length }
       super.deleteSurroundingText(beforeLength, afterLength)
       deleteSent(beforeLength - before, afterLength - after)
+      tellComposing()
       return true
     }
 
@@ -296,6 +386,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       val (before, after) = around { Character.codePointCount(it, 0, it.length) }
       super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
       deleteSent(beforeLength - before, afterLength - after)
+      tellComposing()
       return true
     }
 
@@ -338,8 +429,9 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       // Only text kept here can be replaced; what has gone to the terminal stays as it went.
       val kept = editable?.length ?: 0
       if (minOf(start, end) < 0 || maxOf(start, end) > kept) return false
+      val committing = isComposing()
       super.replaceText(start, end, text, newCursorPosition, textAttribute)
-      flush()
+      flush(committing)
       return true
     }
 
@@ -363,6 +455,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       editable?.clear()
       super.closeConnection()
       connections -= this
+      if (connections.isEmpty()) compose(null)
     }
 
     /** Deletes the character before the cursor in text being composed, if there is any, for a
@@ -373,6 +466,7 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       val at = Selection.getSelectionEnd(editable).takeIf { it >= 0 } ?: editable.length
       if (at > 0) editable.delete(Character.offsetByCodePoints(editable, at, -1), at)
       if (editable.isEmpty()) removeComposingSpans(editable)
+      tellComposing()
       // The keyboard learns the text it is composing changed, and starts over from it.
       inputMethods.updateSelection(
         this@KeyInputView,
@@ -384,12 +478,27 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
       return true
     }
 
-    private fun flush() {
+    /**
+     * Sends the text kept here once nothing in it is being composed: as committed composition when
+     * `committing`, otherwise as typed. Text still being composed is told instead.
+     */
+    private fun flush(committing: Boolean) {
       val editable = editable ?: return
-      if (getComposingSpanStart(editable) != -1) return
+      if (getComposingSpanStart(editable) != -1) return tellComposing()
       val text = editable.toString()
       editable.clear()
-      if (text.isNotEmpty()) send(keys.typeText(text))
+      tellComposing()
+      if (text.isNotEmpty()) send(if (committing) keys.commit(text) else keys.typeText(text))
+    }
+
+    /** Tells the text being composed and its caret, from the start of the composing text. */
+    private fun tellComposing() {
+      val editable = editable
+      val start = editable?.let { getComposingSpanStart(it) } ?: -1
+      val end = editable?.let { getComposingSpanEnd(it) } ?: -1
+      if (editable == null || start < 0 || end <= start) return compose(null)
+      val caret = Selection.getSelectionEnd(editable).coerceIn(start, end) - start
+      compose(Composing(editable.subSequence(start, end).toString(), caret))
     }
   }
 
@@ -471,6 +580,9 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
     )
   }
 }
+
+/** What an input method is composing, and where its caret is in it, in UTF-16 units. */
+data class Composing(val text: String, val caret: Int)
 
 operator fun Latches.get(modifier: KeyModifier): Latch = when (modifier) {
   KeyModifier.CONTROL -> control

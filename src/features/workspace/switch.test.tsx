@@ -57,7 +57,10 @@ const mockDrawn: string[] = [];
 // What each route draws while another screen is over it.
 const mockUnder: string[] = [];
 // The swipe view around a Pane screen fills behind it with the terminal's background.
-jest.mock("./terminal", () => ({ useTerminalColors: () => ({ background: "#fff" }) }));
+jest.mock("./terminal", () => ({
+  useTerminalColors: () => ({ background: "#fff" }),
+  useTerminalFontSize: () => 13,
+}));
 jest.mock("./screen", () => {
   const { useIsFocused } = jest.requireActual<typeof import("expo-router")>("expo-router");
   return {

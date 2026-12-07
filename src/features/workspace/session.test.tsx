@@ -142,7 +142,10 @@ jest.mock("expo-sqlite/kv-store", () => ({
 }));
 // The Pane screen and the canvas draw natively; the route's part is reporting itself and leaving.
 // The swipe view around a Pane screen fills behind it with the terminal's background.
-jest.mock("./terminal", () => ({ useTerminalColors: () => ({ background: "#fff" }) }));
+jest.mock("./terminal", () => ({
+  useTerminalColors: () => ({ background: "#fff" }),
+  useTerminalFontSize: () => 13,
+}));
 jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
 jest.mock("./screen", () => ({ __esModule: true, default: () => null }));
 

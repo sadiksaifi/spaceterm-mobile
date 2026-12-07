@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import ExpoUI
 import Libspaceterm
 
 public class TerminalModule: Module {
@@ -44,6 +45,8 @@ public class TerminalModule: Module {
 
       OnViewDidUpdateProps { (view: TerminalView) in view.connect() }
     }
+
+    ExpoUIView(TerminalSnapshotView.self)
   }
 }
 

@@ -11,8 +11,8 @@ import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
 import type PaneScreenContract from "./pane-screen";
 import type { WorkspaceSession } from "./session";
-import { PANE_TEXT_SCALE, pageCorner, TILE_TEXT } from "./snapshot";
-import { useTerminalColors } from "./terminal";
+import { pageCorner, paneTextScale, TILE_TEXT } from "./snapshot";
+import { useTerminalColors, useTerminalFontSize } from "./terminal";
 
 /**
  * The Pane's last screen, larger, on the whole page in the terminal's background, with the text
@@ -36,7 +36,9 @@ export default function PaneScreen({
   const terminal = useTerminalColors();
   const inset = use(BarInset);
   const header = use(HeaderInset);
-  const corner = pageCorner(header, TILE_TEXT, PANE_TEXT_SCALE);
+  const fontSize = useTerminalFontSize();
+  const scale = paneTextScale(fontSize);
+  const corner = pageCorner(header, TILE_TEXT, scale);
   return (
     // Opaque, so the zoom grows this screen alone out of the tile, not the canvas behind it.
     <View
@@ -62,7 +64,7 @@ export default function PaneScreen({
             <PaneSnapshot
               screen={session.screens[pane.id] ?? kept}
               terminal={terminal}
-              scale={PANE_TEXT_SCALE}
+              scale={scale}
               text={TILE_TEXT}
             />
           </ZStack>

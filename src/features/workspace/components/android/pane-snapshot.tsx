@@ -46,7 +46,7 @@ export function PaneSnapshot({
     screen?.rows.flatMap((row, at) => [
       at === 0 ? LEFT_TO_RIGHT : `\n${LEFT_TO_RIGHT}`,
       ...row.map((run, index) => {
-        const { foreground, background: fill } = runColors(run, terminal, true);
+        const { foreground, background: fill } = runColors(run, terminal);
         return (
           <Text
             key={`${at}/${index}`}

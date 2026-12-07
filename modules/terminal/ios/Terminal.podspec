@@ -1,7 +1,7 @@
 Pod::Spec.new do |s|
   s.name           = 'Terminal'
   s.version        = '0.0.0'
-  s.summary        = "A Pane's live terminal, drawn and typed into natively"
+  s.summary        = "A Pane's live terminal, drawn and typed into natively, and its snapshot"
   s.license        = 'GPL-3.0-or-later'
   s.author         = 'SpaceTerm'
   s.homepage       = 'https://github.com/sadiksaifi/spaceterm-mobile'
@@ -15,6 +15,8 @@ Pod::Spec.new do |s|
   s.dependency 'KeyRow'
   # The Pane's connection, its screens and what each key sends are libspaceterm's.
   s.dependency 'Libspaceterm'
+  # A Pane's snapshot is a SwiftUI view among @expo/ui's.
+  s.dependency 'ExpoUI'
 
   s.source_files = '*.swift'
   s.pod_target_xcconfig = {

@@ -61,33 +61,40 @@ export function LiveTerminal({
   const controls = useMenuControls(paneId, terminal);
   return (
     <>
-      <Terminal
-        // A Pane of its own: another Pane's held modifiers and keyboard do not carry over.
-        key={`terminal/${paneId}`}
-        ref={terminal}
+      {/* TalkBack reads the cover alone, not the terminal it covers. */}
+      <View
         style={StyleSheet.absoluteFill}
-        machineId={session.machineId}
-        workspaceId={session.workspaceId}
-        paneId={paneId}
-        colors={colors}
-        fontSize={fontSize}
-        inset={{ horizontal: SIDE, vertical: GAP, top, bottom, lead: GAP }}
-        headerColor={typeof header === "string" ? header : undefined}
-        active={active && cover.shown === null}
-        keyboardLabel={copy.showKeyboard}
-        cursorLabel={copy.cursor}
-        pasteText={copy.pasteAlert}
-        pasteTooLargeText={copy.pasteTooLargeAlert}
-        clipboardReadText={copy.clipboardReadAlert}
-        clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
-        openLinkTitle={copy.openLink}
-        onState={(event) => {
-          cover.onState(event);
-          controls.onState(event);
-        }}
-        onUnsent={cover.onUnsent}
-        onPasteboard={controls.onPasteboard}
-      />
+        collapsable={false}
+        importantForAccessibility={cover.shown === null ? "auto" : "no-hide-descendants"}
+      >
+        <Terminal
+          // A Pane of its own: another Pane's held modifiers and keyboard do not carry over.
+          key={`terminal/${paneId}`}
+          ref={terminal}
+          style={StyleSheet.absoluteFill}
+          machineId={session.machineId}
+          workspaceId={session.workspaceId}
+          paneId={paneId}
+          colors={colors}
+          fontSize={fontSize}
+          inset={{ horizontal: SIDE, vertical: GAP, top, bottom, lead: GAP }}
+          headerColor={typeof header === "string" ? header : undefined}
+          active={active && cover.shown === null}
+          keyboardLabel={copy.showKeyboard}
+          cursorLabel={copy.cursor}
+          pasteText={copy.pasteAlert}
+          pasteTooLargeText={copy.pasteTooLargeAlert}
+          clipboardReadText={copy.clipboardReadAlert}
+          clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
+          openLinkTitle={copy.openLink}
+          onState={(event) => {
+            cover.onState(event);
+            controls.onState(event);
+          }}
+          onUnsent={cover.onUnsent}
+          onPasteboard={controls.onPasteboard}
+        />
+      </View>
       {cover.shown !== null && (
         <Cover
           cover={cover.shown}

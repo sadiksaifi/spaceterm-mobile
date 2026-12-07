@@ -367,21 +367,24 @@ impl PaneTerminal {
     }
 
     /// A swipe of `rows` for the program that asked for the wheel, positive toward older rows,
-    /// with the finger at `column` and `row`, in cells from the grid's top-left. Like a touch,
-    /// it goes nowhere unless the terminal is live, and the platform sends neither while it shows
-    /// a screen from before.
-    pub fn swipe(&self, rows: i32, phase: SwipePhase, column: f32, row: f32) {
+    /// with the finger at `column` and `row`, in cells from the grid's top-left, on a screen of
+    /// `claim`. Like a touch, it goes nowhere unless the terminal is live in that claim.
+    pub fn swipe(&self, claim: u64, rows: i32, phase: SwipePhase, column: f32, row: f32) {
         self.shared
             .inbox
-            .push(Event::Swipe(rows, phase, (column, row)));
+            .push(Event::Swipe(claim, rows, phase, (column, row)));
     }
 
     /// A touch at `column` and `row`, in cells from the grid's top-left, for the program while it
     /// tracks the mouse: the finger coming down, moving or lifting, as the left button's press,
     /// motion and release, as Desktop's pointer is. A touch pressed while the program did not
-    /// track the mouse sends nothing, and so does one while the terminal is not live.
-    pub fn pointer(&self, phase: PointerPhase, column: f32, row: f32) {
-        self.shared.inbox.push(Event::Pointer(phase, (column, row)));
+    /// track the mouse sends nothing. `claim` is the `TerminalScreen::claim` of the screen the
+    /// touch was on: a touch goes nowhere unless the terminal is live in that claim, as a screen
+    /// left from an earlier one may not be what the Session shows now.
+    pub fn pointer(&self, claim: u64, phase: PointerPhase, column: f32, row: f32) {
+        self.shared
+            .inbox
+            .push(Event::Pointer(claim, phase, (column, row)));
     }
 
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
@@ -700,6 +703,7 @@ pub(crate) fn open(
             asks: 0,
             screen: None,
             state: TerminalState::Connecting,
+            claim: 0,
             scroll: None,
             window: None,
             copy: None,
@@ -778,6 +782,8 @@ struct View {
     asks: u64,
     screen: Option<TerminalScreen>,
     state: TerminalState,
+    /// The claim whose Session the screens show: the last one a frame came on.
+    claim: u64,
     /// The latest scroll the worker has yet to make: the line and its serial.
     scroll: Option<(u64, u64)>,
     /// The rows of `screen`'s lines.
@@ -1034,8 +1040,9 @@ enum Event {
         ChunkRequest,
         Option<Result<images::Chunk, images::Error>>,
     ),
-    Swipe(i32, SwipePhase, (f32, f32)),
-    Pointer(PointerPhase, (f32, f32)),
+    /// A gesture made on a screen of the claim it names.
+    Swipe(u64, i32, SwipePhase, (f32, f32)),
+    Pointer(u64, PointerPhase, (f32, f32)),
     /// The platform moved the view: see `View::scroll`.
     Scroll,
     /// The platform copies: see `View::copy`.
@@ -1480,22 +1487,22 @@ fn live(
                 }
                 continue;
             }
-            // A gesture queued while the claim before went is for the screen it left, which this
-            // channel's Session may not show: until its own screen, gestures go nowhere, as
-            // typing does.
-            Some(Event::Swipe(..) | Event::Pointer(..))
-                if shared.lock().state != TerminalState::Live =>
+            // A gesture made on a screen of another claim, as one left while the terminal
+            // reconnected, is for a Session this channel's may not be: it goes nowhere, as typing
+            // does until the channel's own screen.
+            Some(Event::Swipe(on, ..) | Event::Pointer(on, ..))
+                if on != claim || shared.lock().state != TerminalState::Live =>
             {
                 continue;
             }
-            Some(Event::Swipe(rows, phase, at)) => {
+            Some(Event::Swipe(_, rows, phase, at)) => {
                 match reading.swipe(rows, phase, at) {
                     Some(wheel) => input(shared, &channel, InputEvent::Wheel(wheel)),
                     None => activate(),
                 }
                 continue;
             }
-            Some(Event::Pointer(phase, at)) => {
+            Some(Event::Pointer(_, phase, at)) => {
                 if let Some(pointer) = reading.pointer(phase, at) {
                     input(shared, &channel, InputEvent::Pointer(pointer));
                 }
@@ -1594,6 +1601,8 @@ fn live(
                     decoded.modes.alternate_screen,
                 );
                 let screen = reading.frame(decoded);
+                // The screens from here on show this claim's Session.
+                shared.lock().claim = claim;
                 // Each frame confirms the predictions it echoes and drops the rest it proves wrong.
                 let overlay = {
                     let mut view = shared.lock();
@@ -1752,6 +1761,7 @@ fn show(shared: &Shared, reading: &mut Reading, graphics: &Graphics) {
     screen.images = graphics.placements(screen.first, last);
     {
         let mut view = shared.lock();
+        screen.claim = view.claim;
         view.screen = Some(screen);
         view.window = Some(window);
     }

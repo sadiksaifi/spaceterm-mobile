@@ -50,6 +50,9 @@ pub struct TerminalScreen {
     /// The images on `lines`, in the order they draw within their layer. One may start above the
     /// first line or end below the last.
     pub images: Vec<TerminalImage>,
+    /// Names the claim of the Pane whose Session the screen shows. A gesture made on the screen
+    /// names it, so it reaches no other Session: see `PaneTerminal::pointer`.
+    pub claim: u64,
 }
 
 /// What Terminal Find found, as Desktop finds it: in the history this device has read and the
@@ -728,6 +731,7 @@ impl Reading {
             mouse_tracking,
             find,
             images: Vec::new(),
+            claim: 0,
         };
         Some((screen, window))
     }

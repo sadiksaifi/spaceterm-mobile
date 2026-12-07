@@ -284,14 +284,14 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     selection.onTakesTap = { syncBack() }
     swipe.rowHeight = { canvas.rowHeight }
     swipe.onRows = rows@{ rows, phase, x, y ->
-      if (!showsLive) return@rows
+      val claim = shownClaim ?: return@rows
       val (column, row) = canvas.cell(x, y)
-      terminal?.swipe(rows, phase, column, row)
+      terminal?.swipe(claim, rows, phase, column, row)
     }
     touch.onPointer = pointer@{ phase, x, y ->
-      if (!showsLive) return@pointer
+      val claim = shownClaim ?: return@pointer
       val (column, row) = canvas.cell(x, y)
-      terminal?.pointer(phase, column, row)
+      terminal?.pointer(claim, phase, column, row)
     }
     touch.onTouch = { terminal?.touched() }
     touch.onTake = { parent?.requestDisallowInterceptTouchEvent(true) }
@@ -320,11 +320,12 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 
   /**
-   * Whether the screen shown is the live one. A screen left from before, as while the terminal
-   * reconnects, may not be what the Session shows next, so a gesture on it goes nowhere.
+   * The claim of the screen shown while it is live, which a gesture on it names. A screen left
+   * from before, as while the terminal reconnects, may not be what the Session shows next, so a
+   * gesture on it goes nowhere, and the terminal sends none named for a claim that went.
    */
-  private val showsLive: Boolean
-    get() = told == TerminalState.Live
+  private val shownClaim: ULong?
+    get() = canvas.screen?.claim?.takeIf { told == TerminalState.Live }
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
     val width = right - left
@@ -672,6 +673,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private fun show(read: Long, screen: TerminalScreen?) {
     val terminal = terminal
     shownRead = read
+    // Output waiting to be read aloud from a claim that went is not read over its next, even
+    // where no screen of the reconnect between them showed.
+    val claim = screen?.claim
+    if (claim != null && claim != canvas.screen?.claim) dropAnnouncement()
     canvas.show(screen)
     scroll.show(screen)
     selection.show(screen)

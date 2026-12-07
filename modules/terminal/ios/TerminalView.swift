@@ -251,9 +251,9 @@ final class TerminalView: ExpoView {
     findBar.onClose = { [weak self] in self?.closeFind() }
     swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
-      guard let self, showsLive else { return }
+      guard let self, let claim = shownClaim else { return }
       let cell = canvas.cell(at: convert(point, to: canvas))
-      terminal?.swipe(rows: rows, phase: phase, column: cell.column, row: cell.row)
+      terminal?.swipe(claim: claim, rows: rows, phase: phase, column: cell.column, row: cell.row)
     }
     swipe.onTap = { [weak self] point in
       guard let self, !tapTaken else { return }
@@ -383,16 +383,17 @@ final class TerminalView: ExpoView {
   }
 
   /**
-   * Whether the screen shown is the live one. A screen left from before, as while the terminal
-   * reconnects, may not be what the Session shows next, so a gesture on it goes nowhere.
+   * The claim of the screen shown while it is live, which a gesture on it names. A screen left
+   * from before, as while the terminal reconnects, may not be what the Session shows next, so a
+   * gesture on it goes nowhere, and the terminal sends none named for a claim that went.
    */
-  private var showsLive: Bool { told == .live }
+  private var shownClaim: UInt64? { told == .live ? canvas.screen?.claim : nil }
 
   /** Sends the program a touch at `point`, in the view's coordinates, as its mouse. */
   private func pointer(_ phase: PointerPhase, at point: CGPoint) {
-    guard showsLive else { return }
+    guard let claim = shownClaim else { return }
     let cell = canvas.cell(at: convert(point, to: canvas))
-    terminal?.pointer(phase: phase, column: cell.column, row: cell.row)
+    terminal?.pointer(claim: claim, phase: phase, column: cell.column, row: cell.row)
   }
 
   /** Tells whether the pasteboard has text, without reading it, when that changed. */
@@ -601,6 +602,9 @@ final class TerminalView: ExpoView {
   /** Draws the terminal's latest screen. */
   fileprivate func refresh() {
     let screen = terminal?.screen()
+    // Output waiting to be read aloud from a claim that went is not read over its next, even
+    // where no screen of the reconnect between them showed.
+    if let claim = screen?.claim, claim != canvas.screen?.claim { dropAnnouncement() }
     canvas.show(screen)
     selection.show(screen)
     scroll.show(screen)

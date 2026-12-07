@@ -4,6 +4,24 @@ import UIKit
 struct Pill: Record {
   @Field var key: String = ""
   @Field var name: String = ""
+  @Field var progress: PillProgress?
+  @Field var status: String = ""
+}
+
+/** A pill's progress as JavaScript gives it. */
+struct PillProgress: Record {
+  @Field var kind: String = ""
+  @Field var percent: Double = 0
+
+  var mark: PillBar.Progress? {
+    switch kind {
+    case "busy": return .busy(CGFloat(percent / 100))
+    case "indeterminate": return .indeterminate
+    case "error": return .error
+    case "paused": return .paused
+    default: return nil
+    }
+  }
 }
 
 /** A round glass button beside the pills. */

@@ -14,6 +14,9 @@ private let shared: Machines = {
   )
 }()
 
+/// The one `Machines`, for the native views that use it directly, such as a Pane's terminal.
+public var sharedMachines: Machines { shared }
+
 /// Workspace edits run concurrently; libspaceterm runs one per Machine at a time.
 private let edits = DispatchQueue(
   label: "libspaceterm.edits", qos: .userInitiated, attributes: .concurrent)
@@ -373,6 +376,7 @@ private func paneScreen(_ screen: PaneScreen) -> [String: Any] {
   [
     "pane": screen.pane,
     "session": paneSession(screen.session),
+    "columns": Int(screen.columns),
     "rows": screen.rows.map { $0.map(screenRun) },
   ]
 }
@@ -388,15 +392,28 @@ private func paneSession(_ session: PaneSession) -> String {
 private func screenRun(_ run: ScreenRun) -> [String: Any] {
   [
     "text": run.text,
+    "cells": run.cells.map(Int.init),
     "foreground": runColor(run.foreground),
     "background": runColor(run.background),
     "inverse": run.inverse,
     "bold": run.bold,
     "faint": run.faint,
     "italic": run.italic,
-    "underline": run.underline,
+    "underline": run.underline.map(runUnderline) as Any? ?? NSNull(),
+    "underlineColor": runColor(run.underlineColor),
+    "overline": run.overline,
     "strikethrough": run.strikethrough,
   ]
+}
+
+private func runUnderline(_ underline: RunUnderline) -> String {
+  switch underline {
+  case .single: "single"
+  case .double: "double"
+  case .curly: "curly"
+  case .dotted: "dotted"
+  case .dashed: "dashed"
+  }
 }
 
 /// `#rrggbb` as a string, a palette entry as its index, the terminal's own color as null.
@@ -415,8 +432,20 @@ private func pane(_ pane: PaneSummary) -> [String: Any] {
     "source": pane.source as Any? ?? NSNull(),
     "side": side(pane.side),
     "running": pane.running,
+    "progress": progress(pane.progress),
     "seen": pane.seen,
   ]
+}
+
+/// The work a Pane's program reports, null for none.
+private func progress(_ progress: PaneProgress) -> Any {
+  switch progress {
+  case .none: return NSNull()
+  case .busy(let percent): return ["kind": "busy", "percent": Int(percent)]
+  case .indeterminate: return ["kind": "indeterminate"]
+  case .error(let percent): return ["kind": "error", "percent": Int(percent)]
+  case .paused(let percent): return ["kind": "paused", "percent": Int(percent)]
+  }
 }
 
 private func side(_ side: PaneSide) -> String {

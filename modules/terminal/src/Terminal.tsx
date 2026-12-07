@@ -1,0 +1,110 @@
+import { requireNativeView } from "expo";
+import type { Ref } from "react";
+import type { NativeSyntheticEvent, ViewProps } from "react-native";
+
+/** The Terminal Theme, as `#rrggbb`: the 8 normal and 8 bright ANSI colors. */
+export type TerminalColors = {
+  background: string;
+  foreground: string;
+  cursor: string;
+  normal: readonly string[];
+  bright: readonly string[];
+};
+
+/** What ended a Pane's Terminal Session, in the bounded facts the Machine sends. */
+export type SessionEnded =
+  | { kind: "exited"; code: number }
+  | { kind: "signaled" }
+  | { kind: "end-all-sessions" };
+
+/** Where the Pane's Terminal Session is, as the terminal last found it. */
+export type TerminalState =
+  /** Claiming the Pane, or waiting for its Machine. A screen shown before stays; typing goes nowhere. */
+  | { state: "connecting" }
+  | { state: "live" }
+  /** No shell starts until `start`. `cause` is absent where the Machine gave none. */
+  | { state: "ended"; cause?: SessionEnded }
+  /** The shell cannot start in the Pane's directory. `start` tries it again. */
+  | { state: "directory-unavailable" }
+  /** `start` asked the Machine for a shell, which it has yet to show. */
+  | { state: "starting" }
+  | { state: "closed" };
+
+/** What the terminal does on request, through its ref. */
+export type TerminalHandle = {
+  /** Starts a fresh shell in a Pane whose Session ended, or tries its directory again. */
+  start(): Promise<void>;
+  /** Claims the Pane again now while connecting. It never starts a shell. */
+  retry(): Promise<void>;
+  /**
+   * Pastes the pasteboard's text as Command-V does, asking first for a paste that could run
+   * commands. Reading the pasteboard may ask the person to allow it.
+   */
+  paste(): Promise<void>;
+  /** Opens Terminal Find over the terminal, with the keyboard up for its query. */
+  find(): Promise<void>;
+};
+
+export type TerminalProps = Pick<ViewProps, "style"> & {
+  machineId: string;
+  workspaceId: string;
+  paneId: string;
+  colors: TerminalColors;
+  /** In points. */
+  fontSize: number;
+  /**
+   * Where the grid lies, in points: `top` and `bottom` are what the bars over the view cover, and
+   * the grid lies `lead` below the header, less above it, `vertical` above the bar and clear of the
+   * keyboard, and `horizontal` in from the sides. The lines run on under the bars, and fade out
+   * above the grid's top.
+   */
+  inset: { horizontal: number; vertical: number; top: number; bottom: number; lead: number };
+  /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
+  active: boolean;
+  /** What VoiceOver says for raising the keyboard. */
+  keyboardLabel: string;
+  /** What VoiceOver says of the line the cursor is on, after the line's text. */
+  cursorLabel: string;
+  /**
+   * The words of the alert before a paste that could run commands: `lines` explains a paste of
+   * several lines, `risky` one that can change how the terminal behaves too.
+   */
+  pasteText: { title: string; lines: string; risky: string; confirm: string; cancel: string };
+  /**
+   * The words of the alert that tells a paste was larger than the Machine takes at once, so
+   * nothing was sent. `{limit}` in `message` stands for that size.
+   */
+  pasteTooLargeText: { title: string; message: string; ok: string };
+  /**
+   * What programs may do with the pasteboard: put text there, and read it. Reading it may ask the
+   * person to allow it.
+   */
+  clipboard: { writes: boolean; reads: boolean };
+  /**
+   * The words of the alert that tells, once, why programs' reads of the pasteboard are refused:
+   * the system asked the person first, which outlasts the time the Machine waits. `settings`
+   * opens the app's settings.
+   */
+  clipboardReadText: { title: string; message: string; settings: string; ok: string };
+  /** What the edit menu calls Open Link, which a Selection made on a link offers. */
+  openLinkTitle: string;
+  /** Each change of where the Pane's Terminal Session is, starting with the first. */
+  onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
+  /**
+   * Something typed went nowhere, as the terminal was not live, the connection could not take it,
+   * or the Machine refused it as it restarts. `onState` has told the state it left first.
+   */
+  onUnsent?: () => void;
+  /** Whether the pasteboard has text to paste, once shown and each time that changes. */
+  onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
+  /** Open Link on a link to `url`, a web address. */
+  onOpenLink?: (event: NativeSyntheticEvent<{ url: string }>) => void;
+  ref?: Ref<TerminalHandle>;
+};
+
+/**
+ * iOS only. A Pane's live terminal, drawn and typed into natively: the screens, the keys and the
+ * connection never pass through JavaScript. It draws nothing until the Pane's first screen
+ * arrives, nor once the Pane has no Terminal Session, so what is behind it shows then.
+ */
+export const Terminal = requireNativeView<TerminalProps>("SpaceTermTerminal");

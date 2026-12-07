@@ -5,8 +5,8 @@ import { EdgeSwipe, type EdgeSwipeEvent } from "@/modules/edge-swipe";
 
 import { HeaderInset } from "./frame-model";
 import type PaneSwipeContract from "./pane-swipe";
-import { PANE_TEXT_SCALE } from "./snapshot";
-import { useTerminalColors } from "./terminal";
+import { pageCorner, paneTextScale, TILE_TEXT } from "./snapshot";
+import { useTerminalColors, useTerminalFontSize } from "./terminal";
 
 /**
  * The screen lands on its Pane's tile as the system's zoom out lands it: the page from under the
@@ -25,13 +25,14 @@ export default function PaneSwipe({
 }) {
   const header = use(HeaderInset);
   const terminal = useTerminalColors();
+  const scale = paneTextScale(useTerminalFontSize());
   return (
     <EdgeSwipe
       style={styles.fill}
       edge={edge ?? undefined}
       target={pane}
-      anchor={header}
-      scale={PANE_TEXT_SCALE}
+      anchor={pageCorner(header, TILE_TEXT, scale)}
+      scale={scale}
       fill={terminal.background}
       onSwipe={({ nativeEvent }) => onSwipe(nativeEvent)}
     >

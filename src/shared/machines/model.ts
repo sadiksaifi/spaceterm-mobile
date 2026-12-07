@@ -55,9 +55,19 @@ export type Pane = {
   side: PaneSide;
   /** Closing the Pane would end work the Machine sees, so it asks first. */
   running: boolean;
+  /** The work its program reports, as SpaceTerm Desktop shows it. Absent while it reports none. */
+  progress?: PaneProgress;
   /** Opaque. Changes whenever what Close Pane ends changes. Absent in the mock. */
   revision?: string;
 };
+
+/**
+ * The work a Pane's program reports, by OSC 9;4 or by animating its title. `percent` runs from 0
+ * to 100. Busy work says how far it has come; indeterminate work does not.
+ */
+export type PaneProgress =
+  | { kind: "busy" | "error" | "paused"; percent: number }
+  | { kind: "indeterminate" };
 
 export type Tab = {
   id: string;
@@ -78,6 +88,11 @@ export type PaneSession = "live" | "not-started" | "ended";
 /** A Pane's last screen, top-left first, cropped to what the Machine sends. */
 export type PaneScreen = {
   session: PaneSession;
+  /**
+   * The columns the Machine sent, at most the screen's: a run's background out to the last one
+   * reaches the screen's edge unless the screen is wider. 0 with no screen.
+   */
+  columns: number;
   /** A row with no runs is blank. */
   rows: readonly (readonly ScreenRun[])[];
 };
@@ -92,6 +107,11 @@ export type RunColor = string | number;
 /** Consecutive cells drawn alike. `null` is the Terminal Theme's own color. */
 export type ScreenRun = {
   text: string;
+  /**
+   * The length in bytes of each cell's text, a wide cell followed by an empty one. Empty when each
+   * character fills one cell.
+   */
+  cells: readonly number[];
   foreground: RunColor | null;
   background: RunColor | null;
   /** Foreground and background trade places. */
@@ -99,7 +119,10 @@ export type ScreenRun = {
   bold: boolean;
   faint: boolean;
   italic: boolean;
-  underline: boolean;
+  underline: "single" | "double" | "curly" | "dotted" | "dashed" | null;
+  /** `null` is the text's color. */
+  underlineColor: RunColor | null;
+  overline: boolean;
   strikethrough: boolean;
 };
 

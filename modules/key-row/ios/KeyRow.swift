@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 /**
  * The row over the system keyboard: a round glass button, the keys in a glass capsule that
  * scrolls, then the stick and Hide Keyboard in a capsule of their own. Each key is sent through
- * `keys`, which holds the modifiers between keys, and its bytes go to `send`.
+ * `keys`, which holds the modifiers between keys, and what it types goes to `send`.
  */
 final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   /** The capsules' height, as the pill bar's, and the space between them. */
@@ -32,7 +32,7 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   private static let repeatEvery: TimeInterval = 1.0 / 12
 
   private let keys: KeyInput
-  private let send: (Data) -> Void
+  private let send: (Typed) -> Void
   /** The stick's and Hide Keyboard's capsule, which the stick's lens lifts out of when touched. */
   private let controls = UIVisualEffectView(effect: UIGlassEffect())
   private let hide = UIButton(configuration: .plain())
@@ -66,7 +66,7 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   /** Counts the times the row left the screen, so a paste that loaded after does not go. */
   private var shown = 0
 
-  init(keys: KeyInput, send: @escaping (Data) -> Void, hide onHide: @escaping () -> Void) {
+  init(keys: KeyInput, send: @escaping (Typed) -> Void, hide onHide: @escaping () -> Void) {
     self.keys = keys
     self.send = send
     super.init(frame: CGRect(x: 0, y: 0, width: 0, height: Self.height + Self.below))

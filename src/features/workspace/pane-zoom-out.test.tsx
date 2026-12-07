@@ -138,7 +138,10 @@ jest.mock(
     ),
 );
 jest.mock("./components/ios/pane-snapshot", () => ({ PaneSnapshot: () => null }));
-jest.mock("./terminal", () => ({ useTerminalColors: () => ({ background: "#fff" }) }));
+jest.mock("./terminal", () => ({
+  useTerminalColors: () => ({ background: "#fff" }),
+  useTerminalFontSize: () => 13,
+}));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
   default: { getItemSync: () => null, setItem: async () => {} },

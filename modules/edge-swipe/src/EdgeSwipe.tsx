@@ -15,14 +15,14 @@ export type EdgeSwipeEvent = { phase: "start" } | { phase: "end"; held: boolean;
  * which takes the screen the view is in back to the one under it. With no `edge` it takes no
  * swipe. The view moves the screen itself, natively: a picture of the screen follows the finger,
  * then shrinks into the `EdgeSwipeTarget` named `target`, or fades with none on screen, or springs
- * back when the swipe is let go short. The part of the screen from `anchor` points down, at one
- * `scale`th of its size, lands on the target, over `fill` where the target is larger. iOS only.
+ * back when the swipe is let go short. The part of the screen from `anchor`, its top-left corner in
+ * points, at one `scale`th of its size, lands on the target, over `fill` where the target is larger. iOS only.
  */
 export const EdgeSwipe = requireNativeView<
   ViewProps & {
     edge?: number;
     target?: string;
-    anchor?: number;
+    anchor?: { x: number; y: number };
     scale?: number;
     fill?: ColorValue;
     onSwipe?: (event: { nativeEvent: EdgeSwipeEvent }) => void;

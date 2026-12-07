@@ -29,6 +29,8 @@ export default function PaneScreen({
   session: WorkspaceSession;
   pane: Pane;
   kept?: Screen;
+  /** Android has no live terminal yet. */
+  live?: boolean;
   keys?: boolean;
 }) {
   const terminal = useTerminalColors();

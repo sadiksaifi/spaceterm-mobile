@@ -1,6 +1,13 @@
-import type { PaneSession, WorktreeRemovalFailure } from "@/shared/machines/model";
+import type { SessionEnded } from "@/modules/terminal";
+import type {
+  PaneProgress,
+  PaneSession,
+  Workspace,
+  WorktreeRemovalFailure,
+} from "@/shared/machines/model";
 import { cased } from "@/shared/text";
 
+import type { TerminalCover } from "./terminal-state";
 import type { RemovalAlert } from "./use-remove-worktree";
 import type { TabAlert, TabFailure } from "./use-tab-commands";
 
@@ -22,6 +29,38 @@ export const text = {
   cancelSplit: cased("Cancel Split", "Cancel split"),
   zoomOut: cased("Zoom Out", "Zoom out"),
   showKeyboard: "Show keyboard",
+  /** What VoiceOver says of the terminal's line with the cursor on it. */
+  cursor: "Cursor",
+  paste: "Paste",
+  find: "Find",
+  openLink: cased("Open Link", "Open link"),
+  /** What VoiceOver says of the work a Tab's program reports, in SpaceTerm Desktop's words. */
+  progress: (progress: PaneProgress) =>
+    progress.kind === "indeterminate"
+      ? "In progress"
+      : `${{ busy: "Busy", error: "Error", paused: "Paused" }[progress.kind]}, ${progress.percent}%`,
+  /** Before a paste that could run commands goes to the terminal. */
+  pasteAlert: {
+    title: cased("Paste Text?", "Paste text?"),
+    lines: "Pasting multiple lines may run commands.",
+    risky: "Pasting this text can change how the terminal behaves or run commands.",
+    confirm: "Paste",
+    cancel: "Cancel",
+  },
+  /** A paste larger than the Machine takes at once, which sends nothing. */
+  pasteTooLargeAlert: {
+    title: cased("Can’t Paste Text", "Can’t paste text"),
+    message: "Paste up to {limit} at a time.",
+    ok: "OK",
+  },
+  /** Once programs' reads of the clipboard are refused, as the system asks before each one. */
+  clipboardReadAlert: {
+    title: cased("Clipboard Not Shared", "Clipboard not shared"),
+    message:
+      "A program asked to read the clipboard. To let programs read it, set Paste from Other Apps to Allow in SpaceTerm’s settings.",
+    settings: "Settings",
+    ok: "OK",
+  },
   workspaces: "Workspaces",
   newWorkspace: "New Workspace",
   cancelSearch: cased("Cancel Search", "Cancel search"),
@@ -42,6 +81,52 @@ export function sessionText(session: PaneSession): string | null {
     return cased("Terminal Session Not Started", "Terminal Session not started");
   }
   return session === "ended" ? cased("Terminal Session Ended", "Terminal Session ended") : null;
+}
+
+/**
+ * What a Pane's page says in place of its terminal, and its action: why the Pane has no shell, or
+ * that its terminal is connecting. `missing` is what of the Workspace's directory is gone.
+ */
+export function coverText(
+  cover: TerminalCover,
+  missing: Workspace["missing"],
+): { title: string; body?: string; action: string } {
+  switch (cover.kind) {
+    case "ended":
+      return {
+        title: cased("Terminal Session Ended", "Terminal Session ended"),
+        body: endedText(cover.cause),
+        action: "Start Terminal Session",
+      };
+    case "directory-unavailable":
+      return missing === "worktree"
+        ? {
+            title: cased("Worktree Missing", "Worktree missing"),
+            body: "Restore it with Git and choose Try Again.",
+            action: text.tryAgain,
+          }
+        : {
+            title: cased("Directory Unavailable", "Directory unavailable"),
+            body: "Restore access and choose Try Again.",
+            action: text.tryAgain,
+          };
+    case "connecting":
+      return { title: cover.again ? "Reconnecting…" : "Connecting…", action: text.tryAgain };
+  }
+}
+
+/** What ended a Session, in the Machine's bounded facts only. */
+function endedText(cause: SessionEnded | null): string {
+  switch (cause?.kind) {
+    case "exited":
+      return `The shell exited with code ${cause.code}.`;
+    case "signaled":
+      return "A signal ended the shell.";
+    case "end-all-sessions":
+      return "End All Sessions ended this Pane’s Terminal Session and cleared its output.";
+    case undefined:
+      return "This Terminal Session is no longer available.";
+  }
 }
 
 /**

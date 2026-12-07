@@ -1,8 +1,13 @@
 //! A Pane's visible terminal text as its card draws it, read from the Machine without a channel.
 use crate::record_file::hex;
+use crate::terminal::draw::{Painter, TerminalLine};
+use crate::terminal::{TerminalStyle, presentation};
 use spaceterm_protocol::pane::Color;
 use spaceterm_protocol::protocol::preview::{PanePreview, Screen, State};
-use spaceterm_protocol::protocol::screen::{Row, Run, StyleRef, flags};
+use spaceterm_protocol::protocol::screen::{Cells, Colors, Row, Run, StyleRef, flags};
+use spaceterm_terminal_client::render::{
+    self, Cell, CellStyle, ColorSource, Underline as CellUnderline,
+};
 
 /// The last screen of a Pane, top-left first, cropped to the rows and columns the Machine sends.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -11,6 +16,9 @@ pub struct PaneScreen {
     pub pane: String,
     /// Where the Pane's Terminal Session is, which says why a screen is blank.
     pub session: PaneSession,
+    /// The columns the Machine sends, at most the screen's: a background out to the last one
+    /// reaches the screen's right edge unless the screen is wider. 0 with no screen.
+    pub columns: u16,
     /// Each row's runs. A row with no runs is blank.
     pub rows: Vec<Vec<ScreenRun>>,
 }
@@ -30,6 +38,9 @@ pub enum PaneSession {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ScreenRun {
     pub text: String,
+    /// The length in bytes of each cell's text, a wide cell followed by an empty one, as the
+    /// Machine sends them. Empty when each character of `text` fills one cell.
+    pub cells: Vec<u16>,
     pub foreground: Option<RunColor>,
     pub background: Option<RunColor>,
     /// Foreground and background trade places, as the cell or the whole screen asks.
@@ -37,8 +48,21 @@ pub struct ScreenRun {
     pub bold: bool,
     pub faint: bool,
     pub italic: bool,
-    pub underline: bool,
+    pub underline: Option<RunUnderline>,
+    /// `None` is the text's color.
+    pub underline_color: Option<RunColor>,
+    pub overline: bool,
     pub strikethrough: bool,
+}
+
+/// An underline as the program chose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RunUnderline {
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
 }
 
 /// A run's color. A Machine before work 1.7 resolves palette entries itself, so only RGB arrives.
@@ -50,6 +74,59 @@ pub enum RunColor {
     Palette { index: u8 },
 }
 
+/// A Pane's last screen as the live terminal draws its lines: what every cell without a background
+/// of its own shows, and each row's line. Colors are `0xRRGGBBAA`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DrawnScreen {
+    pub background: u32,
+    pub lines: Vec<TerminalLine>,
+}
+
+/// `rows`, a `PaneScreen`'s, drawn as the live terminal draws its lines in `style`, this device's
+/// Terminal Theme: palette entries past the theme's 16 are xterm's.
+#[uniffi::export]
+pub fn draw_screen(rows: Vec<Vec<ScreenRun>>, style: TerminalStyle) -> DrawnScreen {
+    let theme = presentation(&style);
+    let mut palette: Vec<[u8; 3]> = (0..=255).map(xterm).collect();
+    palette[..16].copy_from_slice(&theme.palette);
+    let colors = Colors {
+        foreground: theme.foreground,
+        background: theme.background,
+        cursor: theme.cursor,
+        cursor_text: theme.background,
+        palette,
+        foreground_overridden: false,
+        background_overridden: false,
+        cursor_overridden: false,
+        palette_overrides: [0; 4],
+    };
+    // A reversed screen arrives with each run's `inverse` flipped already.
+    let painter = Painter::new(&colors, false, &theme);
+    let mut cells = Vec::new();
+    let lines = rows
+        .iter()
+        .map(|row| {
+            cells.clear();
+            for run in row {
+                let style = cell_style(run);
+                for text in run_cells(run) {
+                    cells.push(Cell {
+                        text,
+                        style,
+                        spacer_tail: text.is_empty(),
+                        ..Cell::default()
+                    });
+                }
+            }
+            painter.cells_line(&cells)
+        })
+        .collect();
+    DrawnScreen {
+        background: painter.background(),
+        lines,
+    }
+}
+
 /// The screens among `previews`. A Pane that has not started, or whose ended screen the Machine
 /// discarded, shows a blank screen. A Pane whose screen did not arrive in time, or that is gone,
 /// has none, so its card keeps the last one.
@@ -57,19 +134,17 @@ pub(crate) fn screens(previews: Vec<PanePreview>) -> Vec<PaneScreen> {
     previews
         .into_iter()
         .filter_map(|preview| {
-            let (session, rows) = match preview.state {
-                State::Live { screen, .. } => (PaneSession::Live, rows(&screen?)),
-                State::Ended { screen, .. } => (
-                    PaneSession::Ended,
-                    screen.as_ref().map(rows).unwrap_or_default(),
-                ),
-                State::NotStarted => (PaneSession::NotStarted, Vec::new()),
+            let (session, screen) = match preview.state {
+                State::Live { screen, .. } => (PaneSession::Live, Some(screen?)),
+                State::Ended { screen, .. } => (PaneSession::Ended, screen),
+                State::NotStarted => (PaneSession::NotStarted, None),
                 State::Missing => return None,
             };
             Some(PaneScreen {
                 pane: hex(&preview.pane),
                 session,
-                rows,
+                columns: screen.as_ref().map_or(0, |screen| screen.columns),
+                rows: screen.as_ref().map(rows).unwrap_or_default(),
             })
         })
         .collect()
@@ -93,12 +168,23 @@ fn runs(row: &Row, reversed: bool) -> Vec<ScreenRun> {
     for run in &row.runs {
         let next = screen_run(run, reversed);
         match runs.last_mut() {
-            Some(last) if alike(last, &next) => last.text.push_str(&next.text),
+            Some(last) if alike(last, &next) => append(last, next),
             _ => runs.push(next),
         }
     }
     while let Some(last) = runs.last_mut().filter(|last| draws_no_cell(last)) {
-        last.text.truncate(last.text.trim_end_matches(' ').len());
+        let kept = last.text.trim_end_matches(' ').len();
+        if !last.cells.is_empty() {
+            // Whole cells only: a wide cell keeps the empty one after it.
+            let mut length: usize = last.cells.iter().map(|cell| usize::from(*cell)).sum();
+            while length > kept {
+                let Some(cell) = last.cells.pop() else { break };
+                length -= usize::from(cell);
+            }
+            last.text.truncate(length);
+        } else {
+            last.text.truncate(kept);
+        }
         if !last.text.is_empty() {
             break;
         }
@@ -113,33 +199,59 @@ fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
         StyleRef::Default | StyleRef::Id(_) => None,
     };
     let has = |flag: u16| style.is_some_and(|style| style.flags & flag != 0);
-    // Invisible cells keep their width.
-    let text = if has(flags::INVISIBLE) {
-        " ".repeat(run.width())
-    } else {
-        run.text.chars().map(drawable).collect()
+    let (text, cells) = match &run.cells {
+        // Invisible cells keep their width.
+        _ if has(flags::INVISIBLE) => (" ".repeat(run.width()), Vec::new()),
+        Cells::Narrow => (run.text.chars().map(drawable).collect(), Vec::new()),
+        Cells::Explicit(lengths) => {
+            let mut text = String::with_capacity(run.text.len());
+            let mut cells = Vec::with_capacity(lengths.len());
+            let mut at = 0;
+            for length in lengths {
+                let end = at + usize::from(*length);
+                let start = text.len();
+                text.extend(run.text.get(at..end).unwrap_or("").chars().map(drawable));
+                cells.push(u16::try_from(text.len() - start).unwrap_or(u16::MAX));
+                at = end;
+            }
+            (text, cells)
+        }
     };
     ScreenRun {
         text,
+        cells,
         foreground: style.and_then(|style| run_color(style.foreground)),
         background: style.and_then(|style| run_color(style.background)),
         inverse: has(flags::INVERSE) != reversed,
         bold: has(flags::BOLD),
         faint: has(flags::FAINT),
         italic: has(flags::ITALIC),
-        underline: style.is_some_and(|style| style.underline > 0),
+        underline: style.and_then(|style| match style.underline {
+            1 => Some(RunUnderline::Single),
+            2 => Some(RunUnderline::Double),
+            3 => Some(RunUnderline::Curly),
+            4 => Some(RunUnderline::Dotted),
+            5 => Some(RunUnderline::Dashed),
+            _ => None,
+        }),
+        underline_color: style.and_then(|style| run_color(style.underline_color)),
+        overline: has(flags::OVERLINE),
         strikethrough: has(flags::STRIKETHROUGH),
     }
 }
 
-/// Private-use characters, such as a Nerd Font's icons, draw as a box in the device's fonts, so a
-/// space stands in.
+/// Private-use characters, such as a Nerd Font's icons, draw as a box in Android's system font, so
+/// a space stands in. iOS draws snapshots in the terminal's font, which has them.
 fn drawable(character: char) -> char {
     let private = matches!(
         u32::from(character),
         0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
     );
-    if private { ' ' } else { character }
+    if private && !cfg!(target_os = "ios") {
+        ' '
+    } else {
+        character
+    }
 }
 
 fn run_color(color: Color) -> Option<RunColor> {
@@ -153,18 +265,115 @@ fn run_color(color: Color) -> Option<RunColor> {
 }
 
 fn alike(a: &ScreenRun, b: &ScreenRun) -> bool {
-    ScreenRun {
+    let style = |run: &ScreenRun| ScreenRun {
         text: String::new(),
-        ..a.clone()
-    } == ScreenRun {
-        text: String::new(),
-        ..b.clone()
+        cells: Vec::new(),
+        ..run.clone()
+    };
+    style(a) == style(b)
+}
+
+/// Puts `next`'s cells after `last`'s.
+fn append(last: &mut ScreenRun, next: ScreenRun) {
+    if !last.cells.is_empty() || !next.cells.is_empty() {
+        let mut cells = cell_lengths(last);
+        cells.extend(cell_lengths(&next));
+        last.cells = cells;
+    }
+    last.text.push_str(&next.text);
+}
+
+/// The length in bytes of each of `run`'s cells.
+fn cell_lengths(run: &ScreenRun) -> Vec<u16> {
+    if run.cells.is_empty() {
+        run.text
+            .chars()
+            .map(|character| character.len_utf8() as u16)
+            .collect()
+    } else {
+        run.cells.clone()
+    }
+}
+
+/// The text of each of `run`'s cells, empty for the one after a wide cell.
+fn run_cells(run: &ScreenRun) -> impl Iterator<Item = &str> {
+    let text = run.text.as_str();
+    let mut at = 0;
+    let mut cells = run.cells.iter();
+    let narrow = run.cells.is_empty();
+    std::iter::from_fn(move || {
+        let length = if narrow {
+            text[at..].chars().next()?.len_utf8()
+        } else {
+            usize::from(*cells.next()?)
+        };
+        let cell = text.get(at..at + length).unwrap_or("");
+        at = (at + length).min(text.len());
+        Some(cell)
+    })
+}
+
+fn cell_style(run: &ScreenRun) -> CellStyle {
+    let source = |color: &Option<RunColor>| match color {
+        None => ColorSource::Default,
+        Some(RunColor::Palette { index }) => ColorSource::Palette(*index),
+        Some(RunColor::Rgb { hex }) => {
+            let channel = |at: usize| {
+                hex.get(at..at + 2)
+                    .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+                    .unwrap_or(0)
+            };
+            ColorSource::Rgb(render::Color {
+                r: channel(1),
+                g: channel(3),
+                b: channel(5),
+                a: 255,
+            })
+        }
+    };
+    CellStyle {
+        foreground: source(&run.foreground),
+        background: source(&run.background),
+        underline_color: source(&run.underline_color),
+        inverse: run.inverse,
+        bold: run.bold,
+        faint: run.faint,
+        italic: run.italic,
+        blinking: false,
+        invisible: false,
+        underline: match run.underline {
+            None => CellUnderline::None,
+            Some(RunUnderline::Single) => CellUnderline::Single,
+            Some(RunUnderline::Double) => CellUnderline::Double,
+            Some(RunUnderline::Curly) => CellUnderline::Curly,
+            Some(RunUnderline::Dotted) => CellUnderline::Dotted,
+            Some(RunUnderline::Dashed) => CellUnderline::Dashed,
+        },
+        strikethrough: run.strikethrough,
+        overline: run.overline,
+    }
+}
+
+/// Entry `index` of xterm's 256-color palette past its first 16: the 6×6×6 color cube, then grays.
+fn xterm(index: u8) -> [u8; 3] {
+    const CUBE: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
+    match index {
+        0..=15 => [0; 3],
+        16..=231 => {
+            let cube = usize::from(index - 16);
+            [CUBE[cube / 36], CUBE[cube / 6 % 6], CUBE[cube % 6]]
+        }
+        _ => [8 + 10 * (index - 232); 3],
     }
 }
 
 /// A space in this run draws nothing over the terminal's background.
 fn draws_no_cell(run: &ScreenRun) -> bool {
-    run.background.is_none() && !run.inverse && !run.underline && !run.strikethrough
+    run.background.is_none()
+        && !run.inverse
+        && run.underline.is_none()
+        && !run.overline
+        && !run.strikethrough
 }
 
 #[cfg(test)]
@@ -190,13 +399,16 @@ mod tests {
     fn plain(text: &str) -> ScreenRun {
         ScreenRun {
             text: text.to_owned(),
+            cells: Vec::new(),
             foreground: None,
             background: None,
             inverse: false,
             bold: false,
             faint: false,
             italic: false,
-            underline: false,
+            underline: None,
+            underline_color: None,
+            overline: false,
             strikethrough: false,
         }
     }
@@ -252,6 +464,7 @@ mod tests {
             vec![PaneScreen {
                 pane: hex(&[1; 32]),
                 session: PaneSession::Live,
+                columns: 80,
                 rows: vec![
                     vec![
                         ScreenRun {
@@ -266,8 +479,12 @@ mod tests {
                     // Hidden text keeps its cells.
                     vec![plain("  !")],
                     vec![],
-                    // A Nerd Font icon has no glyph on the device.
-                    vec![plain("  main")],
+                    // A Nerd Font icon has no glyph in Android's font.
+                    vec![plain(if cfg!(target_os = "ios") {
+                        "\u{e0a0} main"
+                    } else {
+                        "  main"
+                    })],
                 ],
             }]
         );
@@ -324,6 +541,7 @@ mod tests {
         let blank = |pane: u8, session: PaneSession| PaneScreen {
             pane: hex(&[pane; 32]),
             session,
+            columns: 0,
             rows: Vec::new(),
         };
         assert_eq!(
@@ -351,5 +569,105 @@ mod tests {
             ..plain("a")
         };
         assert_eq!(shown[0].rows, vec![vec![inverted, plain("b")]]);
+    }
+
+    fn live(rows: Vec<Row>) -> Vec<Vec<ScreenRun>> {
+        let shown = screens(vec![PanePreview {
+            pane: [1; 32],
+            state: State::Live {
+                session: [2; 32],
+                screen: Some(screen(rows, false)),
+            },
+        }]);
+        shown.into_iter().next().unwrap().rows
+    }
+
+    /// White on black, ANSI red as pure red.
+    fn style() -> TerminalStyle {
+        let mut palette = vec![0x80_8080; 16];
+        palette[1] = 0xff_0000;
+        TerminalStyle {
+            foreground: 0xff_ffff,
+            background: 0x00_0000,
+            cursor: 0x00_ff00,
+            palette,
+        }
+    }
+
+    #[test]
+    fn a_wide_cell_keeps_its_two_columns_through_merging_and_trimming() {
+        let rows = live(vec![row(
+            0,
+            vec![
+                run("a", StyleRef::Default),
+                Run {
+                    cells: Cells::Explicit(vec![1, 3, 0, 1, 1]),
+                    ..run("x界y ", StyleRef::Default)
+                },
+                run("  ", StyleRef::Default),
+            ],
+        )]);
+        assert_eq!(
+            rows,
+            vec![vec![ScreenRun {
+                cells: vec![1, 1, 3, 0, 1],
+                ..plain("ax界y")
+            }]]
+        );
+
+        let drawn = draw_screen(rows, style());
+        let texts: Vec<_> = drawn.lines[0]
+            .text
+            .iter()
+            .map(|run| (run.column, run.width, run.text.as_str()))
+            .collect();
+        assert_eq!(texts, [(0, 2, "ax"), (2, 2, "界"), (4, 1, "y")]);
+    }
+
+    #[test]
+    fn a_snapshot_draws_backgrounds_blocks_and_theme_colors_as_the_live_terminal_does() {
+        // Claude Code's logo: orange blocks on black cells, then ANSI red on palette gray.
+        let logo = inline(|style| {
+            style.foreground = Color::Rgb([0xd7, 0x77, 0x57]);
+            style.background = Color::Rgb([0, 0, 0]);
+        });
+        let red_on_gray = inline(|style| {
+            style.foreground = Color::Palette(1);
+            style.background = Color::Palette(244);
+            style.underline = 3;
+        });
+        let rows = live(vec![row(0, vec![run("▐▛█", logo), run("hi", red_on_gray)])]);
+        let drawn = draw_screen(rows, style());
+
+        assert_eq!(drawn.background, 0x0000_00ff);
+        let line = &drawn.lines[0];
+        let backgrounds: Vec<_> = line
+            .backgrounds
+            .iter()
+            .map(|span| (span.start, span.len, span.color))
+            .collect();
+        assert_eq!(backgrounds, [(0, 3, 0x0000_00ff), (3, 2, 0x8080_80ff)]);
+        let texts: Vec<_> = line
+            .text
+            .iter()
+            .map(|run| (run.column, run.text.as_str(), run.per_cell, run.color))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                (3, "hi", true, 0xff00_00ff),
+                // Each block is a cell of its own, to draw as shapes that fill it.
+                (0, "▐", false, 0xd777_57ff),
+                (1, "▛", false, 0xd777_57ff),
+                (2, "█", false, 0xd777_57ff),
+            ]
+        );
+        assert_eq!(
+            line.lines
+                .iter()
+                .map(|drawn| (drawn.start, drawn.len, drawn.kind))
+                .collect::<Vec<_>>(),
+            [(3, 2, crate::terminal::draw::LineKind::CurlyUnderline)]
+        );
     }
 }

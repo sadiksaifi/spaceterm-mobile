@@ -99,14 +99,14 @@ export const TILE_CORNER = 16;
 
 /**
  * A Pane screen's page of `size` shrinking into `tile`, `progress` of the way, 0 to 1: the part
- * of the page from `anchor` down, `scale` times the tile's size, lands on the tile, as the
+ * of the page from `anchor`, its top-left corner, `scale` times the tile's size, lands on the tile, as the
  * system's zoom out lands it. `clip` is the part of the page that shows, with corners of
  * `radius`; `picture` is where the page's top-left corner is, at `scale` of its size. A tile wider
  * or taller than the page's part at that scale leaves the picture short of the clip's far edges,
  * so the stage fills the clip with the page's background under the picture.
  */
 export function shrinkFrame(
-  shape: { size: Size; tile: Rect; anchor: number; scale: number },
+  shape: { size: Size; tile: Rect; anchor: { x: number; y: number }; scale: number },
   progress: number,
 ): { clip: Rect; radius: number; picture: { x: number; y: number; scale: number } } {
   "worklet";
@@ -122,7 +122,11 @@ export function shrinkFrame(
     },
     radius: mix(START_RADIUS, TILE_CORNER),
     // The anchor, the top-left corner of the part that lands on the tile, moves to the tile's.
-    picture: { x: mix(0, tile.x), y: mix(anchor, tile.y) - anchor * scale, scale },
+    picture: {
+      x: mix(anchor.x, tile.x) - anchor.x * scale,
+      y: mix(anchor.y, tile.y) - anchor.y * scale,
+      scale,
+    },
   };
 }
 

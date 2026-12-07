@@ -18,8 +18,8 @@ public class EdgeSwipeModule: Module {
         view.target = target
       }
 
-      Prop("anchor") { (view: EdgeSwipeView, anchor: Double?) in
-        view.anchor = anchor ?? 0
+      Prop("anchor") { (view: EdgeSwipeView, anchor: SwipeAnchor?) in
+        view.anchor = CGPoint(x: anchor?.x ?? 0, y: anchor?.y ?? 0)
       }
 
       Prop("scale") { (view: EdgeSwipeView, scale: Double?) in
@@ -172,14 +172,14 @@ private final class Flight: UIView {
     }, then: done)
   }
 
-  /// Springs the page into `tile`: the part of it from `anchor` down, at one `scale`th of its
-  /// size, lands on the tile, and then fades over it.
+  /// Springs the page into `tile`: the part of it from `anchor`, its top-left corner, at one
+  /// `scale`th of its size, lands on the tile, and then fades over it.
   func land(
-    on tile: CGRect, anchor: CGFloat, scale: CGFloat, speed: CGPoint, then done: @escaping () -> Void
+    on tile: CGRect, anchor: CGPoint, scale: CGFloat, speed: CGPoint, then done: @escaping () -> Void
   ) {
     spring(to: tile, speed: speed, shape: {
       self.clip.layer.cornerRadius = Look.landedCorner
-      self.picture.center = CGPoint(x: 0, y: -anchor / scale)
+      self.picture.center = CGPoint(x: -anchor.x / scale, y: -anchor.y / scale)
       self.picture.transform = CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)
     }, then: {
       UIView.animate(withDuration: Look.landedFade, animations: { self.clip.alpha = 0 }) { _ in done() }
@@ -260,7 +260,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     didSet { if edge == nil, pan.state == .began || pan.state == .changed { cancel() } }
   }
   var target: String?
-  var anchor: Double = 0
+  var anchor = CGPoint.zero
   var scale: Double = 1
   var fill: UIColor?
   let onSwipe = EventDispatcher()
@@ -490,7 +490,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   /// The swipe was let go far enough: the screen goes, and its picture lands on the target.
   private func leave(_ held: Hold, speed: CGPoint) {
     let flight = held.flight
-    let (target, anchor, scale) = (self.target, CGFloat(self.anchor), CGFloat(self.scale))
+    let (target, anchor, scale) = (self.target, self.anchor, CGFloat(self.scale))
     let land = {
       let tile = target.flatMap { EdgeSwipeTargetView.named($0, in: held.navigation.view) }
       let rect = tile.flatMap { Self.place(of: $0, in: held.under) }?
@@ -720,4 +720,10 @@ private final class Ticks: NSObject {
   @objc func tick(_ link: CADisplayLink) {
     view?.follow(at: link.targetTimestamp)
   }
+}
+
+/// Where the part of a page that lands on the target starts, in points.
+struct SwipeAnchor: Record {
+  @Field var x: Double = 0
+  @Field var y: Double = 0
 }

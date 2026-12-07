@@ -631,13 +631,16 @@ function withChildEntries(directories: MockMachine["directories"]) {
 function promptScreen(workspace: Workspace, pane: Pane): PaneScreen {
   const run = (text: string, foreground: RunColor | null = null): ScreenRun => ({
     text,
+    cells: [],
     foreground,
     background: null,
     inverse: false,
     bold: false,
     faint: false,
     italic: false,
-    underline: false,
+    underline: null,
+    underlineColor: null,
+    overline: false,
     strikethrough: false,
   });
   // Palette blue, magenta and green, which the Terminal Theme colors, as from a Work 1.7 Machine.
@@ -645,6 +648,7 @@ function promptScreen(workspace: Workspace, pane: Pane): PaneScreen {
   if (workspace.branch !== undefined) prompt.push(run(workspace.branch, 5));
   return {
     session: "live",
+    columns: 80,
     rows: [prompt, [run("❯ ", 2), run(pane.name)], [], prompt, [run("❯ ", 2)]],
   };
 }

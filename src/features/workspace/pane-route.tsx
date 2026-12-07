@@ -19,19 +19,32 @@ import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
-import { PANE_TEXT_SCALE, SNAPSHOT_TEXT, textBottom, TILE_TEXT } from "./snapshot";
+import { pageCorner, paneTextScale, SNAPSHOT_TEXT, textBottom, TILE_TEXT } from "./snapshot";
+import { useTerminalFontSize } from "./terminal";
 import { EDGE_SWIPE, paneTransition, riseShows, zoomOutWay, type PaneLeaving } from "./zoom-out";
 
 type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
 
 /**
- * How each platform draws a Pane's text on the whole page: on its screen, and as its Tab's `only`
- * Pane on the canvas.
+ * How each platform draws a Pane's text on the whole page, iOS in the live terminal's `fontSize`:
+ * on its screen, and as its Tab's `only` Pane on the canvas, from `corner`, below a header that
+ * ends at `header`.
  */
-const PAGE =
-  process.env.EXPO_OS === "ios"
-    ? { text: TILE_TEXT, screen: PANE_TEXT_SCALE, only: PANE_TEXT_SCALE }
-    : { text: SNAPSHOT_TEXT, screen: 2, only: 1.6 };
+function pageText(fontSize: number) {
+  return process.env.EXPO_OS === "ios"
+    ? {
+        text: TILE_TEXT,
+        screen: paneTextScale(fontSize),
+        only: paneTextScale(fontSize),
+        corner: (header: number, scale: number) => pageCorner(header, TILE_TEXT, scale),
+      }
+    : {
+        text: SNAPSHOT_TEXT,
+        screen: 2,
+        only: 1.6,
+        corner: (header: number) => ({ x: 0, y: header }),
+      };
+}
 
 /**
  * How long the header takes to draw a name it is told as the stack reports its progress: the word
@@ -100,6 +113,7 @@ export default function PaneRoute() {
 
   const slide = useContentSlide();
   const header = use(HeaderInset);
+  const onPage = pageText(useTerminalFontSize());
 
   // Whether the Workspace took this screen away, and not the person by a swipe.
   const popped = useRef(false);
@@ -152,7 +166,7 @@ export default function PaneRoute() {
     if (way !== "shrink") return;
     slide.zoomOut(
       paneId,
-      { anchor: header, scale: PANE_TEXT_SCALE },
+      { anchor: onPage.corner(header, onPage.screen), scale: onPage.screen },
       (covered) => popAs(covered ? "zoom" : "fade"),
       session.paneMoved,
     );
@@ -220,15 +234,18 @@ export default function PaneRoute() {
     const { screens, named: over, only } = session;
     // What shows under the rising screen: the Pane it split from, or its Tab's only Pane.
     const under = over?.id === paneId ? null : (over ?? only);
-    const page = under === null ? PAGE.screen : over === null ? PAGE.only : PAGE.screen;
-    const own = textBottom(screens[paneId]?.rows, PAGE.text, PAGE.screen) > 0;
+    const page = under === null ? onPage.screen : over === null ? onPage.only : onPage.screen;
+    const own = textBottom(screens[paneId]?.rows, onPage.text, onPage.screen) > 0;
     const shows = riseShows({
       height,
       bar,
       coveredTo:
-        header + textBottom(under === null ? undefined : screens[under.id]?.rows, PAGE.text, page),
+        onPage.corner(header, page).y +
+        textBottom(under === null ? undefined : screens[under.id]?.rows, onPage.text, page),
       // Its text starts at its top; with none, its Session's state is in the middle of its page.
-      ownFrom: own ? header + PAGE.text.vertical * PAGE.screen : (header + height - bar) / 2,
+      ownFrom: own
+        ? onPage.corner(header, onPage.screen).y + onPage.text.vertical * onPage.screen
+        : (header + height - bar) / 2,
     });
     // Where the screen will be once the header has drawn the name, at the pace it rises now. The
     // stack's words can come two to a frame, which says nothing of the pace: it is taken over a
@@ -293,7 +310,8 @@ export default function PaneRoute() {
       ) : leaving ? (
         <CanvasScreen session={session} />
       ) : last === undefined ? null : (
-        <PaneScreen session={session} pane={last} kept={lastRead} keys={swipes} />
+        // Live only on top: the canvas or a Pane screen that takes its place claims the Pane then.
+        <PaneScreen session={session} pane={last} kept={lastRead} live={focused} keys={swipes} />
       )}
     </PaneSwipe>
   );

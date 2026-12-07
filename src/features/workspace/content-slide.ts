@@ -13,10 +13,10 @@ export type Size = { width: number; height: number };
 export type Rect = { x: number; y: number; width: number; height: number };
 
 /**
- * How a Pane screen's page meets its tile: the part of the page from `anchor` down, `scale` times
- * the tile's size, lands on the tile.
+ * How a Pane screen's page meets its tile: the part of the page from `anchor`, its top-left corner,
+ * `scale` times the tile's size, lands on the tile.
  */
-export type TileFit = { anchor: number; scale: number };
+export type TileFit = { anchor: { x: number; y: number }; scale: number };
 
 /**
  * A move under way, over a picture of what showed: a slide, which leaves as the content comes in,

@@ -155,7 +155,9 @@ export function createNativeClient(
     return {
       ...tab,
       revision: seen,
-      panes: panes.map(({ seen: paneSeen, ...pane }) => ({ ...pane, revision: paneSeen })),
+      panes: panes.map(({ seen: paneSeen, progress, ...pane }) =>
+        progress ? { ...pane, progress, revision: paneSeen } : { ...pane, revision: paneSeen },
+      ),
     };
   }
 
@@ -262,7 +264,7 @@ export function createNativeClient(
     panePreviews: async (machineId, panes) => {
       const screens = await native.panePreviews(machineId, [...panes]).catch(() => []);
       return Object.fromEntries(
-        screens.map(({ pane, session, rows }) => [pane, { session, rows }]),
+        screens.map(({ pane, session, columns, rows }) => [pane, { session, columns, rows }]),
       );
     },
     worktreeContext: (machineId, { root }) => native.worktreeContext(machineId, root),

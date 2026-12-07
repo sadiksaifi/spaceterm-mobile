@@ -10,9 +10,8 @@ Pod::Spec.new do |s|
   s.source         = { git: '' }
   s.static_framework = true
 
-  s.dependency 'ExpoModulesCore'
   s.dependency 'GlassLens'
-  # The bytes each key sends, and the modifiers between keys, are libspaceterm's.
+  # What each key types, and the modifiers between keys, are libspaceterm's.
   s.dependency 'Libspaceterm'
 
   s.source_files = '*.swift'

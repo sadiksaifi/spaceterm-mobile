@@ -35,6 +35,7 @@ import uniffi.spaceterm_mobile.Latches
 import uniffi.spaceterm_mobile.Modes
 import uniffi.spaceterm_mobile.Modifiers
 import uniffi.spaceterm_mobile.Modifier as KeyModifier
+import uniffi.spaceterm_mobile.Typed
 
 /**
  * What a terminal will take its keys through: a tap raises the system keyboard with the key row
@@ -139,8 +140,10 @@ class KeyInputView(context: Context, appContext: AppContext) : ExpoView(context,
     connections.clear()
   }
 
-  private fun send(bytes: ByteArray) {
+  /** Reports what a key typed as the bytes xterm sends for it, for the echo. */
+  private fun send(typed: Typed) {
     latches = keys.latches()
+    val bytes = typed.bytes()
     if (bytes.isEmpty()) return
     onSend(mapOf("bytes" to bytes.map { it.toInt() and 0xff }))
   }

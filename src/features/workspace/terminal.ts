@@ -8,3 +8,8 @@ import { usePreferences } from "@/shared/preferences/provider";
 export function useTerminalColors(): TerminalColors {
   return themeInUse(usePreferences(), useColorScheme()).colors;
 }
+
+/** The live terminal's font size, in points, which a Pane's snapshot on iOS is drawn at too. */
+export function useTerminalFontSize(): number {
+  return usePreferences().fontSize;
+}

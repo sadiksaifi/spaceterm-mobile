@@ -2,21 +2,30 @@ import { Host } from "@expo/ui";
 import { VStack } from "@expo/ui/swift-ui";
 import { frame } from "@expo/ui/swift-ui/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
-import { useEffect, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Animated, Keyboard, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RowAlertsView } from "@/features/home/components/ios/row-alerts";
 import { Unreachable } from "@/features/home/components/ios/states/unreachable";
 import { NavigationSubtitle } from "@/modules/navigation-subtitle";
-import { PillBar } from "@/modules/pill-bar/ui-kit";
+import { PillBar, type Pill } from "@/modules/pill-bar/ui-kit";
+import type { Tab } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
 
 import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
 import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, HeaderInset, headerInset, headerText, moreMenu } from "./frame-model";
+import {
+  BarInset,
+  HeaderInset,
+  headerInset,
+  headerText,
+  LiveTerminals,
+  moreMenu,
+  type TerminalControls,
+} from "./frame-model";
 import { useWorkspace } from "./session";
 import { SlideStage } from "./slide-stage";
 import { useTerminalColors } from "./terminal";
@@ -50,9 +59,12 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
   const connected = session.view.kind === "tabs";
   const header = headerText(session);
-  const menu = moreMenu(session);
+  const [terminals, register] = useLiveTerminals();
+  const page = session.zoomed ?? session.only;
+  const menu = moreMenu(session, page === null ? null : (terminals.get(page.id) ?? null));
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
+  const barShown = useBarShown();
   // What the content shows under the header: the Machine's state, a Pane's page, or the canvas,
   // which has no background of its own.
   const under = covered
@@ -105,6 +117,24 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           />
         ) : (
           <Stack.Toolbar.Menu icon="ellipsis" accessibilityLabel={text.more}>
+            {menu.paste !== null && menu.find !== null && (
+              <Stack.Toolbar.Menu inline>
+                <Stack.Toolbar.MenuAction
+                  icon="doc.on.clipboard"
+                  disabled={!menu.paste.onPress}
+                  onPress={menu.paste.onPress}
+                >
+                  {text.paste}
+                </Stack.Toolbar.MenuAction>
+                <Stack.Toolbar.MenuAction
+                  icon="doc.text.magnifyingglass"
+                  disabled={!menu.find.onPress}
+                  onPress={menu.find.onPress}
+                >
+                  {text.find}
+                </Stack.Toolbar.MenuAction>
+              </Stack.Toolbar.Menu>
+            )}
             <Stack.Toolbar.Menu inline>
               <Stack.Toolbar.MenuAction
                 icon="rectangle.split.2x1"
@@ -148,7 +178,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
         {/* A provider here measures this view's safe area, which takes in the header. It stays
             out of the slide: a view moving under the header has its safe area change as it goes. */}
         <SafeAreaProvider style={styles.fill}>
-          <Insets status={insets.top} bar={bottom + BAR_HEIGHT}>
+          <Insets status={insets.top} bar={bottom + RAISE + BAR_HEIGHT}>
             {/* Under the Machine's state, the routes take no touch and are hidden from VoiceOver. */}
             <SlideStage page={terminal.background} under={under}>
               <View
@@ -157,7 +187,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                 accessibilityElementsHidden={covered}
                 importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
               >
-                {children}
+                <LiveTerminals value={register}>{children}</LiveTerminals>
               </View>
               {/* The Machine's state covers the canvas and a Pane screen alike, which stay under
                   it. It is part of what the stage moves, so a switch to another Workspace slides
@@ -196,34 +226,86 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           )}
         </Host>
         {/* Another Workspace's pills come in placed, not moving from this one's. The bar stays,
-            or a tap on Workspaces under way as the Workspace changes is lost. */}
-        <PillBar
-          style={[styles.pills, { bottom: bottom + RAISE, height: BAR_HEIGHT }]}
-          row={row.key}
-          pills={commands.tabs.map((tab) => ({ key: tab.id, name: tab.name }))}
-          selected={session.tab?.id ?? ""}
-          leading={{
-            systemImage: "rectangle.stack",
-            label: text.workspaces,
-            // The sheet covers the button most of its way down, where a tap brings it back.
-            underSheet: true,
-            onPress: session.openWorkspaces,
-          }}
-          trailing={{
-            systemImage: "plus",
-            label: text.newTab,
-            disabled: !connected,
-            onPress: commands.newTab,
-          }}
-          onSelect={session.switchTab}
-          onReselect={session.reselectTab}
-        />
+            or a tap on Workspaces under way as the Workspace changes is lost. It only hides while
+            the keyboard is up: see `useBarShown`. */}
+        <Animated.View
+          style={[StyleSheet.absoluteFill, { opacity: barShown }]}
+          pointerEvents="box-none"
+        >
+          <PillBar
+            style={[styles.pills, { bottom: bottom + RAISE, height: BAR_HEIGHT }]}
+            row={row.key}
+            pills={commands.tabs.map(tabPill)}
+            selected={session.tab?.id ?? ""}
+            leading={{
+              systemImage: "rectangle.stack",
+              label: text.workspaces,
+              // The sheet covers the button most of its way down, where a tap brings it back.
+              underSheet: true,
+              onPress: session.openWorkspaces,
+            }}
+            trailing={{
+              systemImage: "plus",
+              label: text.newTab,
+              disabled: !connected,
+              onPress: commands.newTab,
+            }}
+            onSelect={session.switchTab}
+            onReselect={session.reselectTab}
+          />
+        </Animated.View>
       </View>
     </>
   );
 }
 
 const FILL = Number.POSITIVE_INFINITY;
+
+/** The live terminals the routes show, by Pane, as they tell the header through `LiveTerminals`. */
+function useLiveTerminals() {
+  const [terminals, setTerminals] = useState<ReadonlyMap<string, TerminalControls>>(
+    () => new Map(),
+  );
+  const register = useCallback((paneId: string, controls: TerminalControls | null) => {
+    setTerminals((last) => {
+      const next = new Map(last);
+      if (controls === null) next.delete(paneId);
+      else next.set(paneId, controls);
+      return next;
+    });
+  }, []);
+  return [terminals, register] as const;
+}
+
+/** How long the bar takes to come back once the keyboard has gone. */
+const BAR_RETURNS_MS = 180;
+
+/**
+ * The bar's opacity: none while the keyboard is up, and back once it has gone. The keyboard and
+ * the key row over it slide down across the bar as they go, and two glass bars in one place show
+ * through each other.
+ */
+function useBarShown() {
+  const [shown] = useState(() => new Animated.Value(1));
+  useEffect(() => {
+    const hides = Keyboard.addListener("keyboardWillShow", () => {
+      shown.stopAnimation();
+      shown.setValue(0);
+    });
+    const returns = Keyboard.addListener("keyboardDidHide", () => {
+      Animated.timing(shown, {
+        toValue: 1,
+        duration: BAR_RETURNS_MS,
+        useNativeDriver: true,
+      }).start();
+    });
+    return () => {
+      hides.remove();
+      returns.remove();
+    };
+  }, [shown]);
+  return shown;
+}
 
 /**
  * The header and bar's insets over the routes, from the safe area of the view they are in, and
@@ -240,6 +322,13 @@ function Insets({ status, bar, children }: { status: number; bar: number; childr
       <BarInset value={bar}>{children}</BarInset>
     </HeaderInset>
   );
+}
+
+/** A Tab's pill, with the work its own Pane reports, as it takes that Pane's name. */
+function tabPill(tab: Tab): Pill {
+  const pill = { key: tab.id, name: tab.name };
+  const progress = tab.panes[0]?.progress;
+  return progress === undefined ? pill : { ...pill, progress, status: text.progress(progress) };
 }
 
 const styles = StyleSheet.create({

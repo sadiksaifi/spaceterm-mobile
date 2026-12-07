@@ -37,17 +37,21 @@ const listing = (machineId: string, panes: string[]): MachinesSnapshot =>
 
 const screen = (text: string, session: PaneScreen["session"] = "live"): PaneScreen => ({
   session,
+  columns: 80,
   rows: [
     [
       {
         text,
+        cells: [],
         foreground: null,
         background: null,
         inverse: false,
         bold: false,
         faint: false,
         italic: false,
-        underline: false,
+        underline: null,
+        underlineColor: null,
+        overline: false,
         strikethrough: false,
       },
     ],
@@ -127,7 +131,7 @@ describe("Pane previews", () => {
   });
 
   it("reads a Pane with no Terminal Session at the usual pace, and at once when its list changes", async () => {
-    const none: PaneScreen = { session: "not-started", rows: [] };
+    const none: PaneScreen = { session: "not-started", columns: 0, rows: [] };
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews
       .mockResolvedValueOnce({ a: none })
@@ -161,7 +165,7 @@ describe("Pane previews", () => {
   });
 
   it("shows the empty screen of a Terminal Session that started and writes nothing", async () => {
-    const ended: PaneScreen = { session: "ended", rows: [] };
+    const ended: PaneScreen = { session: "ended", columns: 0, rows: [] };
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews.mockResolvedValueOnce({ a: ended }).mockResolvedValue({ a: screen("") });
     const { result, rerender } = await renderHook(
@@ -269,7 +273,7 @@ describe("Pane previews", () => {
   });
 
   it("keeps what a Pane said through a read ahead of its starting shell, by one clock", async () => {
-    const none: PaneScreen = { session: "not-started", rows: [] };
+    const none: PaneScreen = { session: "not-started", columns: 0, rows: [] };
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews.mockResolvedValueOnce({ x: none }).mockResolvedValue({ x: screen("") });
     const getSnapshot = () => listing("starting", ["x"]);
@@ -301,7 +305,7 @@ describe("Pane previews", () => {
   });
 
   it("lets a read ahead that answers late neither show its screen nor start the clock again", async () => {
-    const ended: PaneScreen = { session: "ended", rows: [] };
+    const ended: PaneScreen = { session: "ended", columns: 0, rows: [] };
     const getSnapshot = () => listing("late-ahead", ["x"]);
     const first = jest.fn<MachineClient["panePreviews"]>().mockResolvedValue({ x: ended });
     await act(async () => readAhead({ panePreviews: first, getSnapshot }, "late-ahead", ["x"]));

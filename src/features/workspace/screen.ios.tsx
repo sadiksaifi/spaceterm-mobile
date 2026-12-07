@@ -28,14 +28,14 @@ import { useColors } from "@/shared/theme/colors";
 
 import { CANVAS } from "./canvas";
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
-import { PaneKeys } from "./components/pane-keys";
+import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { useTileDrawn, useZoomTarget } from "./content-slide";
-import { BarInset, HeaderInset } from "./frame-model";
+import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
-import { PANE_TEXT_SCALE, TILE_TEXT, type SnapshotText } from "./snapshot";
-import { useTerminalColors } from "./terminal";
+import { pageCorner, paneTextScale, TILE_TEXT, type SnapshotText } from "./snapshot";
+import { useTerminalColors, useTerminalFontSize } from "./terminal";
 import { text } from "./text";
 import { TILE_CORNER } from "./zoom-out";
 
@@ -48,47 +48,73 @@ const ZOOM_OUT = 600;
 
 /**
  * Where a tile of `width` by `height` lands on the Pane screen when the zoom has grown it: at the
- * top-left corner of the Pane screen's snapshot, below the `header`, `PANE_TEXT_SCALE` times
- * larger, so the tile's text meets the Pane screen's and one snapshot shows on the way.
+ * top-left corner of the Pane screen's snapshot, at `pageCorner` under the `header`, `scale` times
+ * larger, so the tile's text meets the Pane screen's and one screen shows on the way.
  */
-function zoomAlignment(width: number, height: number, header: number) {
+function zoomAlignment(width: number, height: number, header: number, scale: number) {
   return {
-    x: 0,
-    y: header,
-    width: width * PANE_TEXT_SCALE,
-    height: height * PANE_TEXT_SCALE,
+    ...pageCorner(header, TILE_TEXT, scale),
+    width: width * scale,
+    height: height * scale,
   };
 }
 
 /**
  * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars, or a
  * Tab of several as the canvas of their tiles. The frame covers both with the Machine's state
- * while it is not connected. A Tab of one Pane takes its keys here, as its Pane's screen would.
+ * while it is not connected. With `live`, a Tab of one Pane shows its live terminal over its
+ * snapshot and takes its keys here, as its Pane's screen would.
  */
 export default function CanvasScreen({
   session,
+  live = false,
   keys = false,
 }: {
   session: WorkspaceSession;
+  live?: boolean;
   keys?: boolean;
 }) {
   const { tab, only } = session;
   const inset = use(BarInset);
   const header = use(HeaderInset);
   const terminal = useTerminalColors();
+  const fontSize = useTerminalFontSize();
   const zooming = useZooming(session);
   if (tab === null) return <View style={styles.fill} />;
   if (only !== null) {
+    // As a Pane screen draws it, lined up with the live terminal over it.
+    const scale = paneTextScale(fontSize);
+    const corner = pageCorner(header, TILE_TEXT, scale);
     // The whole page, in the terminal's background, with the text between the bars.
     return (
       <View
         style={[
           styles.fill,
-          { paddingTop: header, paddingBottom: inset, backgroundColor: terminal.background },
+          {
+            paddingTop: corner.y,
+            paddingBottom: inset,
+            backgroundColor: terminal.background,
+          },
         ]}
       >
-        <Snapshot session={session} paneId={only.id} scale={1.6} framed={false} />
-        <PaneKeys pane={only.id} active={keys} terminal={terminal} />
+        {/* VoiceOver reads the live terminal's own lines, not the snapshot under it. */}
+        <View style={[styles.fill, { marginLeft: corner.x }]} accessibilityElementsHidden={live}>
+          <Snapshot
+            session={session}
+            paneId={only.id}
+            scale={scale}
+            text={TILE_TEXT}
+            framed={false}
+          />
+        </View>
+        {live && (
+          <LiveTerminal
+            session={session}
+            paneId={only.id}
+            active={keys}
+            onClosePane={closePaneAction(session, only)}
+          />
+        )}
       </View>
     );
   }
@@ -204,6 +230,7 @@ function Tile({
   const { pane } = tile;
   const { tab, commands, picking } = session;
   const header = use(HeaderInset);
+  const fontSize = useTerminalFontSize();
   const closing = commands.closing(pane.id);
   const splits = session.canSplit(pane);
   const [touch, setTouch] = useState<"none" | "down" | "up">("none");
@@ -247,7 +274,14 @@ function Tile({
     ) : (
       <Link href={session.paneHref(pane)} asChild>
         <Link.Trigger>
-          <Link.AppleZoom alignmentRect={zoomAlignment(tile.width, snapshotHeight, header)}>
+          <Link.AppleZoom
+            alignmentRect={zoomAlignment(
+              tile.width,
+              snapshotHeight,
+              header,
+              paneTextScale(fontSize),
+            )}
+          >
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={pane.name}

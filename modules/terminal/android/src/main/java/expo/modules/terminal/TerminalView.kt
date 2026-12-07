@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Parcel
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -212,8 +213,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /** What `onPasteboard` last told. */
   private var toldPasteboard: Boolean? = null
   private val clipChanged = ClipboardManager.OnPrimaryClipChangedListener { tellPasteboard() }
-  /** A paste asked for while another window had the focus: see `paste`. */
-  private var pasteWaits = false
+  /**
+   * Until when a paste asked for while another window had the focus waits for the terminal's
+   * window to have it, in `SystemClock.uptimeMillis`: see `paste`.
+   */
+  private var pasteWaits: Long? = null
   /** Whether Terminal Find is open, from `find` until `closeFind`. */
   private var finding = false
   /** What `onFind` last told. */
@@ -228,7 +232,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private val lifecycleChanged = LifecycleEventObserver { _: LifecycleOwner, event: Lifecycle.Event ->
     when (event) {
       Lifecycle.Event.ON_START -> terminal?.setVisible(true)
-      Lifecycle.Event.ON_STOP -> terminal?.setVisible(false)
+      Lifecycle.Event.ON_STOP -> {
+        terminal?.setVisible(false)
+        pasteWaits = null
+      }
       else -> Unit
     }
   }
@@ -419,9 +426,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     super.onWindowFocusChanged(hasWindowFocus)
     tellPasteboard()
     syncFocus()
-    if (hasWindowFocus && pasteWaits) {
-      pasteWaits = false
-      input.paste()
+    val waits = pasteWaits
+    if (hasWindowFocus && waits != null) {
+      pasteWaits = null
+      if (SystemClock.uptimeMillis() <= waits) input.paste()
     }
   }
 
@@ -563,11 +571,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /**
    * Pastes the clipboard's text as Meta-V does, asking first for a paste that could run commands,
    * also while the keyboard is down. One asked for from another window, as the More menu, waits
-   * for the terminal's window to have the focus again: until then the Pane has none to paste in.
+   * for the terminal's window to have the focus again, as the menu goes: until then the Pane has
+   * none to paste in. Only for that long, though: the clipboard may hold something else by the
+   * time the window has the focus again from anywhere else.
    */
   fun paste() {
     if (hasWindowFocus()) return input.paste()
-    pasteWaits = true
+    pasteWaits = SystemClock.uptimeMillis() + PASTE_WAITS
   }
 
   /**
@@ -679,7 +689,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     // Its paste went with its channel.
     pasteDialog.dismiss()
     pasteAsked = null
-    pasteWaits = false
+    pasteWaits = null
   }
 
   /** Draws the terminal's latest screen, and tells a change of its state. */
@@ -709,9 +719,12 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     val claim = screen?.claim
     val before = canvas.screen?.claim
     if (claim != null && claim != before) dropAnnouncement()
-    // Text still being composed, and what the keyboard may delete again, were typed for the
-    // Session shown before.
-    if (claim != null && before != null && claim != before) input.startOver()
+    // Text still being composed, what the keyboard may delete again, and a paste waiting for the
+    // window's focus were for the Session shown before.
+    if (claim != null && before != null && claim != before) {
+      input.startOver()
+      pasteWaits = null
+    }
     canvas.show(screen)
     scroll.show(screen)
     selection.show(screen)
@@ -842,6 +855,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
  * the calls of other apps in flight leave it enough.
  */
 private const val CLIP_LIMIT = 512 * 1024
+
+/** How long a paste asked for from another window waits for the terminal's, in milliseconds. */
+private const val PASTE_WAITS = 1000L
 
 /** How long new output waits for more, in milliseconds, and the most of it read at once: the latest. */
 private const val ANNOUNCE_AFTER = 500L

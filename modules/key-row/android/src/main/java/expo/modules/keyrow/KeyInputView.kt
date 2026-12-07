@@ -186,6 +186,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
     super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
     onFocus?.invoke(gainFocus)
     if (gainFocus && active) {
+      // A view that lost focus to no other text field is still the keyboard's, through the
+      // connection dropped as focus left, which sends nothing; focus back, it connects anew.
+      inputMethods.restartInput(this)
       showRow()
     } else {
       removeCallbacks(putAway)

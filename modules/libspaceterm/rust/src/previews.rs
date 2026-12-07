@@ -202,7 +202,7 @@ fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
     let (text, cells) = match &run.cells {
         // Invisible cells keep their width.
         _ if has(flags::INVISIBLE) => (" ".repeat(run.width()), Vec::new()),
-        Cells::Narrow => (run.text.chars().map(drawable).collect(), Vec::new()),
+        Cells::Narrow => (run.text.clone(), Vec::new()),
         Cells::Explicit(lengths) => {
             let mut text = String::with_capacity(run.text.len());
             let mut cells = Vec::with_capacity(lengths.len());
@@ -210,7 +210,7 @@ fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
             for length in lengths {
                 let end = at + usize::from(*length);
                 let start = text.len();
-                text.extend(run.text.get(at..end).unwrap_or("").chars().map(drawable));
+                text.push_str(run.text.get(at..end).unwrap_or(""));
                 cells.push(u16::try_from(text.len() - start).unwrap_or(u16::MAX));
                 at = end;
             }
@@ -237,20 +237,6 @@ fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
         underline_color: style.and_then(|style| run_color(style.underline_color)),
         overline: has(flags::OVERLINE),
         strikethrough: has(flags::STRIKETHROUGH),
-    }
-}
-
-/// Private-use characters, such as a Nerd Font's icons, draw as a box in Android's system font, so
-/// a space stands in. iOS draws snapshots in the terminal's font, which has them.
-fn drawable(character: char) -> char {
-    let private = matches!(
-        u32::from(character),
-        0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD
-    );
-    if private && !cfg!(target_os = "ios") {
-        ' '
-    } else {
-        character
     }
 }
 
@@ -479,12 +465,8 @@ mod tests {
                     // Hidden text keeps its cells.
                     vec![plain("  !")],
                     vec![],
-                    // A Nerd Font icon has no glyph in Android's font.
-                    vec![plain(if cfg!(target_os = "ios") {
-                        "\u{e0a0} main"
-                    } else {
-                        "  main"
-                    })],
+                    // Both platforms draw a Nerd Font icon in the terminal's font.
+                    vec![plain("\u{e0a0} main")],
                 ],
             }]
         );

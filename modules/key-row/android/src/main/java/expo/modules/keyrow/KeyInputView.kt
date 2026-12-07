@@ -192,6 +192,15 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
   private val rowGone = Runnable { if (!hasFocus()) removeRow() }
 
+  // Back from a dialog that took the window's focus, the keyboard it took comes back.
+  override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+    super.onWindowFocusChanged(hasWindowFocus)
+    val hardware = resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    if (hasWindowFocus && hasFocus() && active && !hardware && !imeVisible()) {
+      post { if (hasFocus() && hasWindowFocus()) inputMethods.showSoftInput(this, 0) }
+    }
+  }
+
   private fun imeVisible() = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
   override fun onDetachedFromWindow() {
@@ -433,6 +442,8 @@ class KeyInputView(context: Context) : View(context), RowActions {
   }
 
   private val putAway = Runnable {
+    // A dialog that took the window's focus took the keyboard with it, not the person.
+    if (!hasWindowFocus()) return@Runnable
     val shown = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
     if (!shown) hideKeyboard()
   }

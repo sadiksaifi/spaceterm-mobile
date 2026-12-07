@@ -26,6 +26,8 @@ class TerminalModule : Module() {
       Prop("clipboard") { view: TerminalView, access: ClipboardPermissions ->
         view.clipboard = ClipboardAccess(writes = access.writes, reads = access.reads)
       }
+      Prop("pasteText") { view: TerminalView, text: PasteText -> view.pasteText = text }
+      Prop("pasteTooLargeText") { view: TerminalView, text: PasteTooLargeText -> view.pasteTooLargeText = text }
       Prop("openLinkTitle") { view: TerminalView, title: String -> view.openLinkTitle = title }
 
       Events("onState", "onUnsent", "onPasteboard", "onOpenLink")
@@ -53,6 +55,23 @@ data class TerminalColors(
       palette = (normal + bright).map(::rgb)
     )
 }
+
+/** The words of the dialog before a paste that could run commands. */
+data class PasteText(
+  @Field val title: String = "",
+  @Field val lines: String = "",
+  @Field val risky: String = "",
+  @Field val confirm: String = "",
+  @Field val cancel: String = ""
+) : Record
+
+/** The words of the dialog that tells a paste was too large to send. */
+data class PasteTooLargeText(
+  @Field val title: String = "",
+  /** `{limit}` stands for the most a paste may hold. */
+  @Field val message: String = "",
+  @Field val ok: String = ""
+) : Record
 
 /** What programs may do with the clipboard, as the person set it. */
 data class ClipboardPermissions(

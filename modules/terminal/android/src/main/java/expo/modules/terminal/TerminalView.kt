@@ -20,6 +20,7 @@ import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import expo.modules.libspaceterm.sharedMachines
 import java.lang.ref.WeakReference
+import java.text.DecimalFormat
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -42,8 +43,9 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * history as any Android list does, or goes to the program that asked for the wheel. A program that
  * tracks the mouse takes taps and other drags too, while a touch and hold still selects text.
  *
- * Copy and Paste work as in Android text. Programs reach the clipboard and ring the bell as the
- * person allows, and hear focus leave while the app is in the background.
+ * Copy and Paste work as in Android text, and a paste that could run commands asks first. Programs
+ * reach the clipboard and ring the bell as the person allows, and hear focus leave while the app is
+ * in the background.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -89,6 +91,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       terminal?.setClipboard(value)
     }
 
+  var pasteText: PasteText? = null
+  var pasteTooLargeText: PasteTooLargeText? = null
+
   /** What the toolbar calls Open Link. */
   var openLinkTitle: String
     get() = selection.openLinkTitle
@@ -121,6 +126,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private val swipe = TerminalSwipe(canvas)
   private val selection = TextSelection(canvas)
   private val touch = TerminalTouch(context, this, scroll, swipe, selection)
+  /** Asks before a paste that could run commands, and the paste request it asks about. */
+  private val pasteDialog = TerminalDialog(this)
+  private var pasteAsked: ULong? = null
+  private val tooLargeDialog = TerminalDialog(this)
   private var terminal: PaneTerminal? = null
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened = emptyList<String>()
@@ -150,11 +159,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     input.onTyped = typed@{ typed ->
       val terminal = terminal ?: return@typed
       selection.clear()
-      when (terminal.send(typed)) {
+      when (val delivery = terminal.send(typed)) {
         Delivery.Sent -> Unit
         // The state it left, as when the connection refused it, comes first.
         Delivery.Unsent -> refused()
-        is Delivery.TooLarge -> Unit
+        is Delivery.TooLarge -> tellTooLarge(delivery.limit)
       }
       canvas.restartBlink()
     }
@@ -382,7 +391,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal?.retry()
   }
 
-  /** Pastes the clipboard's text as Meta-V does, also while the keyboard is down. */
+  /**
+   * Pastes the clipboard's text as Meta-V does, asking first for a paste that could run commands,
+   * also while the keyboard is down.
+   */
   fun paste() {
     input.paste()
   }
@@ -399,6 +411,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     canvas.show(null)
     scroll.reset()
     selection.show(null)
+    // Its paste went with its channel.
+    pasteDialog.dismiss()
+    pasteAsked = null
   }
 
   /** Draws the terminal's latest screen, and tells a change of its state. */
@@ -428,15 +443,50 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     onUnsent(emptyMap<String, Any>())
   }
 
-  /**
-   * Refuses the paste the Machine holds for the person to confirm. Until the view can ask, a paste
-   * that could run commands goes nowhere, as one iOS cannot ask about.
-   */
-  internal fun refusePaste() {
-    val terminal = terminal ?: return
-    val request = terminal.pasteRequest() ?: return
-    terminal.resolvePaste(request.id, false)
+  /** Tells the person a paste held more than `limit` bytes, so nothing was sent. */
+  private fun tellTooLarge(limit: UInt) {
+    val text = pasteTooLargeText ?: return
+    if (!isAttachedToWindow) return
+    tooLargeDialog.show(text.title, text.message.replace("{limit}", memorySize(limit.toLong())), text.ok, null) {}
   }
+
+  /**
+   * Asks before the paste the Machine holds goes to the terminal, which then drops or sends it. A
+   * dialog for a paste that no longer waits goes away: its answer would be for no paste. The
+   * dialog takes the window's focus but not the terminal's: the Machine holds the Pane's focus for
+   * the paste meanwhile, and the keyboard comes back once it closes.
+   */
+  internal fun askToPaste() {
+    val request = terminal?.pasteRequest()
+    if (pasteDialog.shown && pasteAsked != request?.id) {
+      pasteDialog.dismiss()
+      pasteAsked = null
+    }
+    val terminal = terminal ?: return
+    if (request == null || pasteDialog.shown) return
+    val text = pasteText
+    if (text == null || !isAttachedToWindow) return terminal.resolvePaste(request.id, false)
+    // The terminal the paste was for, which the view may have let go of since. It answers only
+    // the request this dialog shows.
+    val asked = WeakReference(terminal)
+    pasteAsked = request.id
+    pasteDialog.show(text.title, if (request.risky) text.risky else text.lines, text.confirm, text.cancel) { confirm ->
+      pasteAsked = null
+      asked.get()?.resolvePaste(request.id, confirm)
+    }
+  }
+}
+
+/** `bytes` in 1024s, as iOS writes a size of memory, such as "1 MB". */
+private fun memorySize(bytes: Long): String {
+  val units = listOf("bytes", "KB", "MB", "GB")
+  var size = bytes.toDouble()
+  var unit = 0
+  while (size >= 1024 && unit < units.lastIndex) {
+    size /= 1024
+    unit += 1
+  }
+  return "${DecimalFormat("0.#").format(size)} ${units[unit]}"
 }
 
 /** `state` as JavaScript reads it. */
@@ -469,7 +519,7 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
   override fun stateChanged() = schedule()
 
   override fun pasteRequested() {
-    main.post { view.get()?.refusePaste() }
+    main.post { view.get()?.askToPaste() }
   }
 
   override fun copied(text: String, html: String?) {

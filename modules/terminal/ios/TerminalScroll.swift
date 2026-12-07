@@ -106,6 +106,13 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     if previous?.place.epoch != place.epoch {
       // The lines are numbered anew: the view starts over where the terminal has it.
       halt()
+      // A slide on its way goes on over the same lines, which the new epoch may number anew.
+      if let previous, let slide = sliding {
+        let shift = renumbered(previous, next)
+        sliding = (slide.from + shift, slide.to + shift, slide.fraction)
+      } else {
+        sliding = nil
+      }
       base = place.oldest
       sent = nil
       kept = nil
@@ -257,6 +264,16 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     let shown = Int(max(0, top - Double(place.screen)).rounded(.down))
     let row = screen.cursor.map { Int($0.line &- place.screen) + 1 - fits } ?? shown
     return Double(place.screen) + Double(min(max(0, row), rows - fits))
+  }
+
+  /**
+   * How much further on `next`'s epoch numbers the lines `previous` showed: the cursor's line is
+   * the same, or else the screen's end.
+   */
+  private func renumbered(_ previous: TerminalScreen, _ next: TerminalScreen) -> Double {
+    let before = previous.cursor?.line ?? previous.place.screen &+ UInt64(previous.rows)
+    let after = next.cursor?.line ?? next.place.screen &+ UInt64(next.rows)
+    return Double(Int64(bitPattern: after &- before))
   }
 
   /** The content offset that puts line `line` at the view's top. */

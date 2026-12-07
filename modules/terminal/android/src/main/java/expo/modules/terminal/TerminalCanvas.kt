@@ -181,6 +181,14 @@ class TerminalCanvas(context: Context) :
     scroller?.drawEdges(canvas)
   }
 
+  /** The cell under `x`, `y`, in cells from the screen's top-left, fractions included. */
+  fun cell(x: Float, y: Float): Pair<Float, Float> {
+    val column = (x - inset.left) / metrics.width
+    val screenTop = (screen?.place?.screen ?: 0u).toDouble()
+    val row = (y - inset.top) / rowHeight + top - screenTop
+    return max(0f, column) to max(0f, row.toFloat())
+  }
+
   /** Starts the blink again from its visible half, as typing does while the cursor blinks. */
   fun restartBlink() {
     if (!blinking || !cursorBlinks || screen?.cursor?.blinking != true) return

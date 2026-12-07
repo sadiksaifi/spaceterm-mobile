@@ -20,6 +20,7 @@ import uniffi.spaceterm_mobile.Delivery
 import uniffi.spaceterm_mobile.MachinesException
 import uniffi.spaceterm_mobile.PaneTerminal
 import uniffi.spaceterm_mobile.SessionEnded
+import uniffi.spaceterm_mobile.Swipes
 import uniffi.spaceterm_mobile.TerminalListener
 import uniffi.spaceterm_mobile.TerminalState
 import uniffi.spaceterm_mobile.TerminalStyle
@@ -29,7 +30,8 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * pushes, and sends what is typed, all natively. The grid fills the room `inset` leaves, or the
  * room above the key row while the keyboard is up, so the Terminal Session takes that size while
  * this device is its Pane's Active Client. A full-screen program fits what shows, as on any other
- * client. A vertical swipe scrolls through history as any Android list does.
+ * client. A vertical swipe scrolls through history as any Android list does, or goes to the program
+ * that asked for the wheel. A program that tracks the mouse takes taps and other drags too.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -82,7 +84,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   val input = KeyInputView(context)
   private val canvas = TerminalCanvas(context)
   private val scroll = TerminalScroll(canvas)
-  private val touch = TerminalTouch(context, scroll)
+  private val swipe = TerminalSwipe(canvas)
+  private val touch = TerminalTouch(context, scroll, swipe)
   private var terminal: PaneTerminal? = null
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened = emptyList<String>()
@@ -115,6 +118,17 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     scroll.onTop = { top -> canvas.scroll(top) }
     scroll.onLine = { line, serial -> terminal?.scroll(line, serial) }
     scroll.onMoved = { canvas.showScrollBar() }
+    swipe.rowHeight = { canvas.rowHeight }
+    swipe.onRows = rows@{ rows, phase, x, y ->
+      if (!showsLive) return@rows
+      val (column, row) = canvas.cell(x, y)
+      terminal?.swipe(rows, phase, column, row)
+    }
+    touch.onPointer = pointer@{ phase, x, y ->
+      if (!showsLive) return@pointer
+      val (column, row) = canvas.cell(x, y)
+      terminal?.pointer(phase, column, row)
+    }
     touch.onTouch = { terminal?.touched() }
   }
 
@@ -132,6 +146,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     if (taken) parent?.requestDisallowInterceptTouchEvent(true)
     return taken
   }
+
+  /**
+   * Whether the screen shown is the live one. A screen left from before, as while the terminal
+   * reconnects, may not be what the Session shows next, so a gesture on it goes nowhere.
+   */
+  private val showsLive: Boolean
+    get() = told == TerminalState.Live
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
     val width = right - left
@@ -241,6 +262,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal = null
     opened = emptyList()
     told = null
+    swipe.stop()
     canvas.show(null)
     scroll.reset()
   }
@@ -251,6 +273,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     val screen = terminal?.screen()
     canvas.show(screen)
     scroll.show(screen)
+    swipe.takes = screen?.place?.swipes == Swipes.PROGRAM
+    touch.takesPointer = screen?.mouseTracking == true
     // Animations may have been turned off or on since.
     syncBlink()
     val state = terminal?.state() ?: return

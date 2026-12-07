@@ -372,6 +372,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     connect()
     tellPasteboard()
     syncBlink()
+    syncFrameRate()
   }
 
   override fun onDetachedFromWindow() {
@@ -381,6 +382,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     viewTreeObserver.removeOnGlobalFocusChangeListener(focusChanged)
     accessibilityManager.removeTouchExplorationStateChangeListener(touchExploration)
     close()
+    TerminalFrameRate.show(this, shown = false, appContext.currentActivity)
     super.onDetachedFromWindow()
   }
 
@@ -432,6 +434,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   override fun onWindowVisibilityChanged(visibility: Int) {
     super.onWindowVisibilityChanged(visibility)
     syncBlink()
+    syncFrameRate()
+  }
+
+  /** The display refreshes as fast as it can while the terminal shows. */
+  private fun syncFrameRate() {
+    val shown = isAttachedToWindow && windowVisibility == VISIBLE
+    TerminalFrameRate.show(this, shown, appContext.currentActivity)
   }
 
   /**
@@ -458,7 +467,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     }
     close()
     // The Machine sends screens as often as this display shows them.
-    val frames = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+    val frames = TerminalFrameRate.fastest(display)
     // A Machine this device has not paired, as in a build that fakes its Machines, opens none.
     terminal = try {
       sharedMachines(context.applicationContext).openTerminal(

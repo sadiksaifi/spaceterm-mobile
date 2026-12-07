@@ -16,6 +16,7 @@ mod links;
 mod reading;
 mod requests;
 mod semantics;
+mod symbols;
 
 pub use requests::ClipboardAccess;
 

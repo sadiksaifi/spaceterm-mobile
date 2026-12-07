@@ -442,6 +442,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    */
   internal fun writeClipboard(id: ULong) {
     val terminal = terminal ?: return
+    // Where the window lost the focus before the view heard, the write goes with the Pane's.
+    syncFocus()
     val text = terminal.clipboardWriteText(id) ?: return
     terminal.clipboardWritten(id, put(ClipData.newPlainText(null, text)))
   }
@@ -619,12 +621,12 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
   /**
    * Programs lose the clipboard, and hear focus leave, while Find's query takes the typing, or
-   * another window has the focus, as a sheet or menu over the terminal does, as on Desktop. The
-   * paste dialog's window takes it too, but the Machine has given the Pane's focus to the paste
-   * meanwhile, which a change here would cancel.
+   * another window has the focus, as a sheet, a menu or the paste dialog over the terminal does,
+   * as on Desktop. The Pane's focus stays the paste's while its dialog asks, and follows this once
+   * the paste goes.
    */
   private fun syncFocus() {
-    terminal?.setFocused(!findTyping() && (hasWindowFocus() || pasteDialog.shown))
+    terminal?.setFocused(!findTyping() && hasWindowFocus())
   }
 
   /** Clears a Selection, and its toolbar, first, as Android's text does, then closes Find. */
@@ -800,8 +802,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /**
    * Asks before the paste the Machine holds goes to the terminal, which then drops or sends it. A
    * dialog for a paste that no longer waits goes away: its answer would be for no paste. The
-   * dialog takes the window's focus but not the terminal's: the Machine holds the Pane's focus for
-   * the paste meanwhile, and the keyboard comes back once it closes.
+   * dialog takes the window's focus, while the Machine holds the Pane's for the paste, and the
+   * keyboard comes back once it closes.
    */
   internal fun askToPaste() {
     val request = terminal?.pasteRequest()

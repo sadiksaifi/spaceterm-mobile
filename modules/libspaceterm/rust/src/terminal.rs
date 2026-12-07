@@ -462,7 +462,8 @@ impl PaneTerminal {
         let mut view = self.shared.lock();
         let shown = visible && !view.visible;
         let hidden = !visible && view.visible;
-        let focused = view.has_focus();
+        // A paste confirmation holds the channel's focus whatever the terminal's own.
+        let focused = view.has_focus() || view.paste.is_some();
         view.visible = visible;
         if shown {
             // A terminal that waited to claim while hidden claims now.
@@ -472,35 +473,41 @@ impl PaneTerminal {
             return;
         };
         // Focus leaves before the screens stop, and comes back after they start.
-        if hidden && focused {
+        let leaves = hidden && focused;
+        if leaves {
             view.focus(&channel, FocusTarget::Unfocused);
         }
         let _ = channel.view(visible, view.frame_rate);
-        if shown {
-            if view.has_focus() {
-                view.focus(&channel, FocusTarget::Terminal);
-            }
-            if let Ok(number) = channel.channel() {
-                let _ = channel.request(Operation::Activate { channel: number });
-            }
+        let returns = shown && view.has_focus();
+        if returns {
+            view.focus(&channel, FocusTarget::Terminal);
+        }
+        if shown && let Ok(number) = channel.channel() {
+            let _ = channel.request(Operation::Activate { channel: number });
         }
         // The Machine cancels a waiting paste as focus changes.
-        let asked = focused != view.has_focus() && view.paste.take().is_some();
+        let asked = (leaves || returns) && view.paste.take().is_some();
         drop(view);
         if asked && !self.shared.stopped() {
             self.shared.listener.paste_requested();
         }
     }
 
-    /// Whether the terminal, rather than a view over it such as Terminal Find's query, takes
-    /// what the person types. Programs reach the clipboard only while it shows and does, as
-    /// Clipboard Authority follows Terminal Input Focus on Desktop.
+    /// Whether the terminal, rather than a view over it such as Terminal Find's query or another
+    /// window, takes what the person types. Programs reach the clipboard only while it shows and
+    /// does, as Clipboard Authority follows Terminal Input Focus on Desktop. While a paste
+    /// confirmation holds the Pane's focus, which the dialog asking about it takes from the
+    /// terminal, the focus stays the confirmation's, and goes where this says once the paste goes.
     pub fn set_focused(&self, focused: bool) {
         let mut view = self.shared.lock();
         let before = view.has_focus();
         view.focused = focused;
         let after = view.has_focus();
-        let Some(channel) = view.channel.clone().filter(|_| before != after) else {
+        let Some(channel) = view
+            .channel
+            .clone()
+            .filter(|_| before != after && view.paste.is_none())
+        else {
             return;
         };
         let target = if after {
@@ -509,12 +516,6 @@ impl PaneTerminal {
             FocusTarget::Unfocused
         };
         view.focus(&channel, target);
-        // As in `set_visible`.
-        let asked = view.paste.take().is_some();
-        drop(view);
-        if asked && !self.shared.stopped() {
-            self.shared.listener.paste_requested();
-        }
     }
 
     /// The paste waiting for the person, if any.
@@ -941,11 +942,15 @@ impl View {
         }
     }
 
-    /// Gives focus back to the terminal once a paste confirmation went, while it has it.
+    /// Gives focus back to the terminal once a paste confirmation went, while it has it, or to
+    /// nothing while it does not, as when another window took it meanwhile.
     fn refocus(&mut self, channel: &ChannelHandle) {
-        if self.has_focus() {
-            self.focus(channel, FocusTarget::Terminal);
-        }
+        let target = if self.has_focus() {
+            FocusTarget::Terminal
+        } else {
+            FocusTarget::Unfocused
+        };
+        self.focus(channel, target);
     }
 
     /// Drops the input the connection could not send: it is never sent later.

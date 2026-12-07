@@ -970,8 +970,7 @@ fn claim_until_done(shared: &Arc<Shared>) {
     let mut reading = Reading::default();
     // Kept across claims only to draw the screen left while the next claim comes.
     let mut graphics = Graphics::new(Arc::clone(&shared.library));
-    // The person asked for a fresh shell, which the next claim that finds none starts.
-    let mut asked = false;
+    let mut intent = Intent::Open;
     while !shared.stopped() {
         // A claim makes this device the Active Client, which a hidden terminal must not become:
         // the Session would take its size while another client is in use.
@@ -981,22 +980,23 @@ fn claim_until_done(shared: &Arc<Shared>) {
         }
         let Some(link) = shared.live_link() else {
             shared.set_state(TerminalState::Connecting);
-            asked = false;
+            // A start asked for goes with the connection it was asked on.
+            if intent == Intent::Start {
+                intent = Intent::Look;
+            }
             wait(shared, None);
             continue;
         };
         claims += 1;
-        let select = AttachmentClaim::Select { explicit: true };
-        let mut claimed = claim(shared, &link, claims, select);
+        let mut claimed = claim(shared, &link, claims, intent.select());
         // Selecting starts no shell, so a start goes as a claim of its own once the Machine has
         // said the Pane has none and why.
         if let Claimed::Restored(restored) = &claimed
-            && let Dormant::Start(start) = dormant(restored, asked)
+            && let Dormant::Start(start) = dormant(restored, intent)
         {
             claims += 1;
             claimed = claim(shared, &link, claims, start);
         }
-        asked = false;
         match claimed {
             // A terminal released while it claimed drops the channel it got.
             Claimed::Attached(..) if shared.stopped() => return,
@@ -1023,6 +1023,7 @@ fn claim_until_done(shared: &Arc<Shared>) {
                 if let Release::Done = release {
                     return;
                 }
+                intent = Intent::Open;
                 // Typing waits for the next claim's own screen: that claim may find a Session
                 // another client started meanwhile, which the screen left does not show.
                 shared.set_state(TerminalState::Connecting);
@@ -1031,12 +1032,12 @@ fn claim_until_done(shared: &Arc<Shared>) {
                 graphics.clear();
                 shared.set_state(shown(&restored));
                 // Another client may start the Session, which a new Inventory shows.
-                asked = wait(shared, None) == Woken::Start;
+                intent = wait(shared, None).intent();
             }
             Claimed::Unavailable => {
                 graphics.clear();
                 shared.set_state(TerminalState::DirectoryUnavailable);
-                asked = wait(shared, None) == Woken::Start;
+                intent = wait(shared, None).intent();
             }
             Claimed::Gone => {
                 graphics.clear();
@@ -1046,8 +1047,33 @@ fn claim_until_done(shared: &Arc<Shared>) {
             // A start that got no answer may have run, so the next claim only looks.
             Claimed::Unanswered => {
                 shared.set_state(TerminalState::Connecting);
+                if intent == Intent::Start {
+                    intent = Intent::Look;
+                }
                 wait(shared, Some(RETRY));
             }
+        }
+    }
+}
+
+/// What a claim may start.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Intent {
+    /// The person opened the Pane, or it was live: selecting it makes this device its Active
+    /// Client, and a Pane the Machine restored after it restarted starts, as on first use.
+    Open,
+    /// The terminal looks again at a Pane it showed with no shell, as after the connection or the
+    /// Inventory changed. It starts nothing, so it only observes: on the Machine an explicit
+    /// selection starts the shell of a Pane whose directory came back.
+    Look,
+    /// The person asked for a fresh shell: Start Session or Try Again.
+    Start,
+}
+
+impl Intent {
+    fn select(self) -> AttachmentClaim {
+        AttachmentClaim::Select {
+            explicit: self != Self::Look,
         }
     }
 }
@@ -1061,11 +1087,16 @@ enum Dormant {
 }
 
 /// Starts the shell of a Pane the Machine restored after it restarted, as on first use. One that
-/// ended in this run of the Machine, or whose directory is unavailable, starts only when `asked`.
-fn dormant(restored: &Restored, asked: bool) -> Dormant {
+/// ended in this run of the Machine, or whose directory is unavailable, starts only when asked,
+/// and one the terminal already showed with no shell starts only then too.
+fn dormant(restored: &Restored, intent: Intent) -> Dormant {
     let start = AttachmentClaim::Start {
         core: restored.core,
     };
+    let asked = intent == Intent::Start;
+    if intent == Intent::Look {
+        return Dormant::Wait;
+    }
     if restored.directory_unavailable {
         return match (&restored.recovery, asked) {
             // Try Again checks the same directory: it chooses no other.
@@ -1103,6 +1134,16 @@ enum Woken {
     Changed,
     /// The person asked for a fresh shell.
     Start,
+}
+
+impl Woken {
+    /// What the next claim of a Pane shown with no shell may start.
+    fn intent(self) -> Intent {
+        match self {
+            Self::Changed => Intent::Look,
+            Self::Start => Intent::Start,
+        }
+    }
 }
 
 /// Waits for the connections to change, for a start, for `limit` when given, or for the end.
@@ -1764,9 +1805,9 @@ mod tests {
     #[test]
     fn a_shell_that_ended_starts_again_only_when_asked() {
         let ended = restored(Some(SessionEnd::Exited { code: 3 }), false);
-        assert!(matches!(dormant(&ended, false), Dormant::Wait));
+        assert!(matches!(dormant(&ended, Intent::Open), Dormant::Wait));
         assert!(matches!(
-            dormant(&ended, true),
+            dormant(&ended, Intent::Start),
             Dormant::Start(AttachmentClaim::Start { core }) if core == [7; 32]
         ));
         assert_eq!(
@@ -1780,7 +1821,7 @@ mod tests {
     #[test]
     fn a_shell_the_machine_restored_after_it_restarted_starts_on_first_use() {
         assert!(matches!(
-            dormant(&restored(None, false), false),
+            dormant(&restored(None, false), Intent::Open),
             Dormant::Start(AttachmentClaim::Start { core }) if core == [7; 32]
         ));
     }
@@ -1788,9 +1829,9 @@ mod tests {
     #[test]
     fn try_again_checks_the_same_unavailable_directory() {
         let unavailable = restored(None, true);
-        assert!(matches!(dormant(&unavailable, false), Dormant::Wait));
+        assert!(matches!(dormant(&unavailable, Intent::Open), Dormant::Wait));
         assert!(matches!(
-            dormant(&unavailable, true),
+            dormant(&unavailable, Intent::Start),
             Dormant::Start(AttachmentClaim::Repair {
                 replacement: None,
                 ..
@@ -1799,6 +1840,24 @@ mod tests {
         // The directory is what keeps the shell from starting, whatever ended the last one.
         let both = restored(Some(SessionEnd::Signaled), true);
         assert_eq!(shown(&both), TerminalState::DirectoryUnavailable);
+    }
+
+    #[test]
+    fn a_pane_shown_with_no_shell_is_only_observed_until_the_person_asks() {
+        // Selecting explicitly would start the shell of a Pane whose directory came back.
+        assert!(matches!(
+            Intent::Look.select(),
+            AttachmentClaim::Select { explicit: false }
+        ));
+        assert!(matches!(
+            Intent::Open.select(),
+            AttachmentClaim::Select { explicit: true }
+        ));
+        for pane in [restored(None, false), restored(None, true)] {
+            assert!(matches!(dormant(&pane, Intent::Look), Dormant::Wait));
+        }
+        assert_eq!(Woken::Changed.intent(), Intent::Look);
+        assert_eq!(Woken::Start.intent(), Intent::Start);
     }
 
     #[test]

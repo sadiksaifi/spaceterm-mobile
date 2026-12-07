@@ -360,7 +360,9 @@ impl PaneTerminal {
     }
 
     /// A swipe of `rows` for the program that asked for the wheel, positive toward older rows,
-    /// with the finger at `column` and `row`, in cells from the grid's top-left.
+    /// with the finger at `column` and `row`, in cells from the grid's top-left. Like a touch,
+    /// it goes nowhere unless the terminal is live, and the platform sends neither while it shows
+    /// a screen from before.
     pub fn swipe(&self, rows: i32, phase: SwipePhase, column: f32, row: f32) {
         self.shared
             .inbox
@@ -370,7 +372,7 @@ impl PaneTerminal {
     /// A touch at `column` and `row`, in cells from the grid's top-left, for the program while it
     /// tracks the mouse: the finger coming down, moving or lifting, as the left button's press,
     /// motion and release, as Desktop's pointer is. A touch pressed while the program did not
-    /// track the mouse sends nothing.
+    /// track the mouse sends nothing, and so does one while the terminal is not live.
     pub fn pointer(&self, phase: PointerPhase, column: f32, row: f32) {
         self.shared.inbox.push(Event::Pointer(phase, (column, row)));
     }
@@ -1402,6 +1404,14 @@ fn live(
                         copied(shared, &copy);
                     }
                 }
+                continue;
+            }
+            // A gesture queued while the claim before went is for the screen it left, which this
+            // channel's Session may not show: until its own screen, gestures go nowhere, as
+            // typing does.
+            Some(Event::Swipe(..) | Event::Pointer(..))
+                if shared.lock().state != TerminalState::Live =>
+            {
                 continue;
             }
             Some(Event::Swipe(rows, phase, at)) => {

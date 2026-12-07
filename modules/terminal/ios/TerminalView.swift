@@ -251,7 +251,7 @@ final class TerminalView: ExpoView {
     findBar.onClose = { [weak self] in self?.closeFind() }
     swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
-      guard let self else { return }
+      guard let self, showsLive else { return }
       let cell = canvas.cell(at: convert(point, to: canvas))
       terminal?.swipe(rows: rows, phase: phase, column: cell.column, row: cell.row)
     }
@@ -382,8 +382,15 @@ final class TerminalView: ExpoView {
     return canvas.convert(rect, to: self)
   }
 
+  /**
+   * Whether the screen shown is the live one. A screen left from before, as while the terminal
+   * reconnects, may not be what the Session shows next, so a gesture on it goes nowhere.
+   */
+  private var showsLive: Bool { told == .live }
+
   /** Sends the program a touch at `point`, in the view's coordinates, as its mouse. */
   private func pointer(_ phase: PointerPhase, at point: CGPoint) {
+    guard showsLive else { return }
     let cell = canvas.cell(at: convert(point, to: canvas))
     terminal?.pointer(phase: phase, column: cell.column, row: cell.row)
   }

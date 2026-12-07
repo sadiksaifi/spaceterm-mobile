@@ -20,8 +20,9 @@ import uniffi.spaceterm_mobile.TerminalScreen
  * the view that draws them, draws the stretch and the scroll bar too.
  *
  * While the view follows the screen, it keeps the cursor's row in view, as when the keyboard
- * covers the bottom rows or the Session's grid is a larger client's. Each line the view's top
- * moves to reaches the terminal, which draws the lines around it before the finger gets there.
+ * covers the bottom rows or the Session's grid is a larger client's, and the lines slide there
+ * with the keyboard as it comes and goes. Each line the view's top moves to reaches the terminal,
+ * which draws the lines around it before the finger gets there.
  */
 class TerminalScroll(private val host: View) {
   /** Told the line at the view's top, fractions included, each time it may have moved. */
@@ -59,7 +60,7 @@ class TerminalScroll(private val host: View) {
     private set
 
   /** The line at the view's top, fractions included. */
-  private val top: Double
+  val top: Double
     get() = base.toDouble() + offset / rowHeight
 
   private var screen: TerminalScreen? = null
@@ -72,6 +73,8 @@ class TerminalScroll(private val host: View) {
   private var sent: ULong? = null
   /** What the view kept in view when it last followed the screen. */
   private var kept: Kept? = null
+  /** The slide on its way, as the keyboard moves the lines. */
+  private var sliding: Slide? = null
 
   private val scroller = OverScroller(host.context)
   /** Where the glide's scroller was at the last frame. */
@@ -90,6 +93,7 @@ class TerminalScroll(private val host: View) {
     val previous = screen
     screen = next
     if (next == null) {
+      sliding = null
       sent = null
       kept = null
       return
@@ -100,12 +104,22 @@ class TerminalScroll(private val host: View) {
       // has it.
       halt()
       if (previous?.place?.epoch != place.epoch) {
+        // A slide on its way goes on over the same lines, which the new epoch may number anew.
+        sliding = previous?.let { previous ->
+          val shift = renumbered(previous, next)
+          sliding?.let { it.copy(from = it.from + shift, to = it.to + shift) }
+        }
         base = place.oldest
         sent = null
         kept = null
       }
     }
-    if (moving) request() else settle()
+    if (moving) {
+      sliding = null
+      request()
+    } else {
+      settle()
+    }
   }
 
   /** Starts over, as for another terminal, whose moves count from the first. */
@@ -118,6 +132,31 @@ class TerminalScroll(private val host: View) {
   /** Fits the view's new size, insets, or row height. */
   fun layout() {
     if (!moving) settle()
+  }
+
+  /**
+   * Slides the lines from line `from` at the view's top to where the view has them now, as the
+   * keyboard moves them, so they go with it. `slide` moves them along.
+   */
+  fun beginSlide(from: Double) {
+    // A slide on its way starts again, toward where it was going.
+    val end = sliding?.to ?: top
+    sliding = null
+    if (abs(end - from) * rowHeight < 0.5) return move(offsetOf(end))
+    sliding = Slide(from, end, 0.0)
+    slide(0.0)
+  }
+
+  /** Moves a slide `fraction` of the way, from 0 to 1, where it ends. */
+  fun slide(fraction: Double) {
+    val slide = sliding
+    if (slide == null || moving) {
+      sliding = null
+      return
+    }
+    sliding = if (fraction < 1) slide.copy(fraction = fraction) else null
+    // Past the content's end at times: the keyboard going down shortens it at once.
+    place(offsetOf(slide.from + (slide.to - slide.from) * fraction.coerceIn(0.0, 1.0)))
   }
 
   // The person's moves
@@ -313,6 +352,16 @@ class TerminalScroll(private val host: View) {
    * way there. A view that follows the screen keeps the cursor's row in view.
    */
   private fun settle() {
+    // A slide on its way settles from where it ends, then goes on toward where the view now does.
+    val slide = sliding ?: return arrive()
+    move(offsetOf(slide.to))
+    arrive()
+    sliding = slide.copy(to = top)
+    slide(slide.fraction)
+  }
+
+  /** Settles the view where it ends up, past any slide. */
+  private fun arrive() {
     val screen = screen ?: return
     val place = screen.place
     if (base != place.oldest) {
@@ -363,13 +412,28 @@ class TerminalScroll(private val host: View) {
     return place.screen.toDouble() + min(max(0, row), rows - fits)
   }
 
+  /**
+   * How much further on `next`'s epoch numbers the lines `previous` showed: the cursor's line is
+   * the same, or else the screen's end.
+   */
+  private fun renumbered(previous: TerminalScreen, next: TerminalScreen): Double {
+    val before = previous.cursor?.line ?: (previous.place.screen + previous.rows.toULong())
+    val after = next.cursor?.line ?: (next.place.screen + next.rows.toULong())
+    return after.toLong().toDouble() - before.toLong().toDouble()
+  }
+
   /** The offset that puts line `line` at the view's top. */
   private fun offsetOf(line: Double): Double = (line - base.toDouble()) * rowHeight
 
   /** Moves the view to `to`, within the content, and tells the terminal when the person moved it. */
   private fun move(to: Double) {
     val (lowest, highest) = bounds()
-    offset = min(max(to, lowest), highest)
+    place(min(max(to, lowest), highest))
+  }
+
+  /** Puts the view at `to`, wherever that is. */
+  private fun place(to: Double) {
+    offset = to
     onTop?.invoke(top)
     if (moving) {
       request()
@@ -397,6 +461,9 @@ class TerminalScroll(private val host: View) {
       gliding = false
     }
   }
+
+  /** A slide from the line at the view's top `from` to `to`, `fraction` of the way there. */
+  private data class Slide(val from: Double, val to: Double, val fraction: Double)
 
   /** What the view kept in view when it last followed the screen. */
   private data class Kept(val cursor: ULong?, val screen: ULong, val room: Float)

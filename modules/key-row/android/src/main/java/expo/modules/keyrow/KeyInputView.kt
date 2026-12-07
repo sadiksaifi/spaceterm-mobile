@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import uniffi.spaceterm_mobile.Key
 import uniffi.spaceterm_mobile.KeyInput
@@ -41,7 +42,7 @@ import uniffi.spaceterm_mobile.Typed
  * until it is committed; only then does it go to `onTyped`, as on Desktop.
  *
  * Android has no view that rides on the keyboard, so the row is drawn over the activity's content
- * while this view has the keyboard, on the keyboard's top edge as it moves.
+ * while this view has the keyboard, on the keyboard's top edge as it moves, and goes down with it.
  */
 class KeyInputView(context: Context) : View(context), RowActions {
   /** What each key typed, for the terminal to send. */
@@ -61,10 +62,18 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
   /**
    * Where the top of the row's keys settles as the keyboard comes and goes, in pixels from the
-   * window's top, each time that changes; `null` once the row is gone. It is where the keyboard
-   * ends up, not where it is on its way there.
+   * window's top, each time that changes; `null` while the row is not over a keyboard. It is where
+   * the keyboard ends up, not where it is on its way there: a change while `sliding` comes as the
+   * keyboard starts to move, and `onSlide` follows it there.
    */
   var onRowTop: ((Int?) -> Unit)? = null
+
+  /** How far the keyboard is on its way to where `onRowTop` last told, from 0 to 1, each frame. */
+  var onSlide: ((Float) -> Unit)? = null
+
+  /** Whether the keyboard is sliding in, out, or to another height. */
+  var sliding = false
+    private set
 
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
   var active = true
@@ -92,12 +101,18 @@ class KeyInputView(context: Context) : View(context), RowActions {
   private var composing: Composing? = null
   /** What `onRowTop` last told. */
   private var rowTop: Int? = null
+  /** The row goes down with the keyboard, which takes it away once it is gone. */
+  private var leaving = false
+  /** The keyboard's top, from the window's bottom, as its slide started and where it ends. */
+  private var slideFrom = 0
+  private var slideTo = 0
 
   init {
     // Focusable in touch mode only while it has the keyboard: a view that is gives focus back to
     // itself when it clears it, so the keyboard would not stay down.
     isFocusable = true
     setOnClickListener { if (active && takesTap()) showKeyboard() }
+    ViewCompat.setWindowInsetsAnimationCallback(this, KeyboardSlide())
   }
 
   // A button TalkBack activates, as a tap raises the keyboard.
@@ -128,7 +143,6 @@ class KeyInputView(context: Context) : View(context), RowActions {
     if (gainFocus && active) {
       showRow()
     } else {
-      removeRow()
       removeCallbacks(putAway)
       accent = 0
       isFocusableInTouchMode = false
@@ -136,17 +150,26 @@ class KeyInputView(context: Context) : View(context), RowActions {
       dropConnection()
       // The keyboard goes down unless focus went to another text field, which keeps it. Focus
       // reaches that field after this view has lost it, so look once it has.
+      leaving = true
       post {
-        if (!hasFocus() && rootView.findFocus()?.onCheckIsTextEditor() != true) {
-          inputMethods.hideSoftInputFromWindow(windowToken, 0)
-        }
+        if (hasFocus()) return@post
+        if (rootView.findFocus()?.onCheckIsTextEditor() == true || !imeVisible()) return@post removeRow()
+        inputMethods.hideSoftInputFromWindow(windowToken, 0)
+        // The row goes down with the keyboard; a keyboard that does not go takes it at once.
+        postDelayed(rowGone, KEYBOARD_SWITCH)
       }
     }
   }
 
+  private val rowGone = Runnable { if (!hasFocus()) removeRow() }
+
+  private fun imeVisible() = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
   override fun onDetachedFromWindow() {
+    sliding = false
     removeRow()
     removeCallbacks(putAway)
+    removeCallbacks(rowGone)
     dropConnection()
     super.onDetachedFromWindow()
   }
@@ -160,7 +183,8 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
   private fun send(typed: Typed) {
     latches = keys.latches()
-    onTyped?.invoke(typed)
+    // The row going down with the keyboard types nothing.
+    if (hasFocus()) onTyped?.invoke(typed)
   }
 
   private fun compose(next: Composing?) {
@@ -177,7 +201,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
   // The row
 
   private fun showRow() {
-    if (row != null) return
+    leaving = false
+    removeCallbacks(rowGone)
+    if (row != null) return tellRowTop()
     val content = rootView.findViewById<ViewGroup>(android.R.id.content) ?: return
     val view = ComposeView(content.context).apply {
       // The row takes taps without taking the focus, which would close the keyboard.
@@ -198,18 +224,25 @@ class KeyInputView(context: Context) : View(context), RowActions {
   }
 
   private fun removeRow() {
-    val view = row ?: return
+    leaving = false
+    removeCallbacks(rowGone)
+    val view = row ?: return tellRowTop()
     (view.parent as? ViewGroup)?.removeView(view)
     row = null
     tellRowTop()
   }
 
-  /** Tells where the row's keys settle: on the keyboard where it ends up, or on the navigation bar. */
+  /**
+   * Tells where the row's keys settle: on the keyboard where it ends up, or on the navigation bar
+   * while a hardware keyboard stands in for the system's. A system keyboard on its way up or down
+   * leaves it as it is until the keyboard starts to move, so the terminal moves with it.
+   */
   private fun tellRowTop() {
     val content = row?.parent as? View
-    val top = content?.let {
-      val insets = ViewCompat.getRootWindowInsets(this)
-      val ime = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    val insets = ViewCompat.getRootWindowInsets(this)
+    val ime = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
+    val hardware = resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    val top = content?.takeIf { if (leaving) ime else ime || hardware }?.let {
       val below = insets?.getInsets(WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
       val origin = IntArray(2).also(it::getLocationInWindow)[1]
       origin + it.height - below - (rowHeight(ime).value * resources.displayMetrics.density).toInt()
@@ -217,6 +250,52 @@ class KeyInputView(context: Context) : View(context), RowActions {
     if (top == rowTop) return
     rowTop = top
     onRowTop?.invoke(top)
+  }
+
+  /** The keyboard's top, or the navigation bar's without it, from the window's bottom, in `insets`. */
+  private fun keyboardEdge(insets: WindowInsetsCompat?): Int =
+    insets?.getInsets(WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+
+  /**
+   * Follows the system keyboard frame by frame as it slides: where it ends up goes to `onRowTop`
+   * as it starts, then how far along it is to `onSlide` each frame, so the terminal moves with it
+   * and the row on its edge, and resizes once.
+   */
+  private inner class KeyboardSlide : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+    private fun keyboard(animation: WindowInsetsAnimationCompat) = animation.typeMask and WindowInsetsCompat.Type.ime() != 0
+
+    override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+      if (!keyboard(animation)) return
+      slideFrom = keyboardEdge(ViewCompat.getRootWindowInsets(this@KeyInputView))
+      sliding = true
+    }
+
+    override fun onStart(
+      animation: WindowInsetsAnimationCompat,
+      bounds: WindowInsetsAnimationCompat.BoundsCompat
+    ): WindowInsetsAnimationCompat.BoundsCompat {
+      if (keyboard(animation)) {
+        slideTo = keyboardEdge(ViewCompat.getRootWindowInsets(this@KeyInputView))
+        tellRowTop()
+      }
+      return bounds
+    }
+
+    override fun onProgress(insets: WindowInsetsCompat, running: List<WindowInsetsAnimationCompat>): WindowInsetsCompat {
+      if (!sliding || running.none(::keyboard)) return insets
+      val span = slideTo - slideFrom
+      onSlide?.invoke(if (span == 0) 1f else ((keyboardEdge(insets) - slideFrom).toFloat() / span).coerceIn(0f, 1f))
+      return insets
+    }
+
+    override fun onEnd(animation: WindowInsetsAnimationCompat) {
+      if (!keyboard(animation) || !sliding) return
+      sliding = false
+      onSlide?.invoke(1f)
+      // The row went down with the keyboard. Once the system is done telling the views of it, as
+      // a view taken away meanwhile breaks its walk through them.
+      post { if (leaving && !imeVisible()) removeRow() }
+    }
   }
 
   override fun press(key: RowKey) {

@@ -30,8 +30,9 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * pushes, and sends what is typed, all natively. The grid fills the room `inset` leaves, or the
  * room above the key row while the keyboard is up, so the Terminal Session takes that size while
  * this device is its Pane's Active Client. A full-screen program fits what shows, as on any other
- * client. A vertical swipe scrolls through history as any Android list does, or goes to the program
- * that asked for the wheel. A program that tracks the mouse takes taps and other drags too.
+ * client. The lines slide with the keyboard as it comes and goes. A vertical swipe scrolls through
+ * history as any Android list does, or goes to the program that asked for the wheel. A program that
+ * tracks the mouse takes taps and other drags too.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -121,6 +122,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       rowTop = top
       placeGrid()
     }
+    input.onSlide = { fraction -> scroll.slide(fraction.toDouble()) }
     canvas.scroller = scroll
     scroll.onTop = { top -> canvas.scroll(top) }
     scroll.onLine = { line, serial -> terminal?.scroll(line, serial) }
@@ -176,12 +178,14 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    * they are up, then fits the terminal to it.
    */
   private fun placeGrid() {
+    val line = scroll.top
     val origin = IntArray(2).also(::getLocationInWindow)[1]
     val keyboard = rowTop?.let { max(0, origin + height - it) } ?: 0
     // On whole pixels, so the rows and their text lie on the screen's pixels.
     val pixels = { dp: Double -> (dp * density).roundToInt().toFloat() }
     val gap = pixels(inset.vertical)
     val bottom = (pixels(inset.bottom) + gap).coerceAtLeast(if (keyboard > 0) keyboard + gap else 0f)
+    val moved = bottom != canvas.inset.bottom
     canvas.inset = Edges(
       left = pixels(inset.horizontal),
       top = pixels(inset.top + inset.lead),
@@ -194,6 +198,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     scroll.rowHeight = canvas.rowHeight
     scroll.inset = canvas.inset
     scroll.layout()
+    // A keyboard that slides in or out takes the lines with it, as it does a text field's.
+    if (moved && input.sliding) scroll.beginSlide(line)
     connect()
   }
 

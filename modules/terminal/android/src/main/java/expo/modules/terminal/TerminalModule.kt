@@ -30,13 +30,14 @@ class TerminalModule : Module() {
       Prop("pasteTooLargeText") { view: TerminalView, text: PasteTooLargeText -> view.pasteTooLargeText = text }
       Prop("openLinkTitle") { view: TerminalView, title: String -> view.openLinkTitle = title }
 
-      Events("onState", "onUnsent", "onPasteboard", "onOpenLink")
+      Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onTakesBack")
 
       // The view lets go of its terminal on the main thread, so these reach it there too.
       AsyncFunction("start") { view: TerminalView -> view.start() }.runOnQueue(Queues.MAIN)
       AsyncFunction("retry") { view: TerminalView -> view.retry() }.runOnQueue(Queues.MAIN)
       // It reads the clipboard and may show a dialog, on the main thread.
       AsyncFunction("paste") { view: TerminalView -> view.paste() }.runOnQueue(Queues.MAIN)
+      AsyncFunction("back") { view: TerminalView -> view.back() }.runOnQueue(Queues.MAIN)
 
       OnViewDidUpdateProps { view: TerminalView -> view.connect() }
     }

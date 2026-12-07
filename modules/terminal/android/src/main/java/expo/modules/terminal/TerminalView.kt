@@ -45,7 +45,7 @@ import uniffi.spaceterm_mobile.TerminalStyle
  *
  * Copy and Paste work as in Android text, and a paste that could run commands asks first. Programs
  * reach the clipboard and ring the bell as the person allows, and hear focus leave while the app is
- * in the background.
+ * in the background. Back clears a Selection before it leaves the screen, through `back`.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -119,6 +119,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   val onPasteboard by EventDispatcher()
   /** Open Link on a Selection made on a link, with its web address. */
   val onOpenLink by EventDispatcher()
+  /**
+   * Whether Back now takes a Selection away, by `back`, rather than leave the screen, each time
+   * that changes. React Native hears Back before the activity's dispatcher would tell a view.
+   */
+  val onTakesBack by EventDispatcher()
 
   val input = KeyInputView(context)
   private val canvas = TerminalCanvas(context)
@@ -143,6 +148,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /** What `onPasteboard` last told. */
   private var toldPasteboard: Boolean? = null
   private val clipChanged = ClipboardManager.OnPrimaryClipChangedListener { tellPasteboard() }
+  /** What `onTakesBack` last told. */
+  private var toldBack = false
   /** The activity the view shows in, whose going to the background hides the terminal. */
   private var lifecycle: Lifecycle? = null
   private val lifecycleChanged = LifecycleEventObserver { _: LifecycleOwner, event: Lifecycle.Event ->
@@ -193,6 +200,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     selection.onAutoscroll = { pixels -> scroll.nudge(pixels) }
     selection.pasteable = { clipboardHasText() }
     selection.typing = { input.hasFocus() }
+    selection.onTakesTap = { syncBack() }
     swipe.rowHeight = { canvas.rowHeight }
     swipe.onRows = rows@{ rows, phase, x, y ->
       if (!showsLive) return@rows
@@ -397,6 +405,18 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    */
   fun paste() {
     input.paste()
+  }
+
+  /** Clears a Selection, and its toolbar, as Android's text does. */
+  fun back() {
+    selection.clear()
+  }
+
+  private fun syncBack() {
+    val takes = selection.takesTap
+    if (takes == toldBack) return
+    toldBack = takes
+    onTakesBack(mapOf("takes" to takes))
   }
 
   private fun close() {

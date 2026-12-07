@@ -43,6 +43,8 @@ export type TerminalHandle = {
   paste(): Promise<void>;
   /** Opens Terminal Find over the terminal, with the keyboard up for its query. */
   find(): Promise<void>;
+  /** Android: does what Back does while `onTakesBack` says it takes it. */
+  back(): Promise<void>;
 };
 
 export type TerminalProps = Pick<ViewProps, "style"> & {
@@ -104,6 +106,11 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
   /** Open Link on a link to `url`, a web address. */
   onOpenLink?: (event: NativeSyntheticEvent<{ url: string }>) => void;
+  /**
+   * Android: whether Back now clears a Selection rather than leave the screen, each time that
+   * changes. Back then calls `back`.
+   */
+  onTakesBack?: (event: NativeSyntheticEvent<{ takes: boolean }>) => void;
   ref?: Ref<TerminalHandle>;
 };
 

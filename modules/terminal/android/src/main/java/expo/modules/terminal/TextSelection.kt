@@ -69,6 +69,9 @@ class TextSelection(private val canvas: TerminalCanvas) {
   val takesTap: Boolean
     get() = active || toolbar != null
 
+  /** Told each time `takesTap` may have changed, as Back then clears the Selection first. */
+  var onTakesTap: (() -> Unit)? = null
+
   private val density = canvas.resources.displayMetrics.density
   /** The epoch the Selection's lines count in. */
   private var epoch: ULong? = null
@@ -85,6 +88,7 @@ class TextSelection(private val canvas: TerminalCanvas) {
       if (value == field) return
       field = value
       canvas.invalidate()
+      onTakesTap?.invoke()
     }
 
   /** The Selection a hold started from, which its drag extends, and the end a handle drag moves. */
@@ -107,6 +111,10 @@ class TextSelection(private val canvas: TerminalCanvas) {
   private val autoscroll = Choreographer.FrameCallback { autoscrolled(it) }
 
   private var toolbar: ActionMode? = null
+    set(value) {
+      field = value
+      onTakesTap?.invoke()
+    }
   /** Where the toolbar points when it offers only Paste. */
   private var pasteTarget: RectF? = null
   /** The toolbar was put away while the lines move, and comes back once they stop. */

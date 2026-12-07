@@ -3,8 +3,8 @@ import terminalIcon from "@expo/material-symbols/terminal.xml";
 import { Button, LoadingIndicator, OutlinedButton, Text } from "@expo/ui/jetpack-compose";
 import { padding } from "@expo/ui/jetpack-compose/modifiers";
 import { openBrowserAsync } from "expo-web-browser";
-import { use, useRef } from "react";
-import { StyleSheet, View } from "react-native";
+import { use, useEffect, useRef, useState } from "react";
+import { BackHandler, StyleSheet, View } from "react-native";
 
 import { Terminal, type TerminalHandle } from "@/modules/terminal";
 import type { Workspace } from "@/shared/machines/model";
@@ -60,6 +60,17 @@ export function LiveTerminal({
   const terminal = useRef<TerminalHandle>(null);
   const cover = useTerminalCover(paneId);
   const controls = useMenuControls(paneId, terminal);
+  // Back clears a Selection before it leaves the screen.
+  const [back, setBack] = useState({ pane: paneId, takes: false });
+  const takesBack = back.pane === paneId && back.takes;
+  useEffect(() => {
+    if (!takesBack) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      void terminal.current?.back();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [takesBack]);
   return (
     <>
       {/* TalkBack reads the cover alone, not the terminal it covers. */}
@@ -96,6 +107,7 @@ export function LiveTerminal({
           }}
           onUnsent={cover.onUnsent}
           onPasteboard={controls.onPasteboard}
+          onTakesBack={({ nativeEvent }) => setBack({ pane: paneId, takes: nativeEvent.takes })}
         />
       </View>
       {cover.shown !== null && (

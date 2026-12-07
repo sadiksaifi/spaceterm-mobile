@@ -33,6 +33,7 @@ import uniffi.spaceterm_mobile.PaneSummary
 import uniffi.spaceterm_mobile.GroupSummary
 import uniffi.spaceterm_mobile.MissingDirectory
 import uniffi.spaceterm_mobile.RunColor
+import uniffi.spaceterm_mobile.RunUnderline
 import uniffi.spaceterm_mobile.ScreenRun
 import uniffi.spaceterm_mobile.TabSummary
 import uniffi.spaceterm_mobile.WorkspaceSummary
@@ -395,18 +396,29 @@ private fun PaneScreen.toMap() = mapOf(
     PaneSession.NOT_STARTED -> "not-started"
     PaneSession.ENDED -> "ended"
   },
+  "columns" to columns.toInt(),
   "rows" to rows.map { row -> row.map { it.toMap() } }
 )
 
 private fun ScreenRun.toMap() = mapOf(
   "text" to text,
+  "cells" to cells.map { it.toInt() },
   "foreground" to foreground?.toValue(),
   "background" to background?.toValue(),
   "inverse" to inverse,
   "bold" to bold,
   "faint" to faint,
   "italic" to italic,
-  "underline" to underline,
+  "underline" to when (underline) {
+    RunUnderline.SINGLE -> "single"
+    RunUnderline.DOUBLE -> "double"
+    RunUnderline.CURLY -> "curly"
+    RunUnderline.DOTTED -> "dotted"
+    RunUnderline.DASHED -> "dashed"
+    null -> null
+  },
+  "underlineColor" to underlineColor?.toValue(),
+  "overline" to overline,
   "strikethrough" to strikethrough
 )
 

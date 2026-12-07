@@ -376,6 +376,7 @@ private func paneScreen(_ screen: PaneScreen) -> [String: Any] {
   [
     "pane": screen.pane,
     "session": paneSession(screen.session),
+    "columns": Int(screen.columns),
     "rows": screen.rows.map { $0.map(screenRun) },
   ]
 }
@@ -391,15 +392,28 @@ private func paneSession(_ session: PaneSession) -> String {
 private func screenRun(_ run: ScreenRun) -> [String: Any] {
   [
     "text": run.text,
+    "cells": run.cells.map(Int.init),
     "foreground": runColor(run.foreground),
     "background": runColor(run.background),
     "inverse": run.inverse,
     "bold": run.bold,
     "faint": run.faint,
     "italic": run.italic,
-    "underline": run.underline,
+    "underline": run.underline.map(runUnderline) as Any? ?? NSNull(),
+    "underlineColor": runColor(run.underlineColor),
+    "overline": run.overline,
     "strikethrough": run.strikethrough,
   ]
+}
+
+private func runUnderline(_ underline: RunUnderline) -> String {
+  switch underline {
+  case .single: "single"
+  case .double: "double"
+  case .curly: "curly"
+  case .dotted: "dotted"
+  case .dashed: "dashed"
+  }
 }
 
 /// `#rrggbb` as a string, a palette entry as its index, the terminal's own color as null.

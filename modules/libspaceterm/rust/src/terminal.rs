@@ -10,7 +10,7 @@
 //! Over a slow connection, a key typed at the shell's prompt shows before the Machine echoes it,
 //! as on Desktop under ADR 0051: predictions draw over the Machine's screen, underlined, and go as
 //! its echo arrives or proves them wrong. A frozen screen shows only what the Machine sent.
-mod draw;
+pub(crate) mod draw;
 mod graphics;
 mod links;
 mod reading;
@@ -1706,7 +1706,7 @@ fn pane_size(size: TerminalSize) -> Option<PaneSize> {
     .ok()
 }
 
-fn presentation(style: &TerminalStyle) -> PresentationStyle {
+pub(crate) fn presentation(style: &TerminalStyle) -> PresentationStyle {
     let rgb = |color: u32| {
         let [_, r, g, b] = color.to_be_bytes();
         [r, g, b]

@@ -75,6 +75,8 @@ export type NativeGroup = {
 export type NativePaneScreen = {
   pane: string;
   session: "live" | "not-started" | "ended";
+  /** The columns the Machine sent, at most the screen's; 0 with no screen. */
+  columns: number;
   rows: NativeScreenRun[][];
 };
 
@@ -84,6 +86,11 @@ export type NativePaneScreen = {
  */
 export type NativeScreenRun = {
   text: string;
+  /**
+   * The length in bytes of each cell's text, a wide cell followed by an empty one. Empty when each
+   * character fills one cell.
+   */
+  cells: readonly number[];
   foreground: string | number | null;
   background: string | number | null;
   /** Foreground and background trade places. */
@@ -91,7 +98,10 @@ export type NativeScreenRun = {
   bold: boolean;
   faint: boolean;
   italic: boolean;
-  underline: boolean;
+  underline: "single" | "double" | "curly" | "dotted" | "dashed" | null;
+  /** `null` is the text's color. */
+  underlineColor: string | number | null;
+  overline: boolean;
   strikethrough: boolean;
 };
 

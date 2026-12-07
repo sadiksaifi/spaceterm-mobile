@@ -27,13 +27,16 @@ const bright = [
 const theme = { foreground: "#d8d8dc", background: "#1c1c1e", normal, bright };
 const run = (extra: Partial<ScreenRun>): ScreenRun => ({
   text: "x",
+  cells: [],
   foreground: null,
   background: null,
   inverse: false,
   bold: false,
   faint: false,
   italic: false,
-  underline: false,
+  underline: null,
+  underlineColor: null,
+  overline: false,
   strikethrough: false,
   ...extra,
 });

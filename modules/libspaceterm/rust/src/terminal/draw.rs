@@ -202,7 +202,13 @@ impl Painter {
         row: &[CellSnapshot<Hyperlink>],
         found: &[FindHighlight],
     ) -> TerminalLine {
-        line(row, &self.colors(), found)
+        let cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
+        line(&cells, &self.colors(), found)
+    }
+
+    /// A row of `cells`, one per column, with no Find matches.
+    pub(crate) fn cells_line(&self, cells: &[Cell<'_>]) -> TerminalLine {
+        line(cells, &self.colors(), &[])
     }
 
     /// The cursor of `screen`, whose top row is line `top`.
@@ -215,12 +221,8 @@ impl Painter {
     }
 }
 
-fn line(
-    row: &[CellSnapshot<Hyperlink>],
-    colors: &Colors<'_>,
-    found: &[FindHighlight],
-) -> TerminalLine {
-    let plan = render::plan_row(row.iter().map(cell), colors, 0, found);
+fn line(cells: &[Cell<'_>], colors: &Colors<'_>, found: &[FindHighlight]) -> TerminalLine {
+    let plan = render::plan_row(cells.iter().copied(), colors, 0, found);
     let span = |start: usize, len: usize, color: Color| CellSpan {
         start: column(start),
         len: column(len),
@@ -290,17 +292,17 @@ fn line(
     // Each box drawing, block or Powerline character is a run of its own, one cell's, so the
     // platform can draw it as shapes that fill the cell, as the desktop does.
     for symbol in &plan.symbols {
-        let Some(cell) = row.get(symbol.start) else {
+        let Some(cell) = cells.get(symbol.start) else {
             continue;
         };
         text.push(TextRun {
             column: column(symbol.start),
             width: u16::from(symbol.width_cells),
-            text: cell.text.to_string(),
+            text: cell.text.to_owned(),
             per_cell: false,
             color: pack(symbol.color),
-            bold: cell.bold,
-            italic: cell.italic,
+            bold: cell.style.bold,
+            italic: cell.style.italic,
             blinking: symbol.blinking,
         });
     }

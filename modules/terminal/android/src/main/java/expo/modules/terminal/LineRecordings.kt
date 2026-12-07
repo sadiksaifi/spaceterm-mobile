@@ -11,7 +11,9 @@ import kotlin.math.ceil
  * until what it shows changes, as iOS keeps a layer for each line. A scroll then moves recordings,
  * and output redraws only the lines it touches. A line that changes every time, as a full-screen
  * program redraws its lines, draws directly instead: recording it each time would cost more than
- * it saves. Recordings need Android 10 and a hardware canvas; elsewhere each line draws anew.
+ * it saves. Only the lines a frame draws keep theirs, so a recording of what a line no longer
+ * shows, with the images it draws, never outlasts the next frame. Recordings need Android 10 and a
+ * hardware canvas; elsewhere each line draws anew.
  */
 internal class LineRecordings {
   private val recordings = HashMap<ULong, Recording>()
@@ -39,7 +41,7 @@ internal class LineRecordings {
   /** Draws every line anew, as when how lines draw changed. */
   fun redraw() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-    for (recording in recordings.values) recording.forget()
+    for (recording in recordings.values) recording.discard()
   }
 
   @RequiresApi(Build.VERSION_CODES.Q)
@@ -74,14 +76,10 @@ internal class LineRecordings {
       canvas.drawRenderNode(node)
     }
 
-    fun forget() {
-      key = null
-      drawn = null
-    }
-
     fun discard() {
       node.discardDisplayList()
-      forget()
+      key = null
+      drawn = null
     }
   }
 }

@@ -334,6 +334,7 @@ class TerminalCanvas(context: Context) :
     }
     canvas.save()
     canvas.clipRect(0f, clip, width.toFloat(), height.toFloat())
+    var drawnLines: ULongRange? = null
     for ((index, line) in screen.lines.withIndex()) {
       val number = screen.first + index.toULong()
       val start = rowStart(number.toDouble())
@@ -342,6 +343,7 @@ class TerminalCanvas(context: Context) :
       val lineHeight = rowStart(number.toDouble() + 1) - start.toFloat()
       val y = inset.top + (start - offset)
       if (y + lineHeight <= clip || y >= height) continue
+      drawnLines = (drawnLines?.first ?: number)..number
       drawer.height = lineHeight
       canvas.save()
       canvas.translate(0f, y)
@@ -357,6 +359,8 @@ class TerminalCanvas(context: Context) :
       }
       canvas.restore()
     }
+    // A line out of sight may change unseen, and its recording would hold what it showed.
+    recordings.keep(drawnLines)
     if (cursor != null) drawComposing(cursor, offset, canvas)
     overlay?.invoke(canvas)
     drawFade(canvas)

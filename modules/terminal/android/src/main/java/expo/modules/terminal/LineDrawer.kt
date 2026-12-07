@@ -19,7 +19,7 @@ import uniffi.spaceterm_mobile.TerminalLine
  * live terminal and a Pane's snapshot draw theirs: backgrounds, Find's matches, underlines and
  * overlines, text, then strikethroughs, each in its cells. Lengths are in pixels.
  */
-class LineDrawer(val metrics: CellMetrics) {
+class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   /** Where the first column starts. */
   var left = 0f
   /** The screen's columns. A background out to the last one colors the margin out to `right`. */
@@ -74,6 +74,11 @@ class LineDrawer(val metrics: CellMetrics) {
     drawLines(line, over = false, canvas)
     for (run in line.text) {
       if (!shows(run.blinking)) continue
+      // Box drawing, blocks and Powerline separators fill their cells, so they join across rows.
+      if (!run.perCell) {
+        val cells = span(run.column.toInt(), run.width.toInt(), rect)
+        if (symbols.draw(run.text, cells, argb(run.color), canvas)) continue
+      }
       drawText(
         run.text, x(run.column.toInt()), run.perCell, run.color,
         metrics.typeface(run.bold, run.italic), canvas

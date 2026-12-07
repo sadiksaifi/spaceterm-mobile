@@ -31,7 +31,7 @@ class TerminalCanvas(context: Context) : View(context) {
   var metrics = CellMetrics(CellMetrics.Faces.load(context.assets), 13 * resources.displayMetrics.density)
     set(value) {
       field = value
-      drawer = LineDrawer(value)
+      drawer = LineDrawer(value, symbols)
       invalidate()
     }
 
@@ -50,7 +50,8 @@ class TerminalCanvas(context: Context) : View(context) {
   var top = 0.0
     private set
 
-  private var drawer = LineDrawer(metrics)
+  private val symbols = TerminalSymbols(resources.displayMetrics.density)
+  private var drawer = LineDrawer(metrics, symbols)
   private val fill = Paint().apply { style = Paint.Style.FILL }
   private val cursorStroke = Paint().apply { style = Paint.Style.STROKE }
   private val cell = RectF()
@@ -157,10 +158,12 @@ class TerminalCanvas(context: Context) : View(context) {
     when (cursor.shape) {
       CursorShape.BLOCK -> {
         canvas.drawRect(rect, fill)
-        drawer.drawText(
-          cursor.text, rect.left, false, cursor.textColor,
-          metrics.typeface(cursor.bold, cursor.italic), canvas
-        )
+        if (!symbols.draw(cursor.text, rect, argb(cursor.textColor), canvas)) {
+          drawer.drawText(
+            cursor.text, rect.left, false, cursor.textColor,
+            metrics.typeface(cursor.bold, cursor.italic), canvas
+          )
+        }
       }
       CursorShape.BAR -> canvas.drawRect(rect.left, 0f, rect.left + thickness * 2, drawer.height, fill)
       CursorShape.UNDERLINE ->

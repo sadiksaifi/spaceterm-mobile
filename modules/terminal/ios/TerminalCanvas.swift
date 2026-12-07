@@ -252,7 +252,8 @@ final class TerminalCanvas: UIView {
     screen = next
     backgroundColor = next.map { color($0.background) } ?? .clear
     guard let next else {
-      rows.values.forEach { $0.removeFromSuperlayer() }
+      // Spare rows wait in the layer tree, hidden, so they leave it too.
+      (Array(rows.values) + spare).forEach { $0.removeFromSuperlayer() }
       rows = [:]
       spare = []
       pictures = [:]

@@ -27,7 +27,10 @@ import expo.modules.kotlin.views.ExpoView
 import expo.modules.libspaceterm.sharedMachines
 import java.lang.ref.WeakReference
 import java.text.DecimalFormat
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.ClipboardAccess
@@ -39,6 +42,7 @@ import uniffi.spaceterm_mobile.SessionEnded
 import uniffi.spaceterm_mobile.Swipes
 import uniffi.spaceterm_mobile.TerminalFind
 import uniffi.spaceterm_mobile.TerminalListener
+import uniffi.spaceterm_mobile.TerminalScreen
 import uniffi.spaceterm_mobile.TerminalState
 import uniffi.spaceterm_mobile.TerminalStyle
 
@@ -186,7 +190,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private val pasteDialog = TerminalDialog(this)
   private var pasteAsked: ULong? = null
   private val tooLargeDialog = TerminalDialog(this)
-  private var terminal: PaneTerminal? = null
+  /** Read from the thread that reads its screens too. */
+  @Volatile internal var terminal: PaneTerminal? = null
+    private set
+  /** Numbers each read of a screen in the order it began, wherever it ran. */
+  internal val reads = AtomicLong()
+  /** The number of the read whose screen shows. */
+  private var shownRead = 0L
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened = emptyList<String>()
   private val events = TerminalEvents(this)
@@ -609,8 +619,26 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
   /** Draws the terminal's latest screen, and tells a change of its state. */
   internal fun refresh() {
+    val read = reads.incrementAndGet()
+    show(read, terminal?.screen())
+  }
+
+  /**
+   * Draws `screen`, read off the main thread from `terminal` as read number `read`, and tells a
+   * change of the terminal's state. Says `false` when a read that began later already shows, so
+   * the screen may be older than what shows and must be read again.
+   */
+  internal fun refresh(terminal: PaneTerminal, read: Long, screen: TerminalScreen?): Boolean {
+    // Another terminal's screen; one opened since showed its own.
+    if (terminal !== this.terminal) return true
+    if (read < shownRead) return false
+    show(read, screen)
+    return true
+  }
+
+  private fun show(read: Long, screen: TerminalScreen?) {
     val terminal = terminal
-    val screen = terminal?.screen()
+    shownRead = read
     canvas.show(screen)
     scroll.show(screen)
     selection.show(screen)
@@ -782,12 +810,15 @@ private fun stateEvent(state: TerminalState): Map<String, Any> = when (state) {
 
 /**
  * Hears from the terminal's thread and draws on the main thread, once for any number of changes
- * that come before it gets there.
+ * that come before it gets there. Screens are read on a thread of their own, as copying a full
+ * screen out of libspaceterm costs the main thread a good part of a frame.
  */
 private class TerminalEvents(view: TerminalView) : TerminalListener {
   private val view = WeakReference(view)
   private val main = Handler(Looper.getMainLooper())
   private val pending = AtomicBoolean(false)
+  /** The latest screen read, until the main thread takes it. */
+  private val latest = AtomicReference<Read?>(null)
 
   override fun screenChanged() = schedule()
 
@@ -819,9 +850,36 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
 
   private fun schedule() {
     if (pending.getAndSet(true)) return
+    reader.execute(::read)
+  }
+
+  private fun read() {
+    // A change from here on reads again.
+    pending.set(false)
+    val terminal = view.get()?.terminal ?: return
+    val number = view.get()?.reads?.incrementAndGet() ?: return
+    val screen = try {
+      terminal.screen()
+    } catch (_: IllegalStateException) {
+      // Closed meanwhile.
+      return
+    }
+    if (latest.getAndSet(Read(terminal, number, screen)) != null) return
     main.post {
-      pending.set(false)
-      view.get()?.refresh()
+      val read = latest.getAndSet(null) ?: return@post
+      if (view.get()?.refresh(read.terminal, read.number, read.screen) == false) schedule()
+    }
+  }
+
+  private class Read(val terminal: PaneTerminal, val number: Long, val screen: TerminalScreen?)
+
+  private companion object {
+    /** Shared by every terminal: each read is brief. */
+    val reader = Executors.newSingleThreadExecutor { work ->
+      Thread({
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+        work.run()
+      }, "TerminalScreens").apply { isDaemon = true }
     }
   }
 }

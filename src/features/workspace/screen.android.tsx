@@ -43,7 +43,6 @@ import { BarInset, closePaneAction } from "./frame-model";
 import { paneOpener } from "./open-pane";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
-import { TILE_TEXT } from "./snapshot";
 import { useTerminalColors } from "./terminal";
 import { text } from "./text";
 
@@ -92,7 +91,7 @@ export default function CanvasScreen({
         >
           <ScreenHost>
             <Box modifiers={[fillMaxSize()]}>
-              <PaneSnapshot screen={session.screens[only.id]} terminal={terminal} scale={1.6} />
+              <PaneSnapshot screen={session.screens[only.id]} terminal={terminal} page />
             </Box>
           </ScreenHost>
         </View>
@@ -182,12 +181,7 @@ function Tile({
                 semantics({ contentDescription: pane.name }),
               ]}
             >
-              <PaneSnapshot
-                screen={session.screens[pane.id]}
-                terminal={terminal}
-                text={TILE_TEXT}
-                hidden
-              />
+              <PaneSnapshot screen={session.screens[pane.id]} terminal={terminal} hidden />
               {half !== null && (
                 <Box
                   modifiers={[

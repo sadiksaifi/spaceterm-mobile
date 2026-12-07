@@ -19,31 +19,24 @@ import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
-import { pageCorner, paneTextScale, SNAPSHOT_TEXT, textBottom, TILE_TEXT } from "./snapshot";
+import { pageCorner, paneTextScale, textBottom, TILE_TEXT } from "./snapshot";
 import { useTerminalFontSize } from "./terminal";
 import { EDGE_SWIPE, paneTransition, riseShows, zoomOutWay, type PaneLeaving } from "./zoom-out";
 
 type Params = { paneId: string; enter?: PaneEnter; leaving?: PaneLeaving };
 
 /**
- * How each platform draws a Pane's text on the whole page, iOS in the live terminal's `fontSize`:
- * on its screen, and as its Tab's `only` Pane on the canvas, from `corner`, below a header that
- * ends at `header`.
+ * How a Pane's text is drawn on the whole page, in the live terminal's `fontSize`: on its screen,
+ * and as its Tab's `only` Pane on the canvas, from `corner`, below a header that ends at `header`.
  */
 function pageText(fontSize: number) {
-  return process.env.EXPO_OS === "ios"
-    ? {
-        text: TILE_TEXT,
-        screen: paneTextScale(fontSize),
-        only: paneTextScale(fontSize),
-        corner: (header: number, scale: number) => pageCorner(header, TILE_TEXT, scale),
-      }
-    : {
-        text: SNAPSHOT_TEXT,
-        screen: 2,
-        only: 1.6,
-        corner: (header: number) => ({ x: 0, y: header }),
-      };
+  const scale = paneTextScale(fontSize);
+  return {
+    text: TILE_TEXT,
+    screen: scale,
+    only: scale,
+    corner: (header: number, scale: number) => pageCorner(header, TILE_TEXT, scale),
+  };
 }
 
 /**

@@ -13,13 +13,10 @@ import type PaneScreenContract from "./pane-screen";
 import type { WorkspaceSession } from "./session";
 import { useTerminalColors } from "./terminal";
 
-/** The snapshot text on a Pane screen, larger than a tile's. */
-const SCALE = 2;
-
 /**
- * The Pane's last screen, larger, on the whole page under the top app bar, in the terminal's
- * background, and with `live` its live terminal over it. The snapshot shows until the terminal has
- * a screen, and again once the Pane has no Terminal Session.
+ * The Pane's last screen on the whole page under the top app bar, lined up with the live
+ * terminal's grid, in the terminal's background, and with `live` its live terminal over it. The
+ * snapshot shows until the terminal has a screen, and again once the Pane has no Terminal Session.
  */
 export default function PaneScreen({
   session,
@@ -45,11 +42,7 @@ export default function PaneScreen({
       >
         <ScreenHost>
           <Box modifiers={[fillMaxSize()]}>
-            <PaneSnapshot
-              screen={session.screens[pane.id] ?? kept}
-              terminal={terminal}
-              scale={SCALE}
-            />
+            <PaneSnapshot screen={session.screens[pane.id] ?? kept} terminal={terminal} page />
           </Box>
         </ScreenHost>
       </View>

@@ -11,6 +11,12 @@ import { text } from "./text";
 export const BarInset = createContext(0);
 
 /**
+ * Android: the height of the page under the top app bar, which a Pane's live terminal fills. A
+ * tile, its page made smaller, stretches its rows as the terminal's would on it.
+ */
+export const PageHeight = createContext(0);
+
+/**
  * How much of a route's top the header covers. iOS's routes run under the header, so a canvas
  * scrolls under its glass; Android's header sits above them, so this stays 0 there.
  */

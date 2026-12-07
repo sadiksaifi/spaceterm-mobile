@@ -87,9 +87,9 @@ class TerminalImages {
       // The Machine's cell pixels, scaled to the cell drawn, stretched rows included.
       val across = grid.cellWidth / max(1, image.cellWidth.toInt())
       val down = grid.rowHeight / max(1, image.cellHeight.toInt())
-      val lineTop = (line.toDouble() * grid.rowHeight).roundToInt()
+      val lineTop = ((line.toDouble() - grid.origin) * grid.rowHeight).roundToInt()
       val left = (grid.left + image.column * grid.cellWidth + image.offsetX.toFloat() * across).roundToInt()
-      val top = (image.line.toDouble() * grid.rowHeight - lineTop + image.offsetY.toDouble() * down).roundToInt()
+      val top = ((image.line.toDouble() - grid.origin) * grid.rowHeight - lineTop + image.offsetY.toDouble() * down).roundToInt()
       target.set(
         left.toFloat(), top.toFloat(),
         (left + image.width.toFloat() * across).roundToInt().toFloat(),
@@ -106,8 +106,8 @@ class TerminalImages {
     }
   }
 
-  /** Where the grid's cells lie, for the images placed at them. */
-  class Grid(val left: Float, val columns: Int, val cellWidth: Float, val rowHeight: Float)
+  /** Where the grid's cells lie, for the images placed at them, rows from line `origin`'s. */
+  class Grid(val left: Float, val columns: Int, val cellWidth: Float, val rowHeight: Float, val origin: Double)
 }
 
 private fun hardware(bitmap: Bitmap) =

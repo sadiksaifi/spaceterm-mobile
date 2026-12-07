@@ -1,14 +1,16 @@
-import type { RunColor, ScreenRun } from "@/shared/machines/model";
-import type { TerminalColors } from "@/shared/preferences/model";
+import type { ScreenRun } from "@/shared/machines/model";
 
-/** A snapshot's text, as the mockups draw it on both platforms. */
-export const SNAPSHOT_TEXT = { size: 5.5, lineHeight: 7.5, vertical: 12, horizontal: 10 };
-
-export type SnapshotText = typeof SNAPSHOT_TEXT;
+/** Where a snapshot's text starts in its frame, and how large it is. */
+export type SnapshotText = {
+  size: number;
+  lineHeight: number;
+  vertical: number;
+  horizontal: number;
+};
 
 /**
- * A tile's text on the canvas, as the prototype draws it: 7.5 points, lines 1.45 times apart. On
- * iOS a tile is its live terminal's page made smaller, so its lines are as far apart as the live
+ * A tile's text on the canvas, as the prototype draws it: 7.5 points, lines 1.45 times apart. A
+ * tile is its live terminal's page made smaller, so its lines are as far apart as the live
  * terminal's rows at that size, close to 1.45 times.
  */
 export const TILE_TEXT: SnapshotText = {
@@ -19,17 +21,17 @@ export const TILE_TEXT: SnapshotText = {
 };
 
 /**
- * How many times larger than a tile's a Pane screen draws its text on iOS: in the live terminal's
- * `fontSize`, over the tile's. The zoom from a tile grows it by this factor, so the tile's text
- * lands on the Pane screen's and only one screen shows.
+ * How many times larger than a tile's a Pane screen draws its text: in the live terminal's
+ * `fontSize`, over the tile's. On iOS the zoom from a tile grows it by this factor, so the tile's
+ * text lands on the Pane screen's and only one screen shows.
  */
 export function paneTextScale(fontSize: number) {
   return fontSize / TILE_TEXT.size;
 }
 
 /**
- * How far above the bar or the keyboard a terminal on the whole page ends its last row on iOS, the
- * same on every page and with the keyboard up or down: room for the thumb on the controls there.
+ * How far above the bar or the keyboard a terminal on the whole page ends its last row, the same
+ * on every page and with the keyboard up or down: room for the thumb on the controls there.
  */
 export const PAGE_TEXT_ROOM = 12;
 
@@ -37,28 +39,36 @@ export const PAGE_TEXT_ROOM = 12;
 const HEADER_CONTROLS_END = 10;
 
 /**
- * Where a snapshot or terminal on the whole page starts its text on iOS, from the header's lower
- * edge: as far below the header's controls as its last row ends above the bar or the keyboard.
+ * Where a snapshot or terminal on the whole page starts its text, from the header's lower edge: as
+ * far below the header's controls as its last row ends above the bar or the keyboard. Android's
+ * top app bar ends with its controls.
  */
-export const PAGE_TEXT_GAP = PAGE_TEXT_ROOM - HEADER_CONTROLS_END;
+export const PAGE_TEXT_GAP =
+  process.env.EXPO_OS === "ios" ? PAGE_TEXT_ROOM - HEADER_CONTROLS_END : PAGE_TEXT_ROOM;
 
 /**
- * How far in from the screen's sides a snapshot or terminal on the whole page has its text on iOS:
- * a margin a line's colored edge cells fill, out to the side.
+ * How far in from the screen's sides a snapshot or terminal on the whole page has its text: a
+ * margin a line's colored edge cells fill, out to the side.
  */
 export const PAGE_TEXT_SIDE = 10;
 
 /**
- * The height the live terminal's rows fill on iOS, on a page `height` tall with its header ending
- * at `header` and its bar covering `bar` above the bottom: from `PAGE_TEXT_GAP` below the header to
- * `PAGE_TEXT_ROOM` above the bar.
+ * The height the live terminal's rows fill, on a page `height` tall with its header ending at
+ * `header` and its bar covering `bar` above the bottom: from `PAGE_TEXT_GAP` below the header to
+ * `PAGE_TEXT_ROOM` above the bar. Android's terminal lays each of them on whole pixels, as
+ * `pixel` rounds them.
  */
-export function pageGridHeight(height: number, header: number, bar: number) {
-  return height - header - PAGE_TEXT_GAP - bar - PAGE_TEXT_ROOM;
+export function pageGridHeight(
+  height: number,
+  header: number,
+  bar: number,
+  pixel: (length: number) => number = (length) => length,
+) {
+  return height - pixel(header + PAGE_TEXT_GAP) - pixel(bar) - pixel(PAGE_TEXT_ROOM);
 }
 
 /**
- * Where a snapshot on the whole page, drawn as `text` at `scale`, has its top-left corner on iOS,
+ * Where a snapshot on the whole page, drawn as `text` at `scale`, has its top-left corner,
  * for its text to start `PAGE_TEXT_GAP` below the header's lower edge, `header`, and
  * `PAGE_TEXT_SIDE` in from the side: under the header, and past the page's left edge.
  */
@@ -86,42 +96,4 @@ export function textBottom(
 ) {
   const last = rows?.findLastIndex((row) => row.some((run) => run.text.trim() !== "")) ?? -1;
   return last < 0 ? 0 : (text.vertical + (last + 1) * text.lineHeight) * scale;
-}
-
-/** How `run` is colored on the Terminal Theme's `colors`, where Android draws a snapshot. */
-export function runColors(
-  run: ScreenRun,
-  colors: Pick<TerminalColors, "foreground" | "background" | "normal" | "bright">,
-): { foreground: string; background: string | null } {
-  const color = (of: RunColor | null) => (of === null ? null : resolve(of, colors));
-  const foreground = color(run.foreground) ?? colors.foreground;
-  const background = color(run.background);
-  const [text, fill] = run.inverse
-    ? [background ?? colors.background, foreground]
-    : [foreground, background];
-  // Faint text is drawn at half strength.
-  return { foreground: run.faint ? `${text}80` : text, background: fill };
-}
-
-/** The levels of each channel in xterm's 6×6×6 color cube, palette entries 16 to 231. */
-const CUBE = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
-
-/**
- * `color` as `#rrggbb`. The palette's first 16 entries are the Terminal Theme's normal and bright
- * colors; the rest are xterm's color cube and grays, which no Terminal Theme sets.
- */
-function resolve(color: RunColor, colors: Pick<TerminalColors, "normal" | "bright">): string {
-  if (typeof color === "string") return color;
-  if (color < 8) return colors.normal[color];
-  if (color < 16) return colors.bright[color - 8];
-  if (color < 232) {
-    const cube = color - 16;
-    return hex(CUBE[Math.floor(cube / 36)], CUBE[Math.floor(cube / 6) % 6], CUBE[cube % 6]);
-  }
-  const gray = 8 + 10 * (color - 232);
-  return hex(gray, gray, gray);
-}
-
-function hex(...channels: number[]): string {
-  return `#${channels.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
 }

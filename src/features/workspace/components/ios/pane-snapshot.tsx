@@ -20,8 +20,8 @@ import { BarInset, HeaderInset } from "../../frame-model";
 import {
   pageGridHeight,
   paneTextScale,
-  SNAPSHOT_TEXT,
   STATE_TEXT,
+  TILE_TEXT,
   type SnapshotText,
 } from "../../snapshot";
 import { useTerminalFontSize } from "../../terminal";
@@ -38,13 +38,13 @@ export function PaneSnapshot({
   screen,
   terminal,
   scale = 1,
-  text = SNAPSHOT_TEXT,
+  text = TILE_TEXT,
   hidden = false,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
   scale?: number;
-  /** The text's metrics before `scale`: a Home card's unless given. */
+  /** The text's metrics before `scale`: a tile's unless given. */
   text?: SnapshotText;
   /** In a tile, whose Pane name speaks for it, VoiceOver skips the text. */
   hidden?: boolean;

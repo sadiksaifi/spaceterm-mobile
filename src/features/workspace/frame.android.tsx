@@ -26,7 +26,7 @@ import {
 } from "@expo/ui/jetpack-compose/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
 import { useEffect, useState, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { Control } from "@/features/home/actions";
@@ -50,6 +50,7 @@ import {
   headerText,
   LiveTerminals,
   moreMenu,
+  PageHeight,
   type HeaderText,
   type TerminalControls,
 } from "./frame-model";
@@ -86,6 +87,10 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const material = useMaterialColors();
   const insets = useSafeAreaInsets();
   const bottom = insets.bottom + BAR_MARGIN;
+  // The page as laid out, and until then as it will be.
+  const window = useWindowDimensions();
+  const [laidOut, setLaidOut] = useState<number | null>(null);
+  const pageHeight = laidOut ?? window.height - insets.top - TOP_BAR_HEIGHT;
   const connected = session.view.kind === "tabs";
   const { view, sheet } = session;
   const [terminals, register] = useLiveTerminals();
@@ -141,7 +146,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           <Header session={session} header={headerText(session)} terminal={terminal} />
         </ScreenHost>
       </View>
-      <View style={styles.fill}>
+      <View style={styles.fill} onLayout={(event) => setLaidOut(event.nativeEvent.layout.height)}>
         {/* Under the Machine's state, the routes take no touch and are hidden from TalkBack. */}
         <SlideStage>
           <View
@@ -150,7 +155,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
             importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
           >
             <LiveTerminals value={register}>
-              <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
+              <BarInset value={bottom + BAR_HEIGHT}>
+                <PageHeight value={pageHeight}>{children}</PageHeight>
+              </BarInset>
             </LiveTerminals>
           </View>
           {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it.

@@ -109,6 +109,13 @@ class TerminalCanvas(context: Context) :
   var top = 0.0
     private set
 
+  /**
+   * The line rows are placed from, on whole pixels: the screen's top line when the first screen of
+   * its epoch came. At that moment its rows lie where a snapshot's do, row for row, and after it a
+   * line keeps its pixels as output arrives.
+   */
+  private var origin = 0.0
+
   private val symbols = TerminalSymbols(resources.displayMetrics.density)
   private var drawer = LineDrawer(metrics, symbols)
   private val fill = Paint().apply { style = Paint.Style.FILL }
@@ -188,6 +195,7 @@ class TerminalCanvas(context: Context) :
 
   /** Shows `next`. `scroll` tells where its lines are. */
   fun show(next: TerminalScreen?) {
+    if (next != null && next.place.epoch != screen?.place?.epoch) origin = next.place.screen.toDouble()
     screen = next
     images.show(next)
     // A scroll bar that shows against the screen's background, as iOS's indicator style.
@@ -231,8 +239,10 @@ class TerminalCanvas(context: Context) :
   }
 
   /** Where line `line`'s row starts, from the view's top, on the pixel it is drawn from. */
-  fun lineY(line: Double): Float =
-    inset.top + ((line * rowHeight).roundToInt() - (top * rowHeight).roundToInt())
+  fun lineY(line: Double): Float = inset.top + (rowStart(line) - rowStart(top))
+
+  /** Where line `line`'s row starts on the pixels the lines lie on, from `origin`'s. */
+  private fun rowStart(line: Double): Int = ((line - origin) * rowHeight).roundToInt()
 
   /** The lines that show between the insets now, in part or whole, or `null` without room for any. */
   fun shownLines(): ULongRange? {
@@ -244,7 +254,7 @@ class TerminalCanvas(context: Context) :
   }
 
   /** The line whose row is at `y`, from the view's top. */
-  fun lineAt(y: Float): Long = floor((y - inset.top + (top * rowHeight).roundToInt()) / rowHeight).toLong()
+  fun lineAt(y: Float): Long = floor((y - inset.top + rowStart(top)) / rowHeight + origin).toLong()
 
   /** Starts the blink again from its visible half, as typing does while the cursor blinks. */
   fun restartBlink() {
@@ -304,17 +314,17 @@ class TerminalCanvas(context: Context) :
     // The font's, centered in the stretched row on whole pixels.
     drawer.baseline = metrics.baseline + floor((rowHeight - metrics.height) / 2)
     // The offset from the grid's top is whole pixels, so text stays sharp while it moves.
-    val offset = (top * rowHeight).roundToInt()
+    val offset = rowStart(top)
     val cursor = screen.cursor
-    val grid = TerminalImages.Grid(inset.left, screen.columns.toInt(), metrics.width, rowHeight)
+    val grid = TerminalImages.Grid(inset.left, screen.columns.toInt(), metrics.width, rowHeight, origin)
     canvas.save()
     canvas.clipRect(0f, clip, width.toFloat(), height.toFloat())
     for ((index, line) in screen.lines.withIndex()) {
       val number = screen.first + index.toULong()
-      val start = (number.toDouble() * rowHeight).roundToInt()
+      val start = rowStart(number.toDouble())
       // Each row starts on a pixel and ends where the next row starts, so no seam shows between
       // them and the last one ends where the grid does.
-      drawer.height = ((number.toDouble() + 1) * rowHeight).roundToInt() - start.toFloat()
+      drawer.height = rowStart(number.toDouble() + 1) - start.toFloat()
       val y = inset.top + (start - offset)
       if (y + drawer.height <= clip || y >= height) continue
       canvas.save()
@@ -347,8 +357,8 @@ class TerminalCanvas(context: Context) :
     val color = (foreground shl 8) or 0xffu
     for (drawn in layout.cells) {
       val number = cursor.line.toDouble() + drawn.row
-      val start = (number * rowHeight).roundToInt()
-      drawer.height = ((number + 1) * rowHeight).roundToInt() - start.toFloat()
+      val start = rowStart(number)
+      drawer.height = rowStart(number + 1) - start.toFloat()
       canvas.save()
       canvas.translate(0f, inset.top + (start - offset))
       val rect = drawer.span(drawn.column, drawn.width, cell)
@@ -361,12 +371,12 @@ class TerminalCanvas(context: Context) :
       canvas.restore()
     }
     val caret = cursor.line.toDouble() + layout.caretRow
-    val top = (caret * rowHeight).roundToInt()
+    val top = rowStart(caret)
     val x = drawer.x(layout.caretColumn).roundToInt().toFloat()
     fill.color = argb(cursor.color)
     canvas.drawRect(
       x, inset.top + (top - offset), x + thickness,
-      inset.top + (((caret + 1) * rowHeight).roundToInt() - offset), fill
+      inset.top + (rowStart(caret + 1) - offset), fill
     )
   }
 
@@ -379,10 +389,7 @@ class TerminalCanvas(context: Context) :
     val key = Triple(fadeColor, clip, inset.top)
     if (key != fadeKey) {
       fadeKey = key
-      val rgb = fadeColor and 0xffffff
-      // As iOS's fade into its header: eased, so the lines thin out gently toward the bar.
-      val colors = FADE.map { (((1 - it) * 255).roundToInt() shl 24) or rgb }.toIntArray()
-      fadePaint.shader = LinearGradient(0f, clip, 0f, inset.top, colors, null, Shader.TileMode.CLAMP)
+      fadePaint.shader = fade(fadeColor, clip, inset.top)
     }
     canvas.drawRect(0f, clip, width.toFloat(), inset.top, fadePaint)
   }
@@ -483,6 +490,16 @@ private fun luminance(rgba: UInt): Double {
 
 /** How much of a line shows at even steps from the top app bar's edge to the grid's top. */
 private val FADE = floatArrayOf(0f, 0.08f, 0.3f, 0.65f, 1f)
+
+/**
+ * From `color`, `0xRRGGBB`, at `from` to clear at `to`, down the view, as iOS's fade into its
+ * header: eased, so the lines thin out gently toward the bar.
+ */
+internal fun fade(color: Int, from: Float, to: Float): Shader {
+  val rgb = color and 0xffffff
+  val colors = FADE.map { (((1 - it) * 255).roundToInt() shl 24) or rgb }.toIntArray()
+  return LinearGradient(0f, from, 0f, to, colors, null, Shader.TileMode.CLAMP)
+}
 
 /** Each half of a blink, in milliseconds, as on Desktop. */
 private const val BLINK_INTERVAL = 600L

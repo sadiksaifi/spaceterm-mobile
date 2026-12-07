@@ -22,17 +22,15 @@ import {
 import { BarInset, HeaderInset } from "../../frame-model";
 import { useMenuControls, useTerminalCover } from "../../live-terminal-state";
 import type { WorkspaceSession } from "../../session";
+import { PAGE_TEXT_GAP, PAGE_TEXT_ROOM, PAGE_TEXT_SIDE } from "../../snapshot";
 import { useTerminalColors } from "../../terminal";
 import type { TerminalCover } from "../../terminal-state";
 import { coverText, text as copy } from "../../text";
 
-/** How far the grid lies from the top app bar, the bar or the key row under it, and the sides. */
-const GAP = 12;
-const SIDE = 10;
-
 /**
  * A Pane's live terminal over its snapshot, on the whole page under the top app bar, with its grid
- * `GAP` below that bar and above the bar or the key row under it, and `SIDE` in from the sides.
+ * `PAGE_TEXT_GAP` below that bar, `PAGE_TEXT_ROOM` above the bar or the key row under it, and
+ * `PAGE_TEXT_SIDE` in from the sides, where a Pane's snapshot on the page has its rows.
  * Mount one per Pane at a time: a second claim of the Pane on the same connection takes the first
  * one's place.
  *
@@ -89,7 +87,13 @@ export function LiveTerminal({
           paneId={paneId}
           colors={colors}
           fontSize={fontSize}
-          inset={{ horizontal: SIDE, vertical: GAP, top, bottom, lead: GAP }}
+          inset={{
+            horizontal: PAGE_TEXT_SIDE,
+            vertical: PAGE_TEXT_ROOM,
+            top,
+            bottom,
+            lead: PAGE_TEXT_GAP,
+          }}
           headerColor={typeof header === "string" ? header : undefined}
           active={active && cover.shown === null}
           keyboardLabel={copy.showKeyboard}

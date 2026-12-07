@@ -5,6 +5,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
+import expo.modules.ui.ExpoUIView
 import uniffi.spaceterm_mobile.ClipboardAccess
 import uniffi.spaceterm_mobile.FindStep
 import uniffi.spaceterm_mobile.TerminalStyle
@@ -50,6 +51,10 @@ class TerminalModule : Module() {
       AsyncFunction("back") { view: TerminalView -> view.back() }.runOnQueue(Queues.MAIN)
 
       OnViewDidUpdateProps { view: TerminalView -> view.connect() }
+    }
+
+    ExpoUIView<TerminalSnapshotProps>("TerminalSnapshotView") {
+      Content { props -> TerminalSnapshotContent(props) }
     }
   }
 }
@@ -102,4 +107,4 @@ data class TerminalInset(
 ) : Record
 
 /** `#rrggbb` as `0xRRGGBB`; black when it is not one. */
-private fun rgb(hex: String): UInt = hex.drop(1).toUIntOrNull(16) ?: 0u
+internal fun rgb(hex: String): UInt = hex.drop(1).toUIntOrNull(16) ?: 0u

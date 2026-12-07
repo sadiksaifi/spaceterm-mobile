@@ -250,7 +250,7 @@ class LibspacetermModule : Module() {
 
   private fun machines(): Machines {
     val context = appContext.reactContext?.applicationContext ?: throw Exceptions.ReactContextLost()
-    return processMachines(context)
+    return sharedMachines(context)
   }
 
   /** Android 17 lists a permission it grants implicitly among the requested ones, flagged implicit. */
@@ -299,7 +299,7 @@ class LibspacetermModule : Module() {
   /** A join this runtime started ends with it, so no pairing completes that nobody saw. */
   private fun endUnfinishedJoins() {
     val started = synchronized(joins) { joins.toList().also { joins.clear() } }
-    val machines = processMachinesOrNull() ?: return
+    val machines = sharedMachinesOrNull() ?: return
     for (join in started) {
       when (machines.joinState(join)) {
         JoinState.Reaching, is JoinState.Comparing, JoinState.Paused -> machines.cancelJoin(join)
@@ -319,30 +319,31 @@ class LibspacetermModule : Module() {
   private companion object {
     const val ANDROID_17 = 37
     const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
-
-    // A JS runtime reload creates another Expo module instance in the same process.
-    private var machines: Machines? = null
-
-    @Synchronized
-    fun processMachinesOrNull(): Machines? = machines
-
-    @Synchronized
-    fun processMachines(context: Context): Machines {
-      machines?.let { return it }
-      val directory = File(context.noBackupFilesDir, "connections")
-      if (!directory.mkdirs() && !directory.isDirectory) throw MachinesException.Unavailable()
-      val deviceName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
-        Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
-      } else {
-        null
-      }
-      return Machines(
-        directory.absolutePath,
-        deviceName?.takeIf { it.isNotBlank() } ?: Build.MODEL,
-        KeystoreSecretStore(context)
-      ).also { machines = it }
-    }
   }
+}
+
+// One `Machines` per process. A JS runtime reload creates another Expo module instance in the same
+// process, and two `Machines` would write the same Saved Connections file.
+private val machinesLock = Any()
+private var processMachines: Machines? = null
+
+private fun sharedMachinesOrNull(): Machines? = synchronized(machinesLock) { processMachines }
+
+/** The one `Machines`, for the native views that use it directly, such as a Pane's terminal. */
+fun sharedMachines(context: Context): Machines = synchronized(machinesLock) {
+  processMachines?.let { return it }
+  val directory = File(context.noBackupFilesDir, "connections")
+  if (!directory.mkdirs() && !directory.isDirectory) throw MachinesException.Unavailable()
+  val deviceName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
+    Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+  } else {
+    null
+  }
+  Machines(
+    directory.absolutePath,
+    deviceName?.takeIf { it.isNotBlank() } ?: Build.MODEL,
+    KeystoreSecretStore(context.applicationContext)
+  ).also { processMachines = it }
 }
 
 private fun InvitedMachine.toMap(kind: String) = mapOf(

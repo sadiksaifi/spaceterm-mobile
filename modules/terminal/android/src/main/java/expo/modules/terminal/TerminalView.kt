@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -41,8 +42,8 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * history as any Android list does, or goes to the program that asked for the wheel. A program that
  * tracks the mouse takes taps and other drags too.
  *
- * Programs reach the clipboard as the person allows, and hear focus leave while the app is in the
- * background.
+ * Programs reach the clipboard and ring the bell as the person allows, and hear focus leave while
+ * the app is in the background.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -295,6 +296,12 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal.clipboardText(id, text)
   }
 
+  /** A program's bell, felt as a light tick while the app is in front. */
+  internal fun ring() {
+    if (lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == false) return
+    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+  }
+
   override fun onWindowVisibilityChanged(visibility: Int) {
     super.onWindowVisibilityChanged(visibility)
     syncBlink()
@@ -439,7 +446,9 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
     main.post { view.get()?.readClipboard(id) }
   }
 
-  override fun bell() = Unit
+  override fun bell() {
+    main.post { view.get()?.ring() }
+  }
 
   override fun textChanged(announcement: String?) = Unit
 

@@ -1,0 +1,60 @@
+import { use, useEffect, useState, type RefObject } from "react";
+
+import type { TerminalHandle, TerminalState } from "@/modules/terminal";
+
+import { LiveTerminals } from "./frame-model";
+import { coverDue, NO_WATCH, terminalCover, typedUnsent, watched } from "./terminal-state";
+
+/**
+ * Gives the header's More menu Paste and Find on the terminal of `paneId`, `terminal`, with what
+ * they need: whether its Terminal Session is live and the pasteboard has text.
+ */
+export function useMenuControls(paneId: string, terminal: RefObject<TerminalHandle | null>) {
+  const register = use(LiveTerminals);
+  const [live, setLive] = useState({ pane: paneId, live: false });
+  const [pasteable, setPasteable] = useState(false);
+  const isLive = live.pane === paneId && live.live;
+  useEffect(() => {
+    register(paneId, {
+      live: isLive,
+      pasteable,
+      paste: () => void terminal.current?.paste(),
+      find: () => void terminal.current?.find(),
+    });
+    return () => register(paneId, null);
+  }, [register, paneId, isLive, pasteable, terminal]);
+  return {
+    onState: ({ nativeEvent }: { nativeEvent: TerminalState }) =>
+      setLive({ pane: paneId, live: nativeEvent.state === "live" }),
+    onPasteboard: ({ nativeEvent }: { nativeEvent: { text: boolean } }) =>
+      setPasteable(nativeEvent.text),
+  };
+}
+
+/** What covers the terminal of `paneId` now, and the terminal's events that change it. */
+export function useTerminalCover(paneId: string) {
+  const [watch, setWatch] = useState({ pane: paneId, watch: NO_WATCH });
+  const [now, setNow] = useState(0);
+  const current = watch.pane === paneId ? watch.watch : NO_WATCH;
+  const due = coverDue(current, now);
+  useEffect(() => {
+    if (due === null) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, due - Date.now()));
+    return () => clearTimeout(timer);
+  }, [due]);
+  return {
+    shown: terminalCover(current, now),
+    onState: ({ nativeEvent }: { nativeEvent: TerminalState }) => {
+      const at = Date.now();
+      setNow(at);
+      setWatch((last) => ({
+        pane: paneId,
+        watch: watched(last.pane === paneId ? last.watch : NO_WATCH, nativeEvent, at),
+      }));
+    },
+    onUnsent: () =>
+      setWatch((last) =>
+        last.pane === paneId ? { ...last, watch: typedUnsent(last.watch) } : last,
+      ),
+  };
+}

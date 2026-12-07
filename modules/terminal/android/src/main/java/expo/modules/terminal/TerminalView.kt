@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 import expo.modules.keyrow.KeyInputView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
@@ -12,9 +13,7 @@ import expo.modules.kotlin.views.ExpoView
 import expo.modules.libspaceterm.sharedMachines
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.floor
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.ClipboardAccess
 import uniffi.spaceterm_mobile.Delivery
@@ -22,7 +21,6 @@ import uniffi.spaceterm_mobile.MachinesException
 import uniffi.spaceterm_mobile.PaneTerminal
 import uniffi.spaceterm_mobile.SessionEnded
 import uniffi.spaceterm_mobile.TerminalListener
-import uniffi.spaceterm_mobile.TerminalScreen
 import uniffi.spaceterm_mobile.TerminalState
 import uniffi.spaceterm_mobile.TerminalStyle
 
@@ -31,7 +29,7 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * pushes, and sends what is typed, all natively. The grid fills the room `inset` leaves, or the
  * room above the key row while the keyboard is up, so the Terminal Session takes that size while
  * this device is its Pane's Active Client. A full-screen program fits what shows, as on any other
- * client.
+ * client. A vertical swipe scrolls through history as any Android list does.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -83,6 +81,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
   val input = KeyInputView(context)
   private val canvas = TerminalCanvas(context)
+  private val scroll = TerminalScroll(canvas)
+  private val touch = TerminalTouch(context, scroll)
   private var terminal: PaneTerminal? = null
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened = emptyList<String>()
@@ -111,6 +111,26 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       rowTop = top
       placeGrid()
     }
+    canvas.scroller = scroll
+    scroll.onTop = { top -> canvas.scroll(top) }
+    scroll.onLine = { line, serial -> terminal?.scroll(line, serial) }
+    scroll.onMoved = { canvas.showScrollBar() }
+    touch.onTouch = { terminal?.touched() }
+  }
+
+  override fun onInterceptTouchEvent(event: MotionEvent): Boolean = take(event)
+
+  override fun onTouchEvent(event: MotionEvent): Boolean {
+    take(event)
+    return true
+  }
+
+  /** Follows a touch on the terminal; whether the terminal takes it from the views under it. */
+  private fun take(event: MotionEvent): Boolean {
+    val taken = touch.handle(event)
+    // The views around it, such as a list it sits in, leave it the touch too.
+    if (taken) parent?.requestDisallowInterceptTouchEvent(true)
+    return taken
   }
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -140,7 +160,12 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       right = pixels(inset.horizontal),
       bottom = bottom
     )
-    canvas.screen?.let { canvas.scroll(following(it)) }
+    // Lines moving through history pass through the gap above the grid up to the top app bar.
+    canvas.clip = pixels(inset.top)
+    // Rows stretch to fill the grid, so it starts and ends the same distance from the bars.
+    scroll.rowHeight = canvas.rowHeight
+    scroll.inset = canvas.inset
+    scroll.layout()
     connect()
   }
 
@@ -216,14 +241,16 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal = null
     opened = emptyList()
     told = null
-    canvas.show(null, 0.0)
+    canvas.show(null)
+    scroll.reset()
   }
 
   /** Draws the terminal's latest screen, and tells a change of its state. */
   internal fun refresh() {
     val terminal = terminal
     val screen = terminal?.screen()
-    canvas.show(screen, screen?.let(::following) ?: 0.0)
+    canvas.show(screen)
+    scroll.show(screen)
     // Animations may have been turned off or on since.
     syncBlink()
     val state = terminal?.state() ?: return
@@ -247,29 +274,6 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     val terminal = terminal ?: return
     val request = terminal.pasteRequest() ?: return
     terminal.resolvePaste(request.id, false)
-  }
-
-  /**
-   * The line at the top that keeps the cursor's row in view while the view follows the screen.
-   * Without a cursor, the screen's rows shown stay, as a program that hides it may still draw near
-   * the top. A screen shorter than the view, as one about to grow to fit it, has the history
-   * above it shown when its cursor is on its last row: the terminal grows such a screen by pulling
-   * that history down, so the lines stay where they are when the grown screen comes.
-   */
-  private fun following(screen: TerminalScreen): Double {
-    val place = screen.place
-    if (place.top < place.screen) return place.top.toDouble()
-    val rows = screen.rows.toInt()
-    val fits = canvas.fits
-    val cursor = screen.cursor
-    if (rows <= fits) {
-      if (cursor == null || cursor.line - place.screen != (rows - 1).toULong()) return place.screen.toDouble()
-      val history = min(place.screen - place.oldest, Int.MAX_VALUE.toULong()).toInt()
-      return place.screen.toDouble() - min(fits - rows, history)
-    }
-    val shown = max(0.0, floor(canvas.top - place.screen.toDouble())).toInt()
-    val row = cursor?.let { (it.line - place.screen).toInt() + 1 - fits } ?: shown
-    return place.screen.toDouble() + min(max(0, row), rows - fits)
   }
 }
 

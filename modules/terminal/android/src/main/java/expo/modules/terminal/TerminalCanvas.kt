@@ -2,8 +2,10 @@ package expo.modules.terminal
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
 import android.view.View
 import kotlin.math.floor
 import kotlin.math.max
@@ -22,12 +24,15 @@ data class Edges(val left: Float, val top: Float, val right: Float, val bottom: 
 
 /**
  * Draws a terminal's lines wherever the grid's top line is, fractions of a row included, so the
- * lines can move pixel by pixel. They run on below the grid, under the bars that float over the
- * view, but not into the gap above it: the top app bar is opaque, so a line there would show cut
- * and the first line would not be whole. A screen wider than the view is cut at its right edge.
- * With no screen it draws nothing, so what is behind it shows.
+ * lines can move pixel by pixel. They run on past the grid at both ends, as a list's items run
+ * into its padding: below it under the bars that float over the view, and above it up to `clip`,
+ * the top app bar's edge, as the bar is opaque. A screen wider than the view is cut at its right
+ * edge. With no screen it draws nothing, so what is behind it shows. A scroll bar shows beside the
+ * grid while the lines move, and `scroller`'s stretch at either end.
  */
-class TerminalCanvas(context: Context) : View(context) {
+class TerminalCanvas(context: Context) :
+  // Its style turns on the vertical scroll bar, which a view made in code cannot turn on otherwise.
+  View(context, null, 0, R.style.SpaceTermTerminalCanvas) {
   var metrics = CellMetrics(CellMetrics.Faces.load(context.assets), 13 * resources.displayMetrics.density)
     set(value) {
       field = value
@@ -40,8 +45,21 @@ class TerminalCanvas(context: Context) : View(context) {
     set(value) {
       if (value == field) return
       field = value
+      // The scroll bar runs beside the grid.
+      setPadding(0, value.top.roundToInt(), 0, value.bottom.roundToInt())
       invalidate()
     }
+
+  /** Where lines are cut above the grid, from the view's top. */
+  var clip = 0f
+    set(value) {
+      if (value == field) return
+      field = value
+      invalidate()
+    }
+
+  /** What moves the lines, for its scroll bar and stretch. */
+  var scroller: TerminalScroll? = null
 
   var screen: TerminalScreen? = null
     private set
@@ -114,11 +132,6 @@ class TerminalCanvas(context: Context) : View(context) {
       return if (lines >= 1) max(metrics.height, room / lines) else metrics.height
     }
 
-  /** The whole rows that show between the insets. */
-  val fits: Int
-    // Rounded, as stretched rows fill the room exactly.
-    get() = max(1, ((height - inset.top - inset.bottom) / rowHeight + 0.001f).toInt())
-
   /** The grid that fits, or `null` without room for a terminal. */
   val grid: TerminalSize?
     get() {
@@ -133,12 +146,39 @@ class TerminalCanvas(context: Context) : View(context) {
       )
     }
 
-  /** Shows `next`, from `top`, the line at the grid's top. */
-  fun show(next: TerminalScreen?, top: Double) {
+  /** Shows `next`. `scroll` tells where its lines are. */
+  fun show(next: TerminalScreen?) {
     screen = next
-    this.top = top
+    // A scroll bar that shows against the screen's background, as iOS's indicator style.
+    if (next != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      val light = luminance(next.background) >= 0.5
+      if (light != lightBackground) {
+        lightBackground = light
+        verticalScrollbarThumbDrawable?.setTint(if (light) Color.BLACK else Color.WHITE)
+      }
+    }
     syncBlink()
     invalidate()
+  }
+
+  /** Whether the scroll bar is tinted for a light background, or `null` before any. */
+  private var lightBackground: Boolean? = null
+
+  /** Shows the scroll bar a while, as the lines move. */
+  fun showScrollBar() {
+    awakenScrollBars()
+  }
+
+  override fun computeVerticalScrollRange(): Int = scroller?.range ?: height
+
+  override fun computeVerticalScrollOffset(): Int = scroller?.position ?: 0
+
+  override fun computeVerticalScrollExtent(): Int = height
+
+  override fun draw(canvas: Canvas) {
+    super.draw(canvas)
+    // Over the lines, as the stretch on Android 12 and later stretches what the view drew.
+    scroller?.drawEdges(canvas)
   }
 
   /** Starts the blink again from its visible half, as typing does while the cursor blinks. */
@@ -202,7 +242,7 @@ class TerminalCanvas(context: Context) : View(context) {
     val offset = (top * rowHeight).roundToInt()
     val cursor = screen.cursor
     canvas.save()
-    canvas.clipRect(0f, inset.top, width.toFloat(), height.toFloat())
+    canvas.clipRect(0f, clip, width.toFloat(), height.toFloat())
     for ((index, line) in screen.lines.withIndex()) {
       val number = screen.first + index.toULong()
       val start = (number.toDouble() * rowHeight).roundToInt()
@@ -210,7 +250,7 @@ class TerminalCanvas(context: Context) : View(context) {
       // them and the last one ends where the grid does.
       drawer.height = ((number.toDouble() + 1) * rowHeight).roundToInt() - start.toFloat()
       val y = inset.top + (start - offset)
-      if (y + drawer.height <= inset.top || y >= height) continue
+      if (y + drawer.height <= clip || y >= height) continue
       canvas.save()
       canvas.translate(0f, y)
       canvas.clipRect(0f, 0f, width.toFloat(), drawer.height)
@@ -251,6 +291,12 @@ class TerminalCanvas(context: Context) : View(context) {
       }
     }
   }
+}
+
+/** How light `0xRRGGBBAA` is, from 0 to 1. */
+private fun luminance(rgba: UInt): Double {
+  val channel = { shift: Int -> ((rgba shr shift) and 0xffu).toDouble() / 255 }
+  return 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8)
 }
 
 /** Each half of a blink, in milliseconds, as on Desktop. */

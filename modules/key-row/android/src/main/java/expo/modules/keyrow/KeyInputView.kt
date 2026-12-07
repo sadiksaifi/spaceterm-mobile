@@ -285,8 +285,11 @@ class KeyInputView(context: Context) : View(context), RowActions {
     leaving = false
     removeCallbacks(rowGone)
     val view = row ?: return tellRowTop()
-    (view.parent as? ViewGroup)?.removeView(view)
     row = null
+    // A screen that animates away detaches this view while the window draws, the row among the
+    // views it draws, and a view taken out then crashes the app; it goes once the frame is done.
+    view.visibility = GONE
+    view.post { (view.parent as? ViewGroup)?.removeView(view) }
     tellRowTop()
   }
 

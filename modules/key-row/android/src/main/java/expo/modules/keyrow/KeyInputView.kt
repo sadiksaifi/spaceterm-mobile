@@ -84,14 +84,15 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
   /**
    * Whether what is typed is a password, as at a prompt that hides it. The keyboard then neither
-   * shows nor learns what is typed, and it changes while it is up.
+   * shows nor learns what is typed, and it changes while it is up. Text still being composed as
+   * it changes goes unsent, as the person never committed it, least of all to a password.
    */
   var secure = false
     set(value) {
       if (value == field) return
       field = value
       if (!hasFocus()) return
-      commitComposing()
+      dropConnection()
       inputMethods.restartInput(this)
     }
 

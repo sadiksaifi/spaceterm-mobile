@@ -300,6 +300,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     scroll.show(screen)
     swipe.takes = screen?.place?.swipes == Swipes.PROGRAM
     touch.takesPointer = screen?.mouseTracking == true
+    input.secure = terminal?.hiddenInput() ?: false
     input.cursorMoved()
     // Animations may have been turned off or on since.
     syncBlink()

@@ -81,6 +81,19 @@ class KeyInputView(context: Context) : View(context), RowActions {
   /** Where the terminal's cursor is, in the view's coordinates, for the input method's candidates. */
   var cursorRect: () -> RectF? = { null }
 
+  /**
+   * Whether what is typed is a password, as at a prompt that hides it. The keyboard then neither
+   * shows nor learns what is typed, and it changes while it is up.
+   */
+  var secure = false
+    set(value) {
+      if (value == field) return
+      field = value
+      if (!hasFocus()) return
+      commitComposing()
+      inputMethods.restartInput(this)
+    }
+
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
   var active = true
     set(value) {
@@ -420,8 +433,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
   override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
     // A terminal takes keys as they are: no suggestions, corrections, or capitals, nothing learned
     // from what is typed, no full-screen editor, and Enter as a key. Input methods that compose,
-    // as for Chinese or a glided word, still may.
-    outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    // as for Chinese or a glided word, still may. A password is a password field's.
+    outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+      if (secure) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or
       EditorInfo.IME_FLAG_NO_ENTER_ACTION or
       EditorInfo.IME_FLAG_NO_EXTRACT_UI or

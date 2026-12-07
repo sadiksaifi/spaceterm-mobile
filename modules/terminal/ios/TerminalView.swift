@@ -74,7 +74,7 @@ final class TerminalView: ExpoView {
   }
   /** Where the Pane's Terminal Session is, each time that changes: see `stateEvent`. */
   let onState = EventDispatcher()
-  /** Something typed went nowhere, as the terminal was not live. */
+  /** Something typed went nowhere, as the terminal was not live or the Machine refused it. */
   let onUnsent = EventDispatcher()
   /** Whether the pasteboard has text to paste, from the first time the view shows, each time
    * that changes. */
@@ -705,6 +705,13 @@ final class TerminalView: ExpoView {
     presenter.present(alert, animated: true)
   }
 
+  /** The Machine refused what was sent, as typing that went nowhere is told. */
+  fileprivate func refused() {
+    // The state it left comes first.
+    refresh()
+    onUnsent([:])
+  }
+
   /** A program's bell, felt as a light tap while the app is in front. */
   fileprivate func ring() {
     guard window != nil, UIApplication.shared.applicationState == .active else { return }
@@ -897,6 +904,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func textChanged(announcement: String?) {
     DispatchQueue.main.async { [weak self] in self?.view?.textChanged(announcing: announcement) }
+  }
+
+  func unsent() {
+    DispatchQueue.main.async { [weak self] in self?.view?.refused() }
   }
 
   private func schedule() {

@@ -91,8 +91,8 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   /** Each change of where the Pane's Terminal Session is, starting with the first. */
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
   /**
-   * Something typed went nowhere, as the terminal was not live or the connection could not take
-   * it. `onState` has told the state it left first.
+   * Something typed went nowhere, as the terminal was not live, the connection could not take it,
+   * or the Machine refused it as it restarts. `onState` has told the state it left first.
    */
   onUnsent?: () => void;
   /** Whether the pasteboard has text to paste, once shown and each time that changes. */

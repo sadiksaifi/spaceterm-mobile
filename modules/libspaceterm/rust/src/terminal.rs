@@ -89,6 +89,10 @@ pub trait TerminalListener: Send + Sync {
     /// The text assistive technology reads changed: read `PaneTerminal::text`. `announcement` is
     /// the output a program wrote since, to read aloud without interrupting.
     fn text_changed(&self, announcement: Option<String>);
+    /// The Machine refused something already sent, as it is restarting, so it went nowhere and
+    /// is never sent again. The terminal is connecting by then, and takes no typing until it is
+    /// live again.
+    fn unsent(&self);
 }
 
 /// The lines of the terminal as assistive technology reads them, as the Machine sends them while
@@ -1060,6 +1064,8 @@ enum Claimed {
 enum Release {
     /// The connection ended or the Session changed: claim again.
     Reclaim,
+    /// The Machine refused input as it is about to restart: claim again once it may have.
+    Refused,
     /// The Pane closed, or the terminal stopped.
     Done,
 }
@@ -1139,6 +1145,13 @@ fn claim_until_done(shared: &Arc<Shared>) {
                 // Typing waits for the next claim's own screen: that claim may find a Session
                 // another client started meanwhile, which the screen left does not show.
                 shared.set_state(TerminalState::Connecting);
+                if let Release::Refused = release {
+                    if !shared.stopped() {
+                        shared.listener.unsent();
+                    }
+                    // The Machine goes away soon; a claim before then would only be refused again.
+                    wait(shared, Some(RETRY));
+                }
             }
             Claimed::Restored(restored) => {
                 graphics.clear();
@@ -1557,13 +1570,16 @@ fn live(
                     shared.listener.state_changed();
                 }
             }
-            ChannelEvent::Pane(
-                PaneEvent::Input {
-                    serial,
-                    outcome: InputOutcome::Discarded(_),
-                }
-                | PaneEvent::InputRestarting { serial, .. },
-            ) => shared.lock().predictor.discarded(serial),
+            ChannelEvent::Pane(PaneEvent::Input {
+                serial,
+                outcome: InputOutcome::Discarded(_),
+            }) => shared.lock().predictor.discarded(serial),
+            // Input the Machine refused as it restarts is lost, as Desktop never replays it. Typing
+            // stops at once, and the person learns what was lost, rather than it seeming sent.
+            ChannelEvent::Pane(PaneEvent::InputRestarting { serial, .. }) => {
+                shared.lock().predictor.discarded(serial);
+                return Release::Refused;
+            }
             // A paste that could run commands waits for the person.
             ChannelEvent::Pane(PaneEvent::Input {
                 serial,

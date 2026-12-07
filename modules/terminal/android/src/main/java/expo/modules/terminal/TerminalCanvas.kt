@@ -3,8 +3,10 @@ package expo.modules.terminal
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.os.Build
 import android.view.View
 import kotlin.math.floor
@@ -26,7 +28,7 @@ data class Edges(val left: Float, val top: Float, val right: Float, val bottom: 
  * Draws a terminal's lines wherever the grid's top line is, fractions of a row included, so the
  * lines can move pixel by pixel. They run on past the grid at both ends, as a list's items run
  * into its padding: below it under the bars that float over the view, and above it up to `clip`,
- * the top app bar's edge, as the bar is opaque. A screen wider than the view is cut at its right
+ * the top app bar's edge, as the bar is opaque, fading out into the bar's color on the way. A screen wider than the view is cut at its right
  * edge. With no screen it draws nothing, so what is behind it shows. A scroll bar shows beside the
  * grid while the lines move, and `scroller`'s stretch at either end.
  */
@@ -58,6 +60,14 @@ class TerminalCanvas(context: Context) :
       invalidate()
     }
 
+  /** The top app bar's color, as `0xRRGGBB`, which the gap above the grid fades from. */
+  var fadeColor = 0
+    set(value) {
+      if (value == field) return
+      field = value
+      invalidate()
+    }
+
   /** What moves the lines, for its scroll bar and stretch. */
   var scroller: TerminalScroll? = null
 
@@ -73,6 +83,9 @@ class TerminalCanvas(context: Context) :
   private val fill = Paint().apply { style = Paint.Style.FILL }
   private val cursorStroke = Paint().apply { style = Paint.Style.STROKE }
   private val cell = RectF()
+  private val fadePaint = Paint()
+  /** The color and ends `fadePaint`'s gradient was made for. */
+  private var fadeKey: Triple<Int, Float, Float>? = null
 
   /**
    * Whether anything may blink: the terminal shows with the app in front, and animations are on.
@@ -268,7 +281,25 @@ class TerminalCanvas(context: Context) :
       }
       canvas.restore()
     }
+    drawFade(canvas)
     canvas.restore()
+  }
+
+  /**
+   * Fades the lines in the gap above the grid out into the top app bar, from the bar's color at its
+   * edge to clear at the grid's top, so a line there shows neither cut nor whole.
+   */
+  private fun drawFade(canvas: Canvas) {
+    if (inset.top <= clip) return
+    val key = Triple(fadeColor, clip, inset.top)
+    if (key != fadeKey) {
+      fadeKey = key
+      val rgb = fadeColor and 0xffffff
+      // As iOS's fade into its header: eased, so the lines thin out gently toward the bar.
+      val colors = FADE.map { (((1 - it) * 255).roundToInt() shl 24) or rgb }.toIntArray()
+      fadePaint.shader = LinearGradient(0f, clip, 0f, inset.top, colors, null, Shader.TileMode.CLAMP)
+    }
+    canvas.drawRect(0f, clip, width.toFloat(), inset.top, fadePaint)
   }
 
   /** Draws the cursor on its line, whose top-left is the canvas's origin. */
@@ -306,6 +337,9 @@ private fun luminance(rgba: UInt): Double {
   val channel = { shift: Int -> ((rgba shr shift) and 0xffu).toDouble() / 255 }
   return 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8)
 }
+
+/** How much of a line shows at even steps from the top app bar's edge to the grid's top. */
+private val FADE = floatArrayOf(0f, 0.08f, 0.3f, 0.65f, 1f)
 
 /** Each half of a blink, in milliseconds, as on Desktop. */
 private const val BLINK_INTERVAL = 600L

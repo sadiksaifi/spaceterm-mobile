@@ -1,9 +1,25 @@
-import { use, useEffect, useState, type RefObject } from "react";
+import { use, useCallback, useEffect, useState, type RefObject } from "react";
 
 import type { TerminalHandle, TerminalState } from "@/modules/terminal";
 
-import { LiveTerminals } from "./frame-model";
+import { LiveTerminals, type TerminalControls } from "./frame-model";
 import { coverDue, NO_WATCH, terminalCover, typedUnsent, watched } from "./terminal-state";
+
+/** The live terminals the routes show, by Pane, as they tell the header through `LiveTerminals`. */
+export function useLiveTerminals() {
+  const [terminals, setTerminals] = useState<ReadonlyMap<string, TerminalControls>>(
+    () => new Map(),
+  );
+  const register = useCallback((paneId: string, controls: TerminalControls | null) => {
+    setTerminals((last) => {
+      const next = new Map(last);
+      if (controls === null) next.delete(paneId);
+      else next.set(paneId, controls);
+      return next;
+    });
+  }, []);
+  return [terminals, register] as const;
+}
 
 /**
  * Gives the header's More menu Paste and Find on the terminal of `paneId`, `terminal`, with what

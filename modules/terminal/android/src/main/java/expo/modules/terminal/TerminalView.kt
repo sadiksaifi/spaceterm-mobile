@@ -126,12 +126,14 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private fun placeGrid() {
     val origin = IntArray(2).also(::getLocationInWindow)[1]
     val keyboard = rowTop?.let { max(0, origin + height - it) } ?: 0
-    val gap = inset.vertical.toFloat() * density
-    val bottom = (inset.bottom.toFloat() * density + gap).coerceAtLeast(if (keyboard > 0) keyboard + gap else 0f)
+    // On whole pixels, so the rows and their text lie on the screen's pixels.
+    val pixels = { dp: Double -> (dp * density).roundToInt().toFloat() }
+    val gap = pixels(inset.vertical)
+    val bottom = (pixels(inset.bottom) + gap).coerceAtLeast(if (keyboard > 0) keyboard + gap else 0f)
     canvas.inset = Edges(
-      left = inset.horizontal.toFloat() * density,
-      top = (inset.top + inset.lead).toFloat() * density,
-      right = inset.horizontal.toFloat() * density,
+      left = pixels(inset.horizontal),
+      top = pixels(inset.top + inset.lead),
+      right = pixels(inset.horizontal),
       bottom = bottom
     )
     canvas.screen?.let { canvas.scroll(following(it)) }

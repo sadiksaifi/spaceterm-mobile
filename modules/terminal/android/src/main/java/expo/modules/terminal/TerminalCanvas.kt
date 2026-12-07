@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
-import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -23,8 +22,10 @@ data class Edges(val left: Float, val top: Float, val right: Float, val bottom: 
 
 /**
  * Draws a terminal's lines wherever the grid's top line is, fractions of a row included, so the
- * lines can move pixel by pixel. A screen wider than the view is cut at its right edge. With no
- * screen it draws nothing, so what is behind it shows.
+ * lines can move pixel by pixel. They run on below the grid, under the bars that float over the
+ * view, but not into the gap above it: the top app bar is opaque, so a line there would show cut
+ * and the first line would not be whole. A screen wider than the view is cut at its right edge.
+ * With no screen it draws nothing, so what is behind it shows.
  */
 class TerminalCanvas(context: Context) : View(context) {
   var metrics = CellMetrics(CellMetrics.Faces.load(context.assets), 13 * resources.displayMetrics.density)
@@ -121,17 +122,21 @@ class TerminalCanvas(context: Context) : View(context) {
     drawer.left = inset.left
     drawer.columns = screen.columns.toInt()
     drawer.right = width.toFloat()
-    // Each row starts on a pixel and reaches the next row's, so no seam shows between them.
-    drawer.height = ceil(rowHeight)
     // The font's, centered in the stretched row on whole pixels.
     drawer.baseline = metrics.baseline + floor((rowHeight - metrics.height) / 2)
     // The offset from the grid's top is whole pixels, so text stays sharp while it moves.
     val offset = (top * rowHeight).roundToInt()
     val cursor = screen.cursor
+    canvas.save()
+    canvas.clipRect(0f, inset.top, width.toFloat(), height.toFloat())
     for ((index, line) in screen.lines.withIndex()) {
       val number = screen.first + index.toULong()
-      val y = inset.top + ((number.toDouble() * rowHeight).roundToInt() - offset)
-      if (y + drawer.height <= 0 || y >= height) continue
+      val start = (number.toDouble() * rowHeight).roundToInt()
+      // Each row starts on a pixel and ends where the next row starts, so no seam shows between
+      // them and the last one ends where the grid does.
+      drawer.height = ((number.toDouble() + 1) * rowHeight).roundToInt() - start.toFloat()
+      val y = inset.top + (start - offset)
+      if (y + drawer.height <= inset.top || y >= height) continue
       canvas.save()
       canvas.translate(0f, y)
       canvas.clipRect(0f, 0f, width.toFloat(), drawer.height)
@@ -139,6 +144,7 @@ class TerminalCanvas(context: Context) : View(context) {
       if (cursor != null && cursor.line == number) drawCursor(canvas)
       canvas.restore()
     }
+    canvas.restore()
   }
 
   /** Draws the cursor on its line, whose top-left is the canvas's origin. */

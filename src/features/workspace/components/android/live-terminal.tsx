@@ -27,7 +27,7 @@ import { coverText, text as copy } from "../../text";
 
 /** How far the grid lies from the top app bar, the bar or the key row under it, and the sides. */
 const GAP = 12;
-const SIDE = 12;
+const SIDE = 10;
 
 /**
  * A Pane's live terminal over its snapshot, on the whole page under the top app bar, with its grid

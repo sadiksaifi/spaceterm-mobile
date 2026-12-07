@@ -76,6 +76,9 @@ class TerminalCanvas(context: Context) :
   /** What moves the lines, for its scroll bar and stretch. */
   var scroller: TerminalScroll? = null
 
+  /** Drawn over the lines, under their fade, as the Selection is. */
+  var overlay: ((Canvas) -> Unit)? = null
+
   /**
    * What an input method is composing, drawn over the lines from the cursor's cell as Desktop
    * draws it: underlined on the background, wrapping at the grid's edge, with a thin caret.
@@ -226,6 +229,13 @@ class TerminalCanvas(context: Context) :
     return max(0f, column) to max(0f, row.toFloat())
   }
 
+  /** Where line `line`'s row starts, from the view's top, on the pixel it is drawn from. */
+  fun lineY(line: Double): Float =
+    inset.top + ((line * rowHeight).roundToInt() - (top * rowHeight).roundToInt())
+
+  /** The line whose row is at `y`, from the view's top. */
+  fun lineAt(y: Float): Long = floor((y - inset.top + (top * rowHeight).roundToInt()) / rowHeight).toLong()
+
   /** Starts the blink again from its visible half, as typing does while the cursor blinks. */
   fun restartBlink() {
     if (!blinking || !cursorBlinks || screen?.cursor?.blinking != true) return
@@ -306,6 +316,7 @@ class TerminalCanvas(context: Context) :
       canvas.restore()
     }
     if (cursor != null) drawComposing(cursor, offset, canvas)
+    overlay?.invoke(canvas)
     drawFade(canvas)
     canvas.restore()
   }

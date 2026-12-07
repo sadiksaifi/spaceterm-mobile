@@ -2,6 +2,7 @@ import folderOffIcon from "@expo/material-symbols/folder_off.xml";
 import terminalIcon from "@expo/material-symbols/terminal.xml";
 import { Button, LoadingIndicator, OutlinedButton, Text } from "@expo/ui/jetpack-compose";
 import { padding } from "@expo/ui/jetpack-compose/modifiers";
+import { openBrowserAsync } from "expo-web-browser";
 import { use, useRef } from "react";
 import { StyleSheet, View } from "react-native";
 
@@ -87,6 +88,8 @@ export function LiveTerminal({
           clipboardReadText={copy.clipboardReadAlert}
           clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
           openLinkTitle={copy.openLink}
+          // In a Custom Tab, over the app.
+          onOpenLink={({ nativeEvent }) => void openBrowserAsync(nativeEvent.url).catch(() => {})}
           onState={(event) => {
             cover.onState(event);
             controls.onState(event);

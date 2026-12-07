@@ -40,10 +40,10 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * this device is its Pane's Active Client. A full-screen program fits what shows, as on any other
  * client. The lines slide with the keyboard as it comes and goes. A vertical swipe scrolls through
  * history as any Android list does, or goes to the program that asked for the wheel. A program that
- * tracks the mouse takes taps and other drags too.
+ * tracks the mouse takes taps and other drags too, while a touch and hold still selects text.
  *
- * Programs reach the clipboard and ring the bell as the person allows, and hear focus leave while
- * the app is in the background.
+ * Copy and Paste work as in Android text. Programs reach the clipboard and ring the bell as the
+ * person allows, and hear focus leave while the app is in the background.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -89,6 +89,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       terminal?.setClipboard(value)
     }
 
+  /** What the toolbar calls Open Link. */
+  var openLinkTitle: String
+    get() = selection.openLinkTitle
+    set(value) {
+      selection.openLinkTitle = value
+    }
+
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
   var active: Boolean
     get() = input.active
@@ -105,12 +112,15 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    * changes.
    */
   val onPasteboard by EventDispatcher()
+  /** Open Link on a Selection made on a link, with its web address. */
+  val onOpenLink by EventDispatcher()
 
   val input = KeyInputView(context)
   private val canvas = TerminalCanvas(context)
   private val scroll = TerminalScroll(canvas)
   private val swipe = TerminalSwipe(canvas)
-  private val touch = TerminalTouch(context, scroll, swipe)
+  private val selection = TextSelection(canvas)
+  private val touch = TerminalTouch(context, this, scroll, swipe, selection)
   private var terminal: PaneTerminal? = null
   /** The Pane `terminal` shows, as machine, Workspace and Pane. */
   private var opened = emptyList<String>()
@@ -139,6 +149,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     addView(input)
     input.onTyped = typed@{ typed ->
       val terminal = terminal ?: return@typed
+      selection.clear()
       when (terminal.send(typed)) {
         Delivery.Sent -> Unit
         // The state it left, as when the connection refused it, comes first.
@@ -156,12 +167,23 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     input.onComposing = { composing -> canvas.composing = composing }
     input.cursorRect = { cursorRect() }
     canvas.scroller = scroll
+    canvas.overlay = selection::draw
     scroll.onTop = { top ->
       canvas.scroll(top)
       input.cursorMoved()
+      selection.follow()
     }
     scroll.onLine = { line, serial -> terminal?.scroll(line, serial) }
     scroll.onMoved = { canvas.showScrollBar() }
+    scroll.onRest = { selection.rest() }
+    selection.select = { line, column, clicks -> terminal?.select(line, column, clicks) }
+    selection.link = { line, column -> terminal?.link(line, column) }
+    selection.onOpenLink = { address -> onOpenLink(mapOf("url" to address)) }
+    selection.onCopy = { copied -> terminal?.copy(copied) }
+    selection.onPaste = { paste() }
+    selection.onAutoscroll = { pixels -> scroll.nudge(pixels) }
+    selection.pasteable = { clipboardHasText() }
+    selection.typing = { input.hasFocus() }
     swipe.rowHeight = { canvas.rowHeight }
     swipe.onRows = rows@{ rows, phase, x, y ->
       if (!showsLive) return@rows
@@ -174,6 +196,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       terminal?.pointer(phase, column, row)
     }
     touch.onTouch = { terminal?.touched() }
+    touch.onTake = { parent?.requestDisallowInterceptTouchEvent(true) }
   }
 
   override fun onInterceptTouchEvent(event: MotionEvent): Boolean = take(event)
@@ -266,10 +289,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     tellPasteboard()
   }
 
+  /** Whether the clipboard has text, without reading it. */
+  private fun clipboardHasText() = clipboardManager.primaryClipDescription?.hasMimeType("text/*") == true
+
   /** Tells whether the clipboard has text, without reading it, when that changed. */
   private fun tellPasteboard() {
     if (!isAttachedToWindow || !hasWindowFocus()) return
-    val text = clipboardManager.primaryClipDescription?.hasMimeType("text/*") == true
+    val text = clipboardHasText()
     if (text == toldPasteboard) return
     toldPasteboard = text
     onPasteboard(mapOf("text" to text))
@@ -356,6 +382,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal?.retry()
   }
 
+  /** Pastes the clipboard's text as Meta-V does, also while the keyboard is down. */
+  fun paste() {
+    input.paste()
+  }
+
   private fun close() {
     terminal?.let {
       it.release()
@@ -367,6 +398,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     swipe.stop()
     canvas.show(null)
     scroll.reset()
+    selection.show(null)
   }
 
   /** Draws the terminal's latest screen, and tells a change of its state. */
@@ -375,8 +407,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     val screen = terminal?.screen()
     canvas.show(screen)
     scroll.show(screen)
+    selection.show(screen)
     swipe.takes = screen?.place?.swipes == Swipes.PROGRAM
     touch.takesPointer = screen?.mouseTracking == true
+    selection.programTaps = touch.takesPointer
     input.secure = terminal?.hiddenInput() ?: false
     input.cursorMoved()
     // Animations may have been turned off or on since.

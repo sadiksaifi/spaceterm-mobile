@@ -31,6 +31,8 @@ class TerminalScroll(private val host: View) {
   var onLine: ((ULong, ULong) -> Unit)? = null
   /** Told each time the person's move, or the glide after it, moves the view. */
   var onMoved: (() -> Unit)? = null
+  /** Told when the person's move, and any glide after it, ends. */
+  var onRest: (() -> Unit)? = null
 
   /** A row's height, in pixels. A new one keeps the same line at the view's top. */
   var rowHeight = 1f
@@ -224,7 +226,11 @@ class TerminalScroll(private val host: View) {
       glides = glides && toward < 0
     }
     host.postInvalidateOnAnimation()
-    if (!glides) return settle()
+    if (!glides) {
+      settle()
+      onRest?.invoke()
+      return
+    }
     glided = 0
     scroller.fling(0, 0, 0, toward.roundToInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
     gliding = true
@@ -255,6 +261,7 @@ class TerminalScroll(private val host: View) {
     gliding = false
     host.removeCallbacks(glide)
     settle()
+    onRest?.invoke()
   }
 
   /**
@@ -424,6 +431,16 @@ class TerminalScroll(private val host: View) {
 
   /** The offset that puts line `line` at the view's top. */
   private fun offsetOf(line: Double): Double = (line - base.toDouble()) * rowHeight
+
+  /** Scrolls by `pixels`, positive toward newer lines, as a drag near an edge does. */
+  fun nudge(pixels: Double) {
+    val before = offset
+    sliding = null
+    move(offset + pixels)
+    if (offset == before) return
+    request()
+    onMoved?.invoke()
+  }
 
   /** Moves the view to `to`, within the content, and tells the terminal when the person moved it. */
   private fun move(to: Double) {

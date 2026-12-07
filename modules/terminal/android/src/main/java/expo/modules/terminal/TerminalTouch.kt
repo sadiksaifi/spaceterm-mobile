@@ -2,6 +2,7 @@ package expo.modules.terminal
 
 import android.content.Context
 import android.view.MotionEvent
+import android.view.View
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import kotlin.math.abs
@@ -13,17 +14,28 @@ import uniffi.spaceterm_mobile.PointerPhase
  * Sorts the touches on a terminal. Once a finger moves past the system's touch slop, a vertical
  * swipe moves the view through history, or makes rows for the program that asked for the wheel;
  * a program that tracks the mouse takes any other drag as a drag of its button from where the
- * finger came down, and a tap as a click. A touch that lands while the view glides, or while rows
- * coast, stops them and taps nothing. Other touches are left to the views under it, so a plain tap
- * still raises the keyboard. Touches that start at the screen's edges are the system's, for Back.
+ * finger came down, and a tap as a click. A touch and hold that stays put selects text, and so do
+ * a double and a triple tap while taps are not the program's; a touch on a Selection's handle
+ * drags it. A touch that lands while the view glides, or while rows coast, stops them and taps
+ * nothing; one while there is a Selection or its toolbar only clears them. Other touches are left
+ * to the views under it, so a plain tap still raises the keyboard. Touches that start at the
+ * screen's edges are the system's, for Back.
  */
-class TerminalTouch(context: Context, private val scroll: TerminalScroll, private val swipe: TerminalSwipe) {
+class TerminalTouch(
+  context: Context,
+  private val host: View,
+  private val scroll: TerminalScroll,
+  private val swipe: TerminalSwipe,
+  private val selection: TextSelection
+) {
   /** Whether taps and drags go to the program. */
   var takesPointer = false
   /** Told of each tap and drag for the program as it presses, moves and lets go, and where. */
   var onPointer: ((PointerPhase, Float, Float) -> Unit)? = null
   /** Told of each finger that comes down. */
   var onTouch: (() -> Unit)? = null
+  /** Told as the terminal takes a touch it left to the views under it so far, as a hold does. */
+  var onTake: (() -> Unit)? = null
 
   /**
    * Whether this touch stopped a glide or coasting rows, so it taps nothing: the terminal takes it
@@ -35,9 +47,10 @@ class TerminalTouch(context: Context, private val scroll: TerminalScroll, privat
   private val slop = configuration.scaledTouchSlop
   private val slowestFling = configuration.scaledMinimumFlingVelocity.toFloat()
   private val fastestFling = configuration.scaledMaximumFlingVelocity.toFloat()
+  private val doubleTapSlop = configuration.scaledDoubleTapSlop
   private var tracker: VelocityTracker? = null
 
-  private enum class Kind { UNDECIDED, SCROLL, SWIPE, DRAG, OTHER }
+  private enum class Kind { UNDECIDED, SCROLL, SWIPE, DRAG, HOLD, HANDLE, OTHER }
   private var kind = Kind.UNDECIDED
   /** Whether the terminal takes this touch from the views under it. */
   private var owned = false
@@ -47,6 +60,21 @@ class TerminalTouch(context: Context, private val scroll: TerminalScroll, privat
   private var downY = 0f
   private var lastX = 0f
   private var lastY = 0f
+
+  /** The taps so far in a run of quick taps in one place, this touch's included, up to 3. */
+  private var taps = 0
+  /** When and where the last tap lifted. */
+  private var tapUp = Long.MIN_VALUE / 2
+  private var tapX = 0f
+  private var tapY = 0f
+  /** The cell the run's first tap landed on, which its second and third select at. */
+  private var firstTap: Spot? = null
+  /** Whether this touch came while there was a Selection or its toolbar, which it only clears. */
+  private var clears = false
+  /** Whether the keyboard was up as this touch came down, so a tap on the cursor offers Paste. */
+  private var typing = false
+  private val held = Runnable { held() }
+  private val tappedCursor = Runnable { selection.offerPasteAtCursor() }
 
   /**
    * Follows `event`, in the terminal's coordinates, whether it comes before the views under the
@@ -82,12 +110,36 @@ class TerminalTouch(context: Context, private val scroll: TerminalScroll, privat
     val glided = scroll.catch(downX)
     caught = swipe.catch() || glided
     onTouch?.invoke()
+    host.removeCallbacks(tappedCursor)
+    val quick = event.eventTime - tapUp <= ViewConfiguration.getDoubleTapTimeout() &&
+      max(abs(downX - tapX), abs(downY - tapY)) <= doubleTapSlop
+    taps = if (quick && taps < 3) taps + 1 else 1
+    if (taps == 1) firstTap = selection.cellAt(downX, downY)
+    typing = selection.typing()
+    clears = selection.takesTap
+    if (!caught && selection.grab(downX, downY)) {
+      kind = Kind.HANDLE
+      owned = true
+      return
+    }
     kind = if (glided && scroll.dragging) Kind.SCROLL else Kind.UNDECIDED
-    owned = caught
+    owned = caught || clears
+    if (!caught) host.postDelayed(held, ViewConfiguration.getLongPressTimeout().toLong())
+  }
+
+  /** A finger held in place: it selects the word under it, and the touch is the terminal's. */
+  private fun held() {
+    if (kind != Kind.UNDECIDED) return
+    kind = Kind.HOLD
+    owned = true
+    onTake?.invoke()
+    selection.hold(lastX, lastY)
   }
 
   /** Follows the finger at `index` from here on, as when the one followed lifts. */
   private fun follow(event: MotionEvent, index: Int) {
+    // A second finger is no touch and hold.
+    host.removeCallbacks(held)
     if (index >= event.pointerCount) return
     pointer = event.getPointerId(index)
     lastX = event.getX(index)
@@ -100,10 +152,18 @@ class TerminalTouch(context: Context, private val scroll: TerminalScroll, privat
     if (index < 0) return
     val x = event.getX(index)
     val y = event.getY(index)
+    if (kind == Kind.HOLD || kind == Kind.HANDLE) {
+      lastX = x
+      lastY = y
+      return selection.drag(x, y)
+    }
     if (kind == Kind.UNDECIDED) {
       val dx = x - downX
       val dy = y - downY
+      lastX = x
+      lastY = y
       if (max(abs(dx), abs(dy)) <= slop) return
+      host.removeCallbacks(held)
       decide(abs(dy) > abs(dx), x, y)
       // From the slop's edge, so the lines do not jump by it.
       if (kind == Kind.SCROLL || kind == Kind.SWIPE) lastY = downY + sign(dy) * slop
@@ -135,9 +195,12 @@ class TerminalTouch(context: Context, private val scroll: TerminalScroll, privat
       }
       else -> Kind.OTHER
     }
+    // The toolbar steps aside while the lines move, and comes back once they stop.
+    if (kind == Kind.SCROLL || kind == Kind.SWIPE) selection.suspendToolbar()
   }
 
   private fun up(event: MotionEvent) {
+    host.removeCallbacks(held)
     val index = event.findPointerIndex(pointer).coerceAtLeast(0)
     val x = event.getX(index)
     val y = event.getY(index)
@@ -147,19 +210,44 @@ class TerminalTouch(context: Context, private val scroll: TerminalScroll, privat
     val fling = if (abs(velocity) >= slowestFling) velocity else 0f
     when (kind) {
       Kind.SCROLL -> scroll.release(fling)
-      Kind.SWIPE -> swipe.end(y - lastY, x, y, fling)
-      Kind.DRAG -> onPointer?.invoke(PointerPhase.RELEASE, x, y)
-      Kind.UNDECIDED -> if (!caught && takesPointer) {
-        onPointer?.invoke(PointerPhase.PRESS, x, y)
-        onPointer?.invoke(PointerPhase.RELEASE, x, y)
+      Kind.SWIPE -> {
+        swipe.end(y - lastY, x, y, fling)
+        selection.rest()
       }
+      Kind.DRAG -> onPointer?.invoke(PointerPhase.RELEASE, x, y)
+      Kind.HOLD, Kind.HANDLE -> selection.release(x, y, cancelled = false)
+      Kind.UNDECIDED -> if (!caught) tapped(event.eventTime, x, y)
       Kind.OTHER -> Unit
     }
     finish()
   }
 
+  /**
+   * A tap at `x`, `y`: the second of a run selects a word and the third the line, where the first
+   * landed, while taps are not the program's. Otherwise it clears a Selection, goes to the program
+   * as a click, or, on the cursor while the keyboard was up, offers Paste unless another tap comes.
+   */
+  private fun tapped(time: Long, x: Float, y: Float) {
+    tapUp = time
+    tapX = downX
+    tapY = downY
+    val firstTap = firstTap
+    when {
+      taps >= 2 && !takesPointer && firstTap != null -> selection.tapped(firstTap, taps)
+      clears -> selection.tappedOnce()
+      takesPointer -> {
+        onPointer?.invoke(PointerPhase.PRESS, x, y)
+        onPointer?.invoke(PointerPhase.RELEASE, x, y)
+      }
+      typing && selection.onCursor(x, y) ->
+        host.postDelayed(tappedCursor, ViewConfiguration.getDoubleTapTimeout().toLong())
+    }
+  }
+
   private fun cancel() {
+    host.removeCallbacks(held)
     when (kind) {
+      Kind.HOLD, Kind.HANDLE -> selection.release(lastX, lastY, cancelled = true)
       Kind.SCROLL -> scroll.release(0f)
       Kind.SWIPE -> swipe.cancel()
       Kind.DRAG -> onPointer?.invoke(PointerPhase.RELEASE, lastX, lastY)

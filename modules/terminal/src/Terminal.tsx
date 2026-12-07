@@ -91,7 +91,7 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * opens the app's settings.
    */
   clipboardReadText: { title: string; message: string; settings: string; ok: string };
-  /** What the edit menu calls Open Link, which a Selection made on a link offers. */
+  /** What the edit menu or toolbar calls Open Link, which a Selection made on a link offers. */
   openLinkTitle: string;
   /** Each change of where the Pane's Terminal Session is, starting with the first. */
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;

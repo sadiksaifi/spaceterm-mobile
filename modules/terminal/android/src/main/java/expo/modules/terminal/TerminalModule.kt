@@ -26,8 +26,9 @@ class TerminalModule : Module() {
       Prop("clipboard") { view: TerminalView, access: ClipboardPermissions ->
         view.clipboard = ClipboardAccess(writes = access.writes, reads = access.reads)
       }
+      Prop("openLinkTitle") { view: TerminalView, title: String -> view.openLinkTitle = title }
 
-      Events("onState", "onUnsent", "onPasteboard")
+      Events("onState", "onUnsent", "onPasteboard", "onOpenLink")
 
       // The view lets go of its terminal on the main thread, so these reach it there too.
       AsyncFunction("start") { view: TerminalView -> view.start() }.runOnQueue(Queues.MAIN)

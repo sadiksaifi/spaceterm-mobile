@@ -407,10 +407,18 @@ class KeyInputView(context: Context) : View(context), RowActions {
     latches = keys.latches()
   }
 
-  private fun paste() {
+  /**
+   * Types what is on the clipboard, as Meta-V does, also while the keyboard is down, as from the
+   * terminal's toolbar or the More menu.
+   */
+  fun paste() {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-    if (!text.isNullOrEmpty()) send(keys.paste(text))
+    if (text.isNullOrEmpty()) return
+    commitComposing()
+    typedTail.clear()
+    latches = keys.latches()
+    onTyped?.invoke(keys.paste(text))
   }
 
   override fun hide() = hideKeyboard()
@@ -693,7 +701,6 @@ class KeyInputView(context: Context) : View(context), RowActions {
     // Meta-V pastes, as Command-V does on iOS, where the system leaves it to apps; Control-V is
     // the terminal's. Meta keeps the system's other shortcuts.
     if (keyCode == KeyEvent.KEYCODE_PASTE || event.isMetaPressed && keyCode == KeyEvent.KEYCODE_V) {
-      commitComposing()
       paste()
       return true
     }

@@ -210,7 +210,8 @@ final class TerminalView: ExpoView {
     input.onTyped = { [weak self] typed in
       guard let self, let terminal else { return }
       selection.clear()
-      switch terminal.send(typed: typed) {
+      // Bound to the claim of the screen shown: one that replaced it may not show yet.
+      switch terminal.send(claim: canvas.screen?.claim, typed: typed) {
       case .sent: break
       case .unsent:
         // The state it left, as when the connection refused it, comes first.

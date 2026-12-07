@@ -91,9 +91,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
     set(value) {
       if (value == field) return
       field = value
-      if (!hasFocus()) return
-      dropConnection()
-      inputMethods.restartInput(this)
+      startOver()
     }
 
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
@@ -157,6 +155,16 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
   private val inputMethods
     get() = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+
+  /**
+   * Lets go of text still being composed, unsent, and of what the keyboard typed, which it could
+   * otherwise delete again, as when what it types into is no longer what that was typed for.
+   */
+  fun startOver() {
+    if (!hasFocus()) return
+    dropConnection()
+    inputMethods.restartInput(this)
+  }
 
   /** Raises the keyboard as a tap does, as when the terminal takes it back from another view. */
   fun showKeyboard() {

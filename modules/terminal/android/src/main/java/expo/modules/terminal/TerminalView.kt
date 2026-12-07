@@ -242,7 +242,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     input.onTyped = typed@{ typed ->
       val terminal = terminal ?: return@typed
       selection.clear()
-      when (val delivery = terminal.send(typed)) {
+      // Bound to the claim of the screen shown: one that replaced it may not show yet.
+      when (val delivery = terminal.send(canvas.screen?.claim, typed)) {
         Delivery.Sent -> Unit
         // The state it left, as when the connection refused it, comes first.
         Delivery.Unsent -> refused()
@@ -693,7 +694,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     // Output waiting to be read aloud from a claim that went is not read over its next, even
     // where no screen of the reconnect between them showed.
     val claim = screen?.claim
-    if (claim != null && claim != canvas.screen?.claim) dropAnnouncement()
+    val before = canvas.screen?.claim
+    if (claim != null && claim != before) dropAnnouncement()
+    // Text still being composed, and what the keyboard may delete again, were typed for the
+    // Session shown before.
+    if (claim != null && before != null && claim != before) input.startOver()
     canvas.show(screen)
     scroll.show(screen)
     selection.show(screen)

@@ -280,10 +280,13 @@ impl PaneTerminal {
     }
 
     /// Sends a key, typed text or paste while the terminal is live, and says what became of it.
-    /// What is not sent goes nowhere, and is never sent later.
-    pub fn send(&self, typed: Arc<Typed>) -> Delivery {
+    /// What is not sent goes nowhere, and is never sent later. `claim` is the
+    /// `TerminalScreen::claim` of the screen shown as it was typed, `None` with none shown: as
+    /// with a touch, it goes nowhere unless the terminal is live in that claim, as the platform
+    /// may not yet show the first screen of a claim that replaced it.
+    pub fn send(&self, claim: Option<u64>, typed: Arc<Typed>) -> Delivery {
         let mut view = self.shared.lock();
-        if view.state != TerminalState::Live {
+        if view.state != TerminalState::Live || claim != Some(view.claim) {
             return Delivery::Unsent;
         }
         let Some(channel) = view.channel.clone() else {

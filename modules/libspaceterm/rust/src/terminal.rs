@@ -869,7 +869,8 @@ impl Shared {
     }
 
     /// Drops the channel, so the Machine frees the Pane's binding, with the input the connection
-    /// kept for it. A paste that waited for the person goes with it.
+    /// kept for it. A paste that waited for the person goes with it, and so does the text the
+    /// channel sent: the next claim's lines may count in the same epoch as another Session's.
     fn retire(&self) {
         let (link, number, asked) = {
             let mut view = self.lock();
@@ -883,6 +884,7 @@ impl Shared {
             view.sent = None;
             view.pastes.clear();
             view.read = None;
+            view.text = None;
             (view.link.take(), number, view.paste.take().is_some())
         };
         if let (Some(link), Some(number)) = (link, number) {

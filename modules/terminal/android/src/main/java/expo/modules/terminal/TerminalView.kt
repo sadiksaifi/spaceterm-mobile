@@ -212,6 +212,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /** What `onPasteboard` last told. */
   private var toldPasteboard: Boolean? = null
   private val clipChanged = ClipboardManager.OnPrimaryClipChangedListener { tellPasteboard() }
+  /** A paste asked for while another window had the focus: see `paste`. */
+  private var pasteWaits = false
   /** Whether Terminal Find is open, from `find` until `closeFind`. */
   private var finding = false
   /** What `onFind` last told. */
@@ -405,6 +407,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
     super.onWindowFocusChanged(hasWindowFocus)
     tellPasteboard()
+    syncFocus()
+    if (hasWindowFocus && pasteWaits) {
+      pasteWaits = false
+      input.paste()
+    }
   }
 
   /** Whether the clipboard has text, without reading it. */
@@ -540,10 +547,12 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
   /**
    * Pastes the clipboard's text as Meta-V does, asking first for a paste that could run commands,
-   * also while the keyboard is down.
+   * also while the keyboard is down. One asked for from another window, as the More menu, waits
+   * for the terminal's window to have the focus again: until then the Pane has none to paste in.
    */
   fun paste() {
-    input.paste()
+    if (hasWindowFocus()) return input.paste()
+    pasteWaits = true
   }
 
   /**
@@ -605,9 +614,14 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     inputMethods.hideSoftInputFromWindow(windowToken, 0)
   }
 
-  /** Programs lose the clipboard, and hear focus leave, while Find's query takes the typing, as on Desktop. */
+  /**
+   * Programs lose the clipboard, and hear focus leave, while Find's query takes the typing, or
+   * another window has the focus, as a sheet or menu over the terminal does, as on Desktop. The
+   * paste dialog's window takes it too, but the Machine has given the Pane's focus to the paste
+   * meanwhile, which a change here would cancel.
+   */
   private fun syncFocus() {
-    terminal?.setFocused(!findTyping())
+    terminal?.setFocused(!findTyping() && (hasWindowFocus() || pasteDialog.shown))
   }
 
   /** Clears a Selection, and its toolbar, first, as Android's text does, then closes Find. */
@@ -649,6 +663,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     // Its paste went with its channel.
     pasteDialog.dismiss()
     pasteAsked = null
+    pasteWaits = false
   }
 
   /** Draws the terminal's latest screen, and tells a change of its state. */

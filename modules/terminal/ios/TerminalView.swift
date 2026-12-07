@@ -252,7 +252,7 @@ final class TerminalView: ExpoView {
     findBar.onClose = { [weak self] in self?.closeFind() }
     swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
-      guard let self, let claim = shownClaim else { return }
+      guard let self, let claim = touchClaim else { return }
       let cell = canvas.cell(at: convert(point, to: canvas))
       terminal?.swipe(claim: claim, rows: rows, phase: phase, column: cell.column, row: cell.row)
     }
@@ -266,6 +266,7 @@ final class TerminalView: ExpoView {
       guard let self else { return }
       // The scroll view catches a glide itself as the touch lands.
       tapTaken = scroll.gliding || swipe.caught || selection.takesTap
+      touchClaim = shownClaim
       terminal?.touched()
     }
     swipe.attach(to: self)
@@ -390,9 +391,16 @@ final class TerminalView: ExpoView {
    */
   private var shownClaim: UInt64? { told == .live ? canvas.screen?.claim : nil }
 
+  /**
+   * The claim shown as the last touch came down, which its gestures name to their end, rows that
+   * coast on after it included: a claim that replaced it meanwhile shows none of what the finger
+   * was on.
+   */
+  private var touchClaim: UInt64?
+
   /** Sends the program a touch at `point`, in the view's coordinates, as its mouse. */
   private func pointer(_ phase: PointerPhase, at point: CGPoint) {
-    guard let claim = shownClaim else { return }
+    guard let claim = touchClaim else { return }
     let cell = canvas.cell(at: convert(point, to: canvas))
     terminal?.pointer(claim: claim, phase: phase, column: cell.column, row: cell.row)
   }
@@ -591,6 +599,7 @@ final class TerminalView: ExpoView {
     terminal = nil
     opened = []
     told = nil
+    touchClaim = nil
     lineElements = [:]
     dropAnnouncement()
     canvas.show(nil)

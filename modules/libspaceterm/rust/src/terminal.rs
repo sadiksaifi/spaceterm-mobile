@@ -370,8 +370,9 @@ impl PaneTerminal {
     }
 
     /// A swipe of `rows` for the program that asked for the wheel, positive toward older rows,
-    /// with the finger at `column` and `row`, in cells from the grid's top-left, on a screen of
-    /// `claim`. Like a touch, it goes nowhere unless the terminal is live in that claim.
+    /// with the finger at `column` and `row`, in cells from the grid's top-left, of a touch that
+    /// came down on a screen of `claim`, rows that coast on after it included. Like a touch, it
+    /// goes nowhere unless the terminal is live in that claim.
     pub fn swipe(&self, claim: u64, rows: i32, phase: SwipePhase, column: f32, row: f32) {
         self.shared
             .inbox
@@ -382,8 +383,9 @@ impl PaneTerminal {
     /// tracks the mouse: the finger coming down, moving or lifting, as the left button's press,
     /// motion and release, as Desktop's pointer is. A touch pressed while the program did not
     /// track the mouse sends nothing. `claim` is the `TerminalScreen::claim` of the screen the
-    /// touch was on: a touch goes nowhere unless the terminal is live in that claim, as a screen
-    /// left from an earlier one may not be what the Session shows now.
+    /// touch came down on, for each of its phases: a touch goes nowhere unless the terminal is
+    /// live in that claim, as a screen left from an earlier one may not be what the Session shows
+    /// now.
     pub fn pointer(&self, claim: u64, phase: PointerPhase, column: f32, row: f32) {
         self.shared
             .inbox

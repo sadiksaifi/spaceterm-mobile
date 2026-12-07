@@ -287,16 +287,19 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     selection.onTakesTap = { syncBack() }
     swipe.rowHeight = { canvas.rowHeight }
     swipe.onRows = rows@{ rows, phase, x, y ->
-      val claim = shownClaim ?: return@rows
+      val claim = touchClaim ?: return@rows
       val (column, row) = canvas.cell(x, y)
       terminal?.swipe(claim, rows, phase, column, row)
     }
     touch.onPointer = pointer@{ phase, x, y ->
-      val claim = shownClaim ?: return@pointer
+      val claim = touchClaim ?: return@pointer
       val (column, row) = canvas.cell(x, y)
       terminal?.pointer(claim, phase, column, row)
     }
-    touch.onTouch = { terminal?.touched() }
+    touch.onTouch = {
+      touchClaim = shownClaim
+      terminal?.touched()
+    }
     touch.onTake = { parent?.requestDisallowInterceptTouchEvent(true) }
     // Moving the lines takes down the keyboard Find's query has, as in a find on a page.
     scroll.onDrag = { if (findTyping()) hideFindKeyboard() }
@@ -329,6 +332,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    */
   private val shownClaim: ULong?
     get() = canvas.screen?.claim?.takeIf { told == TerminalState.Live }
+
+  /**
+   * The claim shown as the last touch came down, which its gestures name to their end, rows that
+   * coast on after it included: a claim that replaced it meanwhile shows none of what the finger
+   * was on.
+   */
+  private var touchClaim: ULong? = null
 
   override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
     val width = right - left
@@ -659,6 +669,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal = null
     opened = emptyList()
     told = null
+    touchClaim = null
     dropAnnouncement()
     accessibility.refresh()
     swipe.stop()

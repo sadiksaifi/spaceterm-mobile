@@ -23,7 +23,9 @@ class TerminalModule : Module() {
       Prop("inset") { view: TerminalView, inset: TerminalInset -> view.inset = inset }
       Prop("headerColor") { view: TerminalView, color: String -> view.headerColor = rgb(color).toInt() }
       Prop("active") { view: TerminalView, active: Boolean -> view.active = active }
-      Prop("keyboardLabel") { view: TerminalView, label: String -> view.input.contentDescription = label }
+      Prop("keyboardLabel") { view: TerminalView, label: String -> view.keyboardLabel = label }
+      Prop("cursorLabel") { view: TerminalView, label: String -> view.cursorLabel = label }
+      Prop("terminalLabel") { view: TerminalView, label: String -> view.terminalLabel = label }
       Prop("clipboard") { view: TerminalView, access: ClipboardPermissions ->
         view.clipboard = ClipboardAccess(writes = access.writes, reads = access.reads)
       }

@@ -35,6 +35,8 @@ dependencies {
   implementation project(':key-row')
   // The Pane's connection, its screens and what each key sends are libspaceterm's.
   implementation project(':libspaceterm')
+  // TalkBack's nodes for the lines. The version the app resolves.
+  implementation 'androidx.customview:customview:1.1.0'
   // The bindings' types are JNA's.
   implementation 'net.java.dev.jna:jna:5.19.1@aar'
   // The Selection's colors and the paste dialogs, as the key row's: the versions Expo UI

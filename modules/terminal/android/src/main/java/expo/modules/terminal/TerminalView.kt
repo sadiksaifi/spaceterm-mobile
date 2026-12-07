@@ -10,7 +10,9 @@ import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewTreeObserver
+import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -53,7 +55,8 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * reach the clipboard and ring the bell as the person allows, and hear focus leave while the app is
  * in the background or Terminal Find's query takes the typing. Find's field is the top app bar's,
  * in JavaScript; the view finds what it asks for, shows the matches, and tells what it found.
- * Back clears a Selection, then closes Find, before it leaves the screen, through `back`.
+ * Back clears a Selection, then closes Find, before it leaves the screen, through `back`. TalkBack
+ * reads the lines that show, pages through history and reads new output aloud, as VoiceOver does.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -109,6 +112,28 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       selection.openLinkTitle = value
     }
 
+  /** What TalkBack calls the terminal, whose lines it reads. */
+  var terminalLabel: CharSequence?
+    get() = canvas.contentDescription
+    set(value) {
+      canvas.contentDescription = value
+    }
+
+  /** What TalkBack says for raising the keyboard. */
+  var keyboardLabel: CharSequence?
+    get() = input.contentDescription
+    set(value) {
+      input.contentDescription = value
+      accessibility.showKeyboardLabel = value
+    }
+
+  /** What TalkBack says of the line the cursor is on, after its text. */
+  var cursorLabel: String
+    get() = accessibility.cursorLabel
+    set(value) {
+      accessibility.cursorLabel = value
+    }
+
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
   var active: Boolean
     get() = input.active
@@ -141,6 +166,22 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private val swipe = TerminalSwipe(canvas)
   private val selection = TextSelection(canvas)
   private val touch = TerminalTouch(context, this, scroll, swipe, selection)
+  private val accessibility = TerminalAccessibility(canvas, scroll)
+  /**
+   * Where TalkBack hears new output, politely, as a hidden live region: TalkBack reads what it
+   * says once it changes. Output that comes while TalkBack still reads earlier output takes the
+   * place of any it has yet to start, as TalkBack keeps only the latest change waiting.
+   */
+  private val announcer = View(context).apply {
+    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+  }
+  /** New output that waits to be read aloud with whatever more comes soon after. */
+  private var announcing: String? = null
+  /** Counts the times waiting output was dropped, so a wait that began before reads nothing. */
+  private var announcingDropped = 0L
+  private val accessibilityManager = context.getSystemService(AccessibilityManager::class.java)
+  private val touchExploration = AccessibilityManager.TouchExplorationStateChangeListener { syncReading() }
   /** Asks before a paste that could run commands, and the paste request it asks about. */
   private val pasteDialog = TerminalDialog(this)
   private var pasteAsked: ULong? = null
@@ -178,8 +219,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 
   init {
+    addView(announcer)
     addView(canvas)
     addView(input)
+    accessibility.text = { first, last -> terminal?.text(first, last) }
+    accessibility.onShowKeyboard = { input.showKeyboard() }
     input.onTyped = typed@{ typed ->
       val terminal = terminal ?: return@typed
       selection.clear()
@@ -206,10 +250,15 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       canvas.scroll(top)
       input.cursorMoved()
       selection.follow()
+      accessibility.moved()
     }
     scroll.onLine = { line, serial -> terminal?.scroll(line, serial) }
     scroll.onMoved = { canvas.showScrollBar() }
-    scroll.onRest = { selection.rest() }
+    scroll.onRest = {
+      selection.rest()
+      // Where each line is, once the lines stop.
+      if (accessibility.reading) accessibility.refresh()
+    }
     selection.select = { line, column, clicks -> terminal?.select(line, column, clicks) }
     selection.link = { line, column -> terminal?.link(line, column) }
     selection.onOpenLink = { address -> onOpenLink(mapOf("url" to address)) }
@@ -235,6 +284,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     // Moving the lines takes down the keyboard Find's query has, as in a find on a page.
     scroll.onDrag = { if (findTyping()) hideFindKeyboard() }
   }
+
+  // Touch exploration finds the lines first, then the views over them, such as the keyboard's.
+  override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+    accessibility.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
 
   override fun onInterceptTouchEvent(event: MotionEvent): Boolean = take(event)
 
@@ -265,6 +318,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
       child.layout(0, 0, width, height)
     }
+    // A pixel, as TalkBack hears only from a view it could show.
+    announcer.measure(MeasureSpec.makeMeasureSpec(1, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(1, MeasureSpec.EXACTLY))
+    announcer.layout(0, 0, 1, 1)
     placeGrid()
   }
 
@@ -312,6 +368,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     lifecycle = findViewTreeLifecycleOwner()?.lifecycle?.also { it.addObserver(lifecycleChanged) }
     clipboardManager.addPrimaryClipChangedListener(clipChanged)
     viewTreeObserver.addOnGlobalFocusChangeListener(focusChanged)
+    accessibilityManager.addTouchExplorationStateChangeListener(touchExploration)
     connect()
     tellPasteboard()
     syncBlink()
@@ -322,6 +379,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     lifecycle = null
     clipboardManager.removePrimaryClipChangedListener(clipChanged)
     viewTreeObserver.removeOnGlobalFocusChangeListener(focusChanged)
+    accessibilityManager.removeTouchExplorationStateChangeListener(touchExploration)
     close()
     super.onDetachedFromWindow()
   }
@@ -412,6 +470,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     opened = pane
     terminal?.setClipboard(clipboard)
     syncFocus()
+    syncReading()
     if (lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == false) terminal?.setVisible(false)
     refresh()
   }
@@ -528,6 +587,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal = null
     opened = emptyList()
     told = null
+    dropAnnouncement()
+    accessibility.refresh()
     swipe.stop()
     canvas.show(null)
     scroll.reset()
@@ -562,8 +623,60 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     if (state == told) return
     told = state
     onState(stateEvent(state))
+    // Output from a claim that went is not read over what covers the Pane, nor over its next.
+    if (state != TerminalState.Live) dropAnnouncement()
     // A Pane with no shell has no lines to find in, nor a keyboard to give back.
     if (state != TerminalState.Live && state != TerminalState.Connecting) closeFind(keyboard = false)
+  }
+
+  /** The Machine sends the terminal's text only while TalkBack explores by touch, which reads it. */
+  private fun syncReading() {
+    val reading = accessibilityManager.isTouchExplorationEnabled
+    terminal?.setReading(reading)
+    accessibility.reading = reading
+    if (!reading) dropAnnouncement()
+  }
+
+  /**
+   * The text TalkBack reads changed. It reads aloud, without interrupting, output a program wrote,
+   * with what more comes within a moment, so a burst of output is read once, from its latest lines.
+   */
+  internal fun textChanged(announcement: String?) {
+    accessibility.refresh()
+    if (announcement == null || !accessibility.reading || !isAttachedToWindow) return
+    if (terminal?.state() != TerminalState.Live) return
+    announcing?.let {
+      announcing = it + "\n" + announcement
+      return
+    }
+    announcing = announcement
+    val dropped = announcingDropped
+    postDelayed({
+      val text = announcing
+      if (dropped != announcingDropped || terminal?.state() != TerminalState.Live || text == null) return@postDelayed
+      announcing = null
+      announce(latest(text, ANNOUNCE_LIMIT))
+    }, ANNOUNCE_AFTER)
+  }
+
+  /**
+   * Has TalkBack read `text` aloud, then takes it away again, so moving through the screen does
+   * not come upon it. TalkBack has taken in the words by then, and reads them on regardless.
+   */
+  private fun announce(text: String) {
+    removeCallbacks(unannounce)
+    // The same words again are a change too.
+    announcer.contentDescription = null
+    announcer.contentDescription = text
+    postDelayed(unannounce, ANNOUNCED_FOR)
+  }
+
+  private val unannounce = Runnable { announcer.contentDescription = null }
+
+  /** Forgets the output waiting to be read aloud, and the wait for it. */
+  private fun dropAnnouncement() {
+    announcing = null
+    announcingDropped += 1
   }
 
   /** The Machine refused what was sent, or the connection could not take it. */
@@ -605,6 +718,18 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       asked.get()?.resolvePaste(request.id, confirm)
     }
   }
+}
+
+/** How long new output waits for more, in milliseconds, and the most of it read at once: the latest. */
+private const val ANNOUNCE_AFTER = 500L
+private const val ANNOUNCE_LIMIT = 1000
+/** How long the words read aloud stay where TalkBack heard them, in milliseconds. */
+private const val ANNOUNCED_FOR = 1000L
+
+/** The last `limit` characters of `text`, a character cut in half left out. */
+private fun latest(text: String, limit: Int): String {
+  val tail = text.takeLast(limit)
+  return if (tail.isNotEmpty() && tail.first().isLowSurrogate()) tail.drop(1) else tail
 }
 
 /** `bytes` in 1024s, as iOS writes a size of memory, such as "1 MB". */
@@ -675,7 +800,9 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
     main.post { view.get()?.ring() }
   }
 
-  override fun textChanged(announcement: String?) = Unit
+  override fun textChanged(announcement: String?) {
+    main.post { view.get()?.textChanged(announcement) }
+  }
 
   override fun unsent() {
     main.post { view.get()?.refused() }

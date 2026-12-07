@@ -83,10 +83,12 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   headerColor?: string;
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
   active: boolean;
-  /** What VoiceOver says for raising the keyboard. */
+  /** What VoiceOver and TalkBack say for raising the keyboard. */
   keyboardLabel: string;
-  /** What VoiceOver says of the line the cursor is on, after the line's text. */
+  /** What VoiceOver and TalkBack say of the line the cursor is on, after the line's text. */
   cursorLabel: string;
+  /** Android: what TalkBack calls the terminal, whose lines it reads. */
+  terminalLabel?: string;
   /**
    * The words of the alert before a paste that could run commands: `lines` explains a paste of
    * several lines, `risky` one that can change how the terminal behaves too.

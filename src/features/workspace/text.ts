@@ -29,8 +29,10 @@ export const text = {
   cancelSplit: cased("Cancel Split", "Cancel split"),
   zoomOut: cased("Zoom Out", "Zoom out"),
   showKeyboard: "Show keyboard",
-  /** What VoiceOver says of the terminal's line with the cursor on it. */
+  /** What VoiceOver and TalkBack say of the terminal's line with the cursor on it. */
   cursor: "Cursor",
+  /** What TalkBack calls a Pane's terminal. */
+  terminal: "Terminal",
   paste: "Paste",
   find: "Find",
   /** Terminal Find's field and buttons, in the top app bar on Android, as iOS's bar names them. */

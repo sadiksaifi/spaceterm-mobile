@@ -13,6 +13,7 @@ import android.icu.text.BreakIterator
 import android.os.Build
 import android.view.View
 import expo.modules.keyrow.Composing
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -152,10 +153,6 @@ class TerminalCanvas(context: Context) :
     }
   }
 
-  init {
-    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-  }
-
   override fun onDetachedFromWindow() {
     resetBlink()
     super.onDetachedFromWindow()
@@ -236,6 +233,15 @@ class TerminalCanvas(context: Context) :
   /** Where line `line`'s row starts, from the view's top, on the pixel it is drawn from. */
   fun lineY(line: Double): Float =
     inset.top + ((line * rowHeight).roundToInt() - (top * rowHeight).roundToInt())
+
+  /** The lines that show between the insets now, in part or whole, or `null` without room for any. */
+  fun shownLines(): ULongRange? {
+    val rows = (height - inset.top - inset.bottom) / rowHeight
+    if (rows <= 0) return null
+    val first = max(0.0, floor(top))
+    val last = max(first, ceil(top + rows) - 1)
+    return first.toULong()..last.toULong()
+  }
 
   /** The line whose row is at `y`, from the view's top. */
   fun lineAt(y: Float): Long = floor((y - inset.top + (top * rowHeight).roundToInt()) / rowHeight).toLong()

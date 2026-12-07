@@ -94,6 +94,7 @@ export function LiveTerminal({
           active={active && cover.shown === null}
           keyboardLabel={copy.showKeyboard}
           cursorLabel={copy.cursor}
+          terminalLabel={copy.terminal}
           pasteText={copy.pasteAlert}
           pasteTooLargeText={copy.pasteTooLargeAlert}
           clipboardReadText={copy.clipboardReadAlert}

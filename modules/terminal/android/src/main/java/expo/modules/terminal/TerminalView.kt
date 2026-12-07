@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Parcel
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
@@ -108,6 +109,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
   var pasteText: PasteText? = null
   var pasteTooLargeText: PasteTooLargeText? = null
+  var copyTooLargeText: CopyTooLargeText? = null
 
   /** What the toolbar calls Open Link. */
   var openLinkTitle: String
@@ -416,10 +418,45 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     onPasteboard(mapOf("text" to text))
   }
 
-  /** Puts what the terminal copied on the clipboard, as text and as HTML. */
+  /**
+   * Puts what the terminal copied on the clipboard, as text and as HTML, or as text alone where
+   * both are too large for it. Where even the text is, the person learns nothing was copied.
+   */
   internal fun copy(text: String, html: String?) {
-    val clip = if (html != null) ClipData.newHtmlText(null, text, html) else ClipData.newPlainText(null, text)
-    clipboardManager.setPrimaryClip(clip)
+    val copied = html?.let { put(ClipData.newHtmlText(null, text, it)) } == true || put(ClipData.newPlainText(null, text))
+    if (!copied) tellCopyTooLarge()
+  }
+
+  /**
+   * Puts a program's copy on the clipboard while the terminal may still, and tells the Machine
+   * whether the clipboard took it.
+   */
+  internal fun writeClipboard(id: ULong) {
+    val terminal = terminal ?: return
+    val text = terminal.clipboardWriteText(id) ?: return
+    terminal.clipboardWritten(id, put(ClipData.newPlainText(null, text)))
+  }
+
+  /**
+   * Puts `clip` on the clipboard. Whether the system took it: a clip goes to it in one call, whose
+   * room every call to the system in flight shares, so one too large for it, or that finds too
+   * little room left, is refused rather than taken.
+   */
+  private fun put(clip: ClipData): Boolean {
+    val parcel = Parcel.obtain()
+    val size = try {
+      clip.writeToParcel(parcel, 0)
+      parcel.dataSize()
+    } finally {
+      parcel.recycle()
+    }
+    if (size > CLIP_LIMIT) return false
+    return try {
+      clipboardManager.setPrimaryClip(clip)
+      true
+    } catch (_: RuntimeException) {
+      false
+    }
   }
 
   /**
@@ -719,6 +756,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     onUnsent(emptyMap<String, Any>())
   }
 
+  /** Tells the person a copy was too large for the clipboard, so nothing was copied. */
+  private fun tellCopyTooLarge() {
+    val text = copyTooLargeText ?: return
+    if (!isAttachedToWindow) return
+    tooLargeDialog.show(text.title, text.message, text.ok, null) {}
+  }
+
   /** Tells the person a paste held more than `limit` bytes, so nothing was sent. */
   private fun tellTooLarge(limit: UInt) {
     val text = pasteTooLargeText ?: return
@@ -752,6 +796,12 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     }
   }
 }
+
+/**
+ * The most a clip may take on its way to the system, in bytes: half the room a call to it has, so
+ * the calls of other apps in flight leave it enough.
+ */
+private const val CLIP_LIMIT = 512 * 1024
 
 /** How long new output waits for more, in milliseconds, and the most of it read at once: the latest. */
 private const val ANNOUNCE_AFTER = 500L
@@ -826,6 +876,10 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
 
   override fun copied(text: String, html: String?) {
     main.post { view.get()?.copy(text, html) }
+  }
+
+  override fun clipboardWrite(id: ULong) {
+    main.post { view.get()?.writeClipboard(id) }
   }
 
   override fun clipboardRead(id: ULong) {

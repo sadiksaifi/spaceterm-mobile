@@ -71,6 +71,12 @@ export const text = {
     message: "Paste up to {limit} at a time.",
     ok: "OK",
   },
+  /** A copy too large for the clipboard, which copies nothing. Android only: iOS takes any. */
+  copyTooLargeAlert: {
+    title: cased("Can’t Copy Text", "Can’t copy text"),
+    message: "The selection is too large for the clipboard.",
+    ok: "OK",
+  },
   /** Once programs' reads of the clipboard are refused, as the system asks before each one. */
   clipboardReadAlert: {
     title: cased("Clipboard Not Shared", "Clipboard not shared"),

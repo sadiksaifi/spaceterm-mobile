@@ -664,6 +664,16 @@ final class TerminalView: ExpoView {
   }
 
   /**
+   * Puts a program's copy on the pasteboard while the terminal may still, and tells the Machine
+   * it was written.
+   */
+  fileprivate func writePasteboard(for id: UInt64) {
+    guard let terminal, let text = terminal.clipboardWriteText(id: id) else { return }
+    UIPasteboard.general.setItems([[UTType.plainText.identifier: text]])
+    _ = terminal.clipboardWritten(id: id, written: true)
+  }
+
+  /**
    * Answers a program's read of the pasteboard: empty when it has no text, and nothing where the
    * person keeps it from this app. An answer the system asked the person for that came too late
    * refuses the reads after it, and the person learns why.
@@ -892,6 +902,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func copied(text: String, html: String?) {
     DispatchQueue.main.async { [weak self] in self?.view?.pasteboard(text: text, html: html) }
+  }
+
+  func clipboardWrite(id: UInt64) {
+    DispatchQueue.main.async { [weak self] in self?.view?.writePasteboard(for: id) }
   }
 
   func clipboardRead(id: UInt64) {

@@ -100,6 +100,11 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    */
   pasteTooLargeText: { title: string; message: string; ok: string };
   /**
+   * Android: the words of the dialog that tells a copy was too large for the clipboard, so
+   * nothing was copied.
+   */
+  copyTooLargeText?: { title: string; message: string; ok: string };
+  /**
    * What programs may do with the pasteboard: put text there, and read it. Reading it may ask the
    * person to allow it.
    */

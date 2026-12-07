@@ -46,8 +46,8 @@ pub(crate) struct Facts {
 pub(crate) enum Action {
     /// Answer it with this, doing nothing else.
     Complete(Completion),
-    /// Put the text on the pasteboard, then answer that it was written.
-    Write(String),
+    /// Put the text on the pasteboard, then answer whether it was written, until the deadline.
+    Write(Instant, String),
     /// Ask the platform for the pasteboard's text, which answers it until the deadline.
     Read(Instant),
     Bell,
@@ -68,15 +68,14 @@ impl Effects {
             && request.generation == facts.focus
             && (1..=MAX_REMAINING_MS).contains(&request.remaining_ms);
         let denied = Action::Complete(Completion::Denied);
+        let deadline = now + Duration::from_millis(u64::from(request.remaining_ms));
         match &request.effect {
             Effect::ClipboardWrite { text, .. }
                 if current && facts.access.writes && text.len() <= MAX_CLIPBOARD_BYTES =>
             {
-                Action::Write(text.clone())
+                Action::Write(deadline, text.clone())
             }
-            Effect::ClipboardRead { .. } if current && facts.access.reads => {
-                Action::Read(now + Duration::from_millis(u64::from(request.remaining_ms)))
-            }
+            Effect::ClipboardRead { .. } if current && facts.access.reads => Action::Read(deadline),
             Effect::ClipboardWrite { .. }
             | Effect::ClipboardRead { .. }
             | Effect::PermissionSetup { .. } => denied,
@@ -153,7 +152,8 @@ mod tests {
         let default = facts(ClipboardAccess::default());
         assert!(matches!(
             effects.decide(&write("hello"), default, now),
-            Action::Write(text) if text == "hello"
+            Action::Write(deadline, text)
+                if text == "hello" && deadline == now + Duration::from_secs(1)
         ));
         assert!(denied(&effects.decide(&read(), default, now)));
         let allowed = facts(ClipboardAccess {

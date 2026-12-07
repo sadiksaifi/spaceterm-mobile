@@ -79,9 +79,11 @@ pub trait TerminalListener: Send + Sync {
     /// A paste waits for the person to confirm it, or the one that waited went: read
     /// `PaneTerminal::paste_request`, then call `PaneTerminal::resolve_paste`.
     fn paste_requested(&self);
-    /// Text for the pasteboard: what `PaneTerminal::copy` copied, as plain text and as HTML, or
-    /// what a program copied, as plain text.
+    /// Text for the pasteboard: what `PaneTerminal::copy` copied, as plain text and as HTML.
     fn copied(&self, text: String, html: Option<String>);
+    /// A program copies text to the pasteboard: take it with `PaneTerminal::clipboard_write_text`,
+    /// then answer `PaneTerminal::clipboard_written` with `id`.
+    fn clipboard_write(&self, id: u64);
     /// A program asks for the pasteboard's text: answer `PaneTerminal::clipboard_text` with `id`.
     /// An answer after the second the Machine gives it goes nowhere.
     fn clipboard_read(&self, id: u64);
@@ -566,6 +568,46 @@ impl PaneTerminal {
         self.shared.inbox.push(Event::FindStep(step));
     }
 
+    /// The text a program copies as the write `TerminalListener::clipboard_write` named `id`, to
+    /// put on the pasteboard, while the terminal still may: as long as it shows, has the focus
+    /// the program copied under and no paste confirmation holds it, within the time the Machine
+    /// gives. `None` once it may not, as the Machine has dropped the write.
+    pub fn clipboard_write_text(&self, id: u64) -> Option<String> {
+        let mut view = self.shared.lock();
+        let write = view.write.as_mut().filter(|write| write.request.id == id)?;
+        let text = write.text.take()?;
+        let request = write.request;
+        if view.current(&request) {
+            return Some(text);
+        }
+        view.write = None;
+        None
+    }
+
+    /// Answers the write `clipboard_write_text` gave the text of: `written` is whether the
+    /// pasteboard took it, as a system may refuse text too large for it. Whether the answer went
+    /// to the Machine, which it does only within the write's time.
+    pub fn clipboard_written(&self, id: u64, written: bool) -> bool {
+        let mut view = self.shared.lock();
+        let Some(Write { request, .. }) = view
+            .write
+            .take_if(|write| write.request.id == id && write.text.is_none())
+        else {
+            return false;
+        };
+        let completion = if written {
+            effects::Completion::Written
+        } else {
+            effects::Completion::Denied
+        };
+        match (view.current(&request), &view.channel) {
+            (true, Some(channel)) => channel
+                .effect_done(request.generation, request.id, completion)
+                .is_ok(),
+            _ => false,
+        }
+    }
+
     /// What programs may do with this device's clipboard, from their next request on.
     pub fn set_clipboard(&self, access: ClipboardAccess) {
         self.shared.lock().clipboard = access;
@@ -580,9 +622,7 @@ impl PaneTerminal {
         let Some(read) = view.read.take_if(|read| read.id == id) else {
             return false;
         };
-        let current = view.has_focus() && view.focus == read.generation && view.paste.is_none();
-        let (true, true, Some(channel)) = (current, Instant::now() < read.deadline, &view.channel)
-        else {
+        let (true, Some(channel)) = (view.current(&read), &view.channel) else {
             return false;
         };
         channel
@@ -667,6 +707,7 @@ pub(crate) fn open(
             finds: 0,
             clipboard: ClipboardAccess::default(),
             read: None,
+            write: None,
             reading: false,
             text: None,
             hidden: false,
@@ -748,7 +789,9 @@ struct View {
     finds: u64,
     clipboard: ClipboardAccess,
     /// The pasteboard read the platform has yet to answer.
-    read: Option<Read>,
+    read: Option<Pending>,
+    /// The program's copy to the pasteboard the platform has yet to answer.
+    write: Option<Write>,
     /// Whether assistive technology reads the terminal: see `PaneTerminal::set_reading`.
     reading: bool,
     /// The text the Machine sent last while it does.
@@ -757,12 +800,19 @@ struct View {
     hidden: bool,
 }
 
-/// A program's read of the pasteboard, which the Machine drops at `deadline`.
+/// A program's request of the pasteboard, raised in focus generation `generation`, which the
+/// Machine drops at `deadline`.
 #[derive(Clone, Copy)]
-struct Read {
+struct Pending {
     id: u64,
     generation: u64,
     deadline: Instant,
+}
+
+/// A program's copy to the pasteboard, with its text until the platform takes it.
+struct Write {
+    request: Pending,
+    text: Option<String>,
 }
 
 /// A paste the Machine holds for the person to confirm.
@@ -837,6 +887,15 @@ impl View {
     /// Whether the terminal shows and takes what the person types, so its channel has focus.
     fn has_focus(&self) -> bool {
         self.visible && self.focused
+    }
+
+    /// Whether a program's request of the pasteboard may still reach it: the channel holds the
+    /// focus the request was raised in, no paste confirmation holds it, and its time is not up.
+    fn current(&self, request: &Pending) -> bool {
+        self.has_focus()
+            && self.focus == request.generation
+            && self.paste.is_none()
+            && Instant::now() < request.deadline
     }
 
     /// Moves `channel`'s focus to `target`, in a generation of its own. Whether it was sent.
@@ -936,6 +995,7 @@ impl Shared {
             view.sent = None;
             view.pastes.clear();
             view.read = None;
+            view.write = None;
             view.text = None;
             let hidden = std::mem::take(&mut view.hidden);
             (
@@ -1833,13 +1893,21 @@ fn effect(
             confirming: view.paste.is_some(),
             access: view.clipboard,
         };
-        let action = policy.decide(request, facts, Instant::now());
-        if let Action::Read(deadline) = action {
-            view.read = Some(Read {
-                id: request.id,
-                generation: request.generation,
-                deadline,
-            });
+        let mut action = policy.decide(request, facts, Instant::now());
+        let pending = |deadline| Pending {
+            id: request.id,
+            generation: request.generation,
+            deadline,
+        };
+        match &mut action {
+            Action::Read(deadline) => view.read = Some(pending(*deadline)),
+            Action::Write(deadline, text) => {
+                view.write = Some(Write {
+                    request: pending(*deadline),
+                    text: Some(std::mem::take(text)),
+                });
+            }
+            _ => {}
         }
         action
     };
@@ -1849,10 +1917,7 @@ fn effect(
     match action {
         Action::Complete(completion) => done(completion),
         _ if shared.stopped() => done(effects::Completion::Denied),
-        Action::Write(text) => {
-            shared.listener.copied(text, None);
-            done(effects::Completion::Written);
-        }
+        Action::Write(..) => shared.listener.clipboard_write(request.id),
         Action::Read(_) => shared.listener.clipboard_read(request.id),
         Action::Bell => shared.listener.bell(),
         Action::Ignore => {}

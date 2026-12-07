@@ -1023,6 +1023,9 @@ fn claim_until_done(shared: &Arc<Shared>) {
                 if let Release::Done = release {
                     return;
                 }
+                // Typing waits for the next claim's own screen: that claim may find a Session
+                // another client started meanwhile, which the screen left does not show.
+                shared.set_state(TerminalState::Connecting);
             }
             Claimed::Restored(restored) => {
                 graphics.clear();

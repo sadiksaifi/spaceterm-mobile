@@ -180,7 +180,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
     } else {
       removeCallbacks(putAway)
       removeCallbacks(keyboardBack)
-      keyboardAway = false
+      // Focus that moves while another window has it, as from the More menu to Find's query,
+      // finds the keyboard away still: the row's top stays until the field's keyboard comes up.
+      keyboardAway = keyboardAway && !hasWindowFocus()
       accent = 0
       cursorMonitored = false
       isFocusableInTouchMode = false
@@ -216,6 +218,10 @@ class KeyInputView(context: Context) : View(context), RowActions {
       post { if (hasFocus() && hasWindowFocus()) inputMethods.showSoftInput(this, 0) }
       // A keyboard that does not start back up in that time stays down.
       if (keyboardAway) postDelayed(keyboardBack, KEYBOARD_SWITCH)
+    } else if (keyboardAway && !hardware && !imeVisible() && rootView.findFocus()?.onCheckIsTextEditor() == true) {
+      // Another text field took the focus meanwhile, and its keyboard comes up in place of this
+      // one's, so the terminal's grid goes straight to the room it leaves.
+      postDelayed(keyboardBack, KEYBOARD_SWITCH)
     } else {
       keyboardBack.run()
     }

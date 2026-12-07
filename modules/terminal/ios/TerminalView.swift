@@ -683,6 +683,8 @@ final class TerminalView: ExpoView {
    * refuses the reads after it, and the person learns why.
    */
   fileprivate func readPasteboard(for id: UInt64) {
+    // The system may ask the person first, which it should not for a read that went.
+    guard terminal?.clipboardReadable(id: id) == true else { return }
     let reads = PasteboardReads.shared
     reads.read { [weak self, weak terminal] text, asked in
       let answered = terminal?.clipboardText(id: id, text: text) ?? false

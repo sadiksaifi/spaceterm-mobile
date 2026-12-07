@@ -470,12 +470,14 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /**
    * Answers a program's read of the clipboard: empty when it has no text, and nothing while the
    * system keeps it from this app, as when another window has the focus. The system tells the
-   * person each time an app reads it.
+   * person each time an app reads it, so it is read only for a read that may still be answered.
+   * Only the clip's own text goes: a document it links to is never opened for a program.
    */
   internal fun readClipboard(id: ULong) {
     val terminal = terminal ?: return
+    if (!terminal.clipboardReadable(id)) return
     val text = if (hasWindowFocus()) {
-      clipboardManager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
+      clipboardManager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString() ?: ""
     } else {
       null
     }

@@ -616,6 +616,14 @@ impl PaneTerminal {
         self.shared.lock().clipboard = access;
     }
 
+    /// Whether the read `TerminalListener::clipboard_read` asked for as `id` may still be
+    /// answered, so the platform reads the pasteboard only for one that may: see `clipboard_text`.
+    pub fn clipboard_readable(&self, id: u64) -> bool {
+        let view = self.shared.lock();
+        view.read
+            .is_some_and(|read| read.id == id && view.current(&read))
+    }
+
     /// Answers the read `TerminalListener::clipboard_read` asked for as `id` with the pasteboard's
     /// text, empty when it has none, or `None` where the person kept it from this app. A read
     /// whose time ran out, or that the Pane's focus moved past, as to a paste confirmation, goes

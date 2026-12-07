@@ -2,6 +2,7 @@
 
 package expo.modules.keyrow
 
+import android.content.Context
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -184,16 +186,17 @@ private val FADE = 14.dp
 private const val REPEAT_DELAY = 400L
 private const val REPEAT_EVERY = 83L
 
-/** The app's Material theme: the wallpaper's colors where there are any, as Expo UI's. */
+/** The app's Material colors: the wallpaper's where there are any, as Expo UI's. */
+fun appColorScheme(context: Context, dark: Boolean): ColorScheme = when {
+  Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+  dark -> darkColorScheme()
+  else -> lightColorScheme()
+}
+
+/** The app's Material theme, for what native views draw in Compose beside Expo UI's. */
 @Composable
-internal fun KeyRowTheme(content: @Composable () -> Unit) {
-  val dark = isSystemInDarkTheme()
-  val context = LocalContext.current
-  val colors = when {
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    dark -> darkColorScheme()
-    else -> lightColorScheme()
-  }
+fun AppTheme(content: @Composable () -> Unit) {
+  val colors = appColorScheme(LocalContext.current, isSystemInDarkTheme())
   MaterialExpressiveTheme(colorScheme = colors, motionScheme = MotionScheme.expressive(), content = content)
 }
 

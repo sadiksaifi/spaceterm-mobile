@@ -270,7 +270,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
       // Insets reach the views beside it too.
       consumeWindowInsets = false
       setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-      setContent { KeyRowTheme { KeyRow(this@KeyInputView) } }
+      setContent { AppTheme { KeyRow(this@KeyInputView) } }
       // Laid out again each frame the keyboard moves, as the row's room under it changes.
       addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> tellRowTop() }
     }

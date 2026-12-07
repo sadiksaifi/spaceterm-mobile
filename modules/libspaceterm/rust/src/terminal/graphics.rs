@@ -496,8 +496,12 @@ impl Graphics {
 
     /// Frees room for `length` more bytes of `key`, dropping the placements kept in history from
     /// the oldest line on, and their images, then the earlier version of `key` that only stands in
-    /// for it until it arrives. Whether there is room.
+    /// for it until it arrives. Whether there is room. History cannot fetch its images again, so
+    /// nothing goes unless enough can.
     fn make_room(&mut self, key: ImageKey, length: usize) -> bool {
+        if self.unfreeable(key).saturating_add(length) > BUDGET {
+            return false;
+        }
         self.kept.sort_by_key(|kept| kept.line);
         while self.bytes().saturating_add(length) > BUDGET && !self.kept.is_empty() {
             let oldest = self.kept.remove(0);
@@ -524,6 +528,26 @@ impl Graphics {
             }
         }
         self.bytes().saturating_add(length) <= BUDGET
+    }
+
+    /// The bytes making room for `key` cannot free: the images the screen shows, other than the
+    /// earlier versions of `key` that stand in for it.
+    fn unfreeable(&self, key: ImageKey) -> usize {
+        let standing: HashSet<u64> = self
+            .images
+            .iter()
+            .filter_map(|image| self.drawn(image.key))
+            .map(|held| held.number)
+            .collect();
+        self.held
+            .iter()
+            .filter(|(held, pixels)| {
+                let stand_in = held.image_id == key.image_id
+                    && !self.images.iter().any(|image| image.key == **held);
+                standing.contains(&pixels.number) && !stand_in
+            })
+            .map(|(_, pixels)| pixels.bytes)
+            .sum()
     }
 
     fn bytes(&self) -> usize {
@@ -935,6 +959,52 @@ mod tests {
             false,
         );
         assert!(graphics.requests().is_empty());
+    }
+
+    #[test]
+    fn history_keeps_its_images_when_giving_them_up_would_not_make_room() {
+        let library = Arc::new(Library::default());
+        let mut graphics = Graphics::new(Arc::clone(&library));
+        // 4 MiB scrolls into history.
+        let old = image(key(1, 1), 1024, 1024);
+        graphics.frame(
+            Some(&manifest(vec![old.clone()], vec![placement(&old, 0, 1)])),
+            history(1, 0, 0),
+            grid(80),
+            false,
+        );
+        fetch(&mut graphics, 1);
+        // Three images of 20 MiB each fill the rest of the budget.
+        let shown: Vec<Image> = (2..=4).map(|id| image(key(id, 1), 2560, 2048)).collect();
+        let placements: Vec<Placement> = shown
+            .iter()
+            .enumerate()
+            .map(|(row, image)| placement(image, row as i32 * 2, 1))
+            .collect();
+        graphics.frame(
+            Some(&manifest(shown.clone(), placements.clone())),
+            history(1, 0, 10),
+            grid(80),
+            false,
+        );
+        fetch(&mut graphics, 1);
+        assert_eq!(graphics.bytes(), BUDGET);
+        // An 8 MiB image could not fit even with history empty.
+        let large = image(key(5, 1), 2048, 1024);
+        let mut images = shown;
+        images.push(large.clone());
+        let mut placements = placements;
+        placements.push(placement(&large, 8, 1));
+        graphics.frame(
+            Some(&manifest(images, placements)),
+            history(1, 0, 10),
+            grid(80),
+            false,
+        );
+        assert!(graphics.requests().is_empty());
+        assert_eq!(graphics.failed.get(&large.key), Some(&Error::Capacity));
+        assert_eq!(graphics.placements(0, 0).len(), 1);
+        assert_eq!(graphics.bytes(), BUDGET);
     }
 
     #[test]

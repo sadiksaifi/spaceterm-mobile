@@ -138,6 +138,8 @@ final class TerminalView: ExpoView {
   private var lineElements: [UInt64: TerminalLineElement] = [:]
   /** New output that waits to be read aloud with whatever more comes soon after. */
   private var announcing: String?
+  /** Counts the times waiting output was dropped, so a wait that began before reads nothing. */
+  private var announcingDropped: UInt64 = 0
   /** How long new output waits for more, and the most of it read at once: the latest. */
   private static let announceAfter: TimeInterval = 0.5
   private static let announceLimit = 1000
@@ -303,7 +305,7 @@ final class TerminalView: ExpoView {
     terminal?.setReading(reading: reading)
     if !reading {
       lineElements = [:]
-      announcing = nil
+      dropAnnouncement()
     }
   }
 
@@ -571,7 +573,7 @@ final class TerminalView: ExpoView {
     opened = []
     told = nil
     lineElements = [:]
-    announcing = nil
+    dropAnnouncement()
     canvas.show(nil)
     scroll.reset()
     selection.show(nil)
@@ -597,6 +599,8 @@ final class TerminalView: ExpoView {
     if let state = terminal?.state(), state != told {
       told = state
       onState(stateEvent(state))
+      // Output from a claim that went is not read over what covers the Pane, nor over its next.
+      if state != .live { dropAnnouncement() }
       // A Pane with no shell has no lines to find in, nor a keyboard to give back.
       switch state {
       case .live, .connecting: break
@@ -756,14 +760,18 @@ extension TerminalView {
    * moment, so a burst of output is read once, from its latest lines.
    */
   fileprivate func textChanged(announcing text: String?) {
-    guard let text, UIAccessibility.isVoiceOverRunning, window != nil else { return }
+    guard let text, UIAccessibility.isVoiceOverRunning, window != nil, terminal?.state() == .live
+    else { return }
     if let waiting = announcing {
       announcing = waiting + "\n" + text
       return
     }
     announcing = text
+    let dropped = announcingDropped
     DispatchQueue.main.asyncAfter(deadline: .now() + Self.announceAfter) { [weak self] in
-      guard let self, let text = announcing else { return }
+      guard let self, dropped == announcingDropped, terminal?.state() == .live,
+        let text = announcing
+      else { return }
       announcing = nil
       let speech = NSAttributedString(
         string: String(text.suffix(Self.announceLimit)),
@@ -773,6 +781,12 @@ extension TerminalView {
         ])
       UIAccessibility.post(notification: .announcement, argument: speech)
     }
+  }
+
+  /** Forgets the output waiting to be read aloud, and the wait for it. */
+  private func dropAnnouncement() {
+    announcing = nil
+    announcingDropped &+= 1
   }
 }
 

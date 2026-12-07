@@ -686,8 +686,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     canvas.show(null)
     scroll.reset()
     selection.show(null)
-    // Its paste went with its channel.
+    // Its paste went with its channel, and what a size limit dialog told was of its Pane.
     pasteDialog.dismiss()
+    tooLargeDialog.dismiss()
     pasteAsked = null
     pasteWaits = null
   }

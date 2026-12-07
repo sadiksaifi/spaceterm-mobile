@@ -472,6 +472,13 @@ public final class KeyInputView: UIView, UITextInput {
   public var inlinePredictionType = UITextInlinePredictionType.no
   public var keyboardType = UIKeyboardType.default
   public var returnKeyType = UIReturnKeyType.default
+  /**
+   * Whether what is typed is a password, as at a prompt that hides it. The system's keyboard then
+   * stands in for another app's, which never sees it, and it changes while it is up.
+   */
+  public var isSecureTextEntry = false {
+    didSet { if isSecureTextEntry != oldValue, isFirstResponder { reloadInputViews() } }
+  }
 }
 
 /** What an input method is composing, and where its caret is in it, in UTF-16 units. */

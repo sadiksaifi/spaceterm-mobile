@@ -73,7 +73,7 @@ static CLAIMS: Mutex<()> = Mutex::new(());
 pub trait TerminalListener: Send + Sync {
     /// A new screen to draw: read `PaneTerminal::screen`.
     fn screen_changed(&self);
-    /// Read `PaneTerminal::state`.
+    /// Read `PaneTerminal::state` and `PaneTerminal::hidden_input`.
     fn state_changed(&self);
     /// A paste waits for the person to confirm it, or the one that waited went: read
     /// `PaneTerminal::paste_request`, then call `PaneTerminal::resolve_paste`.
@@ -258,6 +258,12 @@ impl PaneTerminal {
 
     pub fn state(&self) -> TerminalState {
         self.shared.lock().state
+    }
+
+    /// Whether the Pane's terminal hides what is typed, as at a password prompt, so the platform
+    /// takes it as a password, as Desktop takes it with secure input. False without a channel.
+    pub fn hidden_input(&self) -> bool {
+        self.shared.lock().hidden
     }
 
     /// The pixels of image `image`, as a screen's `TerminalImage` names it, while a screen shows
@@ -627,6 +633,7 @@ pub(crate) fn open(
             read: None,
             reading: false,
             text: None,
+            hidden: false,
         }),
     });
     // A change to the Machine's connection or Inventory wakes a terminal waiting for one.
@@ -708,6 +715,8 @@ struct View {
     reading: bool,
     /// The text the Machine sent last while it does.
     text: Option<Arc<Document>>,
+    /// Whether `channel`'s terminal hides what is typed: see `PaneTerminal::hidden_input`.
+    hidden: bool,
 }
 
 /// A program's read of the pasteboard, which the Machine drops at `deadline`.
@@ -872,7 +881,7 @@ impl Shared {
     /// kept for it. A paste that waited for the person goes with it, and so does the text the
     /// channel sent: the next claim's lines may count in the same epoch as another Session's.
     fn retire(&self) {
-        let (link, number, asked) = {
+        let (link, number, asked, hidden) = {
             let mut view = self.lock();
             let number = view
                 .channel
@@ -885,7 +894,13 @@ impl Shared {
             view.pastes.clear();
             view.read = None;
             view.text = None;
-            (view.link.take(), number, view.paste.take().is_some())
+            let hidden = std::mem::take(&mut view.hidden);
+            (
+                view.link.take(),
+                number,
+                view.paste.take().is_some(),
+                hidden,
+            )
         };
         if let (Some(link), Some(number)) = (link, number) {
             let _ = link.take_unsent_input(number);
@@ -893,6 +908,9 @@ impl Shared {
         }
         if asked && !self.stopped() {
             self.listener.paste_requested();
+        }
+        if hidden && !self.stopped() {
+            self.listener.state_changed();
         }
     }
 
@@ -1480,8 +1498,19 @@ fn live(
                 effect(shared, &channel, &mut policy, &request);
             }
             // Predictions follow the shell's line editor, and none waits for input that never
-            // reaches the program.
-            ChannelEvent::Pane(PaneEvent::Line(line)) => shared.lock().predictor.line(line),
+            // reaches the program. The Machine sends the line state before the first screen, so
+            // a password prompt is known before typing goes anywhere.
+            ChannelEvent::Pane(PaneEvent::Line(line)) => {
+                let changed = {
+                    let mut view = shared.lock();
+                    view.predictor.line(line);
+                    let hidden = line.mode.hidden_input();
+                    std::mem::replace(&mut view.hidden, hidden) != hidden
+                };
+                if changed && !shared.stopped() {
+                    shared.listener.state_changed();
+                }
+            }
             ChannelEvent::Pane(
                 PaneEvent::Input {
                     serial,

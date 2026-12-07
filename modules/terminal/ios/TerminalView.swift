@@ -591,6 +591,7 @@ final class TerminalView: ExpoView {
     swipe.takesPointer = screen?.mouseTracking == true
     selection.programTaps = swipe.takesPointer
     findBar.show(screen?.find)
+    input.isSecureTextEntry = terminal?.hiddenInput() ?? false
     // A step shows the match it selected.
     if let find = screen?.find, find.steps != findSteps {
       findSteps = find.steps

@@ -52,6 +52,12 @@ internal class LineRecordings {
 
     fun draw(canvas: Canvas, key: Any, width: Int, height: Float, draw: (Canvas) -> Unit) {
       if (key == this.key && node.hasDisplayList()) return canvas.drawRenderNode(node)
+      // A recording of what the line no longer shows goes, with the images it draws, which the
+      // system frees once no frame draws them, rather than wait for the line to settle again.
+      if (this.key != null) {
+        node.discardDisplayList()
+        this.key = null
+      }
       val settled = key == drawn
       drawn = key
       if (!settled) return draw(canvas)

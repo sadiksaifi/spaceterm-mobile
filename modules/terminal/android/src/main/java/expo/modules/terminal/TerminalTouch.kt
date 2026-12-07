@@ -85,6 +85,9 @@ class TerminalTouch(
     // The views under it left the touch from its start: it already came here before them.
     if (action == MotionEvent.ACTION_DOWN && event.downTime == downTime) return owned
     (tracker ?: VelocityTracker.obtain().also { tracker = it }).addMovement(event)
+    // A touch the terminal took without a move since, as a hold that stays put, is still its own
+    // as it lifts, so the views under it are cancelled rather than tapped.
+    val taken = owned
     when (action) {
       MotionEvent.ACTION_DOWN -> down(event)
       MotionEvent.ACTION_POINTER_DOWN -> follow(event, event.actionIndex)
@@ -95,7 +98,7 @@ class TerminalTouch(
       MotionEvent.ACTION_UP -> up(event)
       MotionEvent.ACTION_CANCEL -> cancel()
     }
-    return owned
+    return owned || taken && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
   }
 
   private fun down(event: MotionEvent) {

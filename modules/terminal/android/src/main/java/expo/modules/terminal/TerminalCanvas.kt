@@ -76,6 +76,9 @@ class TerminalCanvas(context: Context) :
   /** What moves the lines, for its scroll bar and stretch. */
   var scroller: TerminalScroll? = null
 
+  /** The images the screen places. */
+  val images = TerminalImages()
+
   /** Drawn over the lines, under their fade, as the Selection is. */
   var overlay: ((Canvas) -> Unit)? = null
 
@@ -189,6 +192,7 @@ class TerminalCanvas(context: Context) :
   /** Shows `next`. `scroll` tells where its lines are. */
   fun show(next: TerminalScreen?) {
     screen = next
+    images.show(next)
     // A scroll bar that shows against the screen's background, as iOS's indicator style.
     if (next != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       val light = luminance(next.background) >= 0.5
@@ -296,6 +300,7 @@ class TerminalCanvas(context: Context) :
     // The offset from the grid's top is whole pixels, so text stays sharp while it moves.
     val offset = (top * rowHeight).roundToInt()
     val cursor = screen.cursor
+    val grid = TerminalImages.Grid(inset.left, screen.columns.toInt(), metrics.width, rowHeight)
     canvas.save()
     canvas.clipRect(0f, clip, width.toFloat(), height.toFloat())
     for ((index, line) in screen.lines.withIndex()) {
@@ -309,7 +314,9 @@ class TerminalCanvas(context: Context) :
       canvas.save()
       canvas.translate(0f, y)
       canvas.clipRect(0f, 0f, width.toFloat(), drawer.height)
-      drawer.draw(line, canvas)
+      val placed = images.on(number)
+      val lineHeight = drawer.height
+      drawer.draw(line, canvas, placed?.let { { layer -> images.draw(it, layer, number, lineHeight, grid, canvas) } })
       if (cursor != null && cursor.line == number && (!cursor.blinking || !cursorBlinks || blinkVisible)) {
         drawCursor(canvas)
       }

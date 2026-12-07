@@ -200,6 +200,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     input.onComposing = { composing -> canvas.composing = composing }
     input.cursorRect = { cursorRect() }
     canvas.scroller = scroll
+    canvas.images.pixels = { image -> terminal?.image(image) }
     canvas.overlay = selection::draw
     scroll.onTop = { top ->
       canvas.scroll(top)

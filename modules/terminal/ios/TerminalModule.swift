@@ -26,6 +26,9 @@ public class TerminalModule: Module {
       }
       Prop("cursorLabel") { (view: TerminalView, label: String) in view.cursorLabel = label }
       Prop("pasteText") { (view: TerminalView, text: PasteText) in view.pasteText = text }
+      Prop("pasteTooLargeText") { (view: TerminalView, text: PasteTooLargeText) in
+        view.pasteTooLargeText = text
+      }
       Prop("clipboardReadText") { (view: TerminalView, text: ClipboardReadText) in
         view.clipboardReadText = text
       }
@@ -72,6 +75,14 @@ struct PasteText: Record {
   @Field var risky = ""
   @Field var confirm = ""
   @Field var cancel = ""
+}
+
+/** The words of the alert that tells a paste was too large to send. */
+struct PasteTooLargeText: Record {
+  @Field var title = ""
+  /** `{limit}` stands for the most a paste may hold. */
+  @Field var message = ""
+  @Field var ok = ""
 }
 
 /** The words of the alert that tells why programs' reads of the pasteboard are refused. */

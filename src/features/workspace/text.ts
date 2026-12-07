@@ -47,6 +47,12 @@ export const text = {
     confirm: "Paste",
     cancel: "Cancel",
   },
+  /** A paste larger than the Machine takes at once, which sends nothing. */
+  pasteTooLargeAlert: {
+    title: cased("Can’t Paste Text", "Can’t paste text"),
+    message: "Paste up to {limit} at a time.",
+    ok: "OK",
+  },
   /** Once programs' reads of the clipboard are refused, as the system asks before each one. */
   clipboardReadAlert: {
     title: cased("Clipboard Not Shared", "Clipboard not shared"),

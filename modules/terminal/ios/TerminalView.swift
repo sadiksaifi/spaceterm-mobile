@@ -49,6 +49,7 @@ final class TerminalView: ExpoView {
     }
   }
   var pasteText: PasteText?
+  var pasteTooLargeText: PasteTooLargeText?
   var clipboardReadText: ClipboardReadText?
   /** What programs may do with the pasteboard, as the person set it. */
   var clipboard = ClipboardAccess(writes: true, reads: false) {
@@ -207,7 +208,14 @@ final class TerminalView: ExpoView {
     input.onTyped = { [weak self] typed in
       guard let self, let terminal else { return }
       selection.clear()
-      if !terminal.send(typed: typed) { onUnsent([:]) }
+      switch terminal.send(typed: typed) {
+      case .sent: break
+      case .unsent:
+        // The state it left, as when the connection refused it, comes first.
+        refresh()
+        onUnsent([:])
+      case .tooLarge(let limit): tellTooLarge(limit: limit)
+      }
       canvas.restartBlink()
     }
     input.onFocus = { [weak self] focused in
@@ -659,6 +667,19 @@ final class TerminalView: ExpoView {
     }
     alert.addAction(settings)
     alert.preferredAction = settings
+    presenter.present(alert, animated: true)
+  }
+
+  /** Tells the person a paste held more than `limit` bytes, so nothing was sent. */
+  private func tellTooLarge(limit: UInt32) {
+    guard let text = pasteTooLargeText, window != nil,
+      let presenter = appContext?.utilities?.currentViewController()
+    else { return }
+    let size = ByteCountFormatter.string(fromByteCount: Int64(limit), countStyle: .memory)
+    let alert = UIAlertController(
+      title: text.title, message: text.message.replacingOccurrences(of: "{limit}", with: size),
+      preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: text.ok, style: .cancel))
     presenter.present(alert, animated: true)
   }
 

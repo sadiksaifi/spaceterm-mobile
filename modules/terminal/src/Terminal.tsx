@@ -71,6 +71,11 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    */
   pasteText: { title: string; lines: string; risky: string; confirm: string; cancel: string };
   /**
+   * The words of the alert that tells a paste was larger than the Machine takes at once, so
+   * nothing was sent. `{limit}` in `message` stands for that size.
+   */
+  pasteTooLargeText: { title: string; message: string; ok: string };
+  /**
    * What programs may do with the pasteboard: put text there, and read it. Reading it may ask the
    * person to allow it.
    */
@@ -85,7 +90,10 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   openLinkTitle: string;
   /** Each change of where the Pane's Terminal Session is, starting with the first. */
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
-  /** Something typed went nowhere, as the terminal was not live. */
+  /**
+   * Something typed went nowhere, as the terminal was not live or the connection could not take
+   * it. `onState` has told the state it left first.
+   */
   onUnsent?: () => void;
   /** Whether the pasteboard has text to paste, once shown and each time that changes. */
   onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;

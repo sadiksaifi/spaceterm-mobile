@@ -80,6 +80,7 @@ export function LiveTerminal({
         keyboardLabel={copy.showKeyboard}
         cursorLabel={copy.cursor}
         pasteText={copy.pasteAlert}
+        pasteTooLargeText={copy.pasteTooLargeAlert}
         clipboardReadText={copy.clipboardReadAlert}
         clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
         openLinkTitle={copy.openLink}

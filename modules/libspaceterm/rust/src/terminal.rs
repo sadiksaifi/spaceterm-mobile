@@ -121,6 +121,19 @@ pub struct PasteRequest {
     pub risky: bool,
 }
 
+/// What became of what `PaneTerminal::send` was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum Delivery {
+    Sent,
+    /// It went nowhere: the terminal was not live, or the connection could not take it, which
+    /// the terminal then claims the Pane again over, as it does after the connection is lost.
+    Unsent,
+    /// A paste of more than `limit` bytes, more than the Machine takes at once. Nothing was sent.
+    TooLarge {
+        limit: u32,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum TerminalState {
     /// Claiming the Pane, or waiting for its Machine's connection. A screen shown before stays,
@@ -253,20 +266,26 @@ impl PaneTerminal {
         self.shared.library.picture(image)
     }
 
-    /// Sends a key, typed text or paste while the terminal is live, and returns whether it was.
-    /// Otherwise it goes nowhere, and is never sent later.
-    pub fn send(&self, typed: Arc<Typed>) -> bool {
+    /// Sends a key, typed text or paste while the terminal is live, and says what became of it.
+    /// What is not sent goes nowhere, and is never sent later.
+    pub fn send(&self, typed: Arc<Typed>) -> Delivery {
         let mut view = self.shared.lock();
         if view.state != TerminalState::Live {
-            return false;
+            return Delivery::Unsent;
+        }
+        let Some(channel) = view.channel.clone() else {
+            return Delivery::Unsent;
+        };
+        if let Wire::Paste(text) = typed.wire()
+            && text.len() > limits::MAX_PASTE_BYTES
+        {
+            return Delivery::TooLarge {
+                limit: limits::MAX_PASTE_BYTES as u32,
+            };
         }
         // Typing makes this device the Active Client, which the Session then takes the size of.
         view.sync_size();
         let focus = view.focus;
-        let Some(channel) = view.channel.clone() else {
-            return false;
-        };
-        // A send the connection refuses is lost, as typing into a frozen screen is.
         let sent = match typed.wire() {
             // Once a batch is refused the rest stay, so no key goes after one that did not.
             Wire::Keys(keys) => keys.chunks(limits::MAX_INPUT_EVENTS).all(|batch| {
@@ -278,7 +297,7 @@ impl PaneTerminal {
                 }
                 sent.is_ok()
             }),
-            Wire::Paste(text) if text.is_empty() || text.len() > limits::MAX_PASTE_BYTES => true,
+            Wire::Paste(text) if text.is_empty() => true,
             Wire::Paste(text) => {
                 let at = Instant::now();
                 let pasted = channel.paste(focus, &text);
@@ -290,12 +309,19 @@ impl PaneTerminal {
             }
         };
         if !sent {
+            // A send the connection refuses is lost, as typing into a frozen screen is, and the
+            // connection with it, as on Desktop: the screen freezes until the Pane is claimed
+            // again.
             view.forget_unsent();
+            drop(view);
+            self.shared.set_state(TerminalState::Connecting);
+            self.shared.inbox.push(Event::Refused);
+            return Delivery::Unsent;
         }
         drop(view);
         // Typing returns the view to the screen, as in a local terminal.
         self.shared.inbox.push(Event::Follow);
-        true
+        Delivery::Sent
     }
 
     /// Starts a fresh shell in a Pane whose Terminal Session ended, or checks an unavailable
@@ -903,6 +929,8 @@ enum Event {
     Changed,
     /// The person asked for a fresh shell: see `PaneTerminal::start`.
     Start,
+    /// The connection refused what was typed: see `PaneTerminal::send`.
+    Refused,
     /// Assistive technology started or stopped reading the terminal.
     Reading,
     Stop,
@@ -1392,6 +1420,7 @@ fn live(
                 }
                 continue;
             }
+            Some(Event::Refused) => return Release::Reclaim,
             Some(Event::Start | Event::Channel(..)) | None => continue,
         };
         match event {

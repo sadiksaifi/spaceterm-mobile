@@ -24,7 +24,7 @@ export type TerminalWatch = {
   wasLive: boolean;
   /** When it started connecting, or when typing went nowhere while it was. */
   since: number;
-  /** Something was typed while it was not live, which says so at once. */
+  /** Something typed went nowhere while it was connecting, which says so at once. */
   unsent: boolean;
 };
 

@@ -27,7 +27,7 @@ class TerminalModule : Module() {
         view.clipboard = ClipboardAccess(writes = access.writes, reads = access.reads)
       }
 
-      Events("onState", "onUnsent")
+      Events("onState", "onUnsent", "onPasteboard")
 
       // The view lets go of its terminal on the main thread, so these reach it there too.
       AsyncFunction("start") { view: TerminalView -> view.start() }.runOnQueue(Queues.MAIN)

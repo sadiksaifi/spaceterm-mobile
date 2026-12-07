@@ -1,6 +1,8 @@
 package expo.modules.terminal
 
 import android.animation.ValueAnimator
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.RectF
 import android.os.Build
@@ -39,7 +41,8 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * history as any Android list does, or goes to the program that asked for the wheel. A program that
  * tracks the mouse takes taps and other drags too.
  *
- * Programs hear focus leave while the app is in the background.
+ * Programs reach the clipboard as the person allows, and hear focus leave while the app is in the
+ * background.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -96,6 +99,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   val onState by EventDispatcher()
   /** Something typed went nowhere, as the terminal was not live or the Machine refused it. */
   val onUnsent by EventDispatcher()
+  /**
+   * Whether the clipboard has text to paste, from the first time the view shows, each time that
+   * changes.
+   */
+  val onPasteboard by EventDispatcher()
 
   val input = KeyInputView(context)
   private val canvas = TerminalCanvas(context)
@@ -111,6 +119,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /** Where the key row's keys settle, from the window's top, while the row shows. */
   private var rowTop: Int? = null
   private val density = resources.displayMetrics.density
+  private val clipboardManager = context.getSystemService(ClipboardManager::class.java)
+  /** What `onPasteboard` last told. */
+  private var toldPasteboard: Boolean? = null
+  private val clipChanged = ClipboardManager.OnPrimaryClipChangedListener { tellPasteboard() }
   /** The activity the view shows in, whose going to the background hides the terminal. */
   private var lifecycle: Lifecycle? = null
   private val lifecycleChanged = LifecycleEventObserver { _: LifecycleOwner, event: Lifecycle.Event ->
@@ -233,15 +245,54 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     lifecycle = findViewTreeLifecycleOwner()?.lifecycle?.also { it.addObserver(lifecycleChanged) }
+    clipboardManager.addPrimaryClipChangedListener(clipChanged)
     connect()
+    tellPasteboard()
     syncBlink()
   }
 
   override fun onDetachedFromWindow() {
     lifecycle?.removeObserver(lifecycleChanged)
     lifecycle = null
+    clipboardManager.removePrimaryClipChangedListener(clipChanged)
     close()
     super.onDetachedFromWindow()
+  }
+
+  // Only the app in front learns of the clipboard, so another app's copy shows once it is again.
+  override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+    super.onWindowFocusChanged(hasWindowFocus)
+    tellPasteboard()
+  }
+
+  /** Tells whether the clipboard has text, without reading it, when that changed. */
+  private fun tellPasteboard() {
+    if (!isAttachedToWindow || !hasWindowFocus()) return
+    val text = clipboardManager.primaryClipDescription?.hasMimeType("text/*") == true
+    if (text == toldPasteboard) return
+    toldPasteboard = text
+    onPasteboard(mapOf("text" to text))
+  }
+
+  /** Puts what the terminal copied on the clipboard, as text and as HTML. */
+  internal fun copy(text: String, html: String?) {
+    val clip = if (html != null) ClipData.newHtmlText(null, text, html) else ClipData.newPlainText(null, text)
+    clipboardManager.setPrimaryClip(clip)
+  }
+
+  /**
+   * Answers a program's read of the clipboard: empty when it has no text, and nothing while the
+   * system keeps it from this app, as when another window has the focus. The system tells the
+   * person each time an app reads it.
+   */
+  internal fun readClipboard(id: ULong) {
+    val terminal = terminal ?: return
+    val text = if (hasWindowFocus()) {
+      clipboardManager.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
+    } else {
+      null
+    }
+    terminal.clipboardText(id, text)
   }
 
   override fun onWindowVisibilityChanged(visibility: Int) {
@@ -380,9 +431,13 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
     main.post { view.get()?.refusePaste() }
   }
 
-  override fun copied(text: String, html: String?) = Unit
+  override fun copied(text: String, html: String?) {
+    main.post { view.get()?.copy(text, html) }
+  }
 
-  override fun clipboardRead(id: ULong) = Unit
+  override fun clipboardRead(id: ULong) {
+    main.post { view.get()?.readClipboard(id) }
+  }
 
   override fun bell() = Unit
 

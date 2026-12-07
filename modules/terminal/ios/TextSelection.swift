@@ -128,10 +128,18 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
 
   /** The Selection as the terminal copies it: its cells, both ends included. */
   var copied: TerminalSelection? {
-    guard let range = text.selection, let epoch, !range.isEmpty else { return nil }
+    guard let range = text.selection, let epoch, !range.isEmpty,
+      range.to.line > 0 || range.to.column > 0
+    else { return nil }
     let end =
       range.to.column > 0
       ? (range.to.line, range.to.column - 1) : (range.to.line - 1, text.columns - 1)
+    // A range that covers no whole cell, as one from a line's end to the next line's start,
+    // copies nothing.
+    let cells = 0..<text.columns
+    guard cells.contains(range.from.column), cells.contains(end.1),
+      (range.from.line, range.from.column) <= end
+    else { return nil }
     return TerminalSelection(
       epoch: epoch, startLine: range.from.line, startColumn: UInt16(range.from.column),
       endLine: end.0, endColumn: UInt16(end.1))
@@ -261,8 +269,14 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     var at = text.boundary(at: point)
     let fixed = dragging == .start ? selection.to : selection.from
     if at == fixed {
-      // An end never meets the other: the Selection keeps a cell.
-      at = text.position(line: at.line, column: at.column + (dragging == .start ? -1 : 1))
+      // An end never meets the other: the Selection keeps a cell, on the other side where the
+      // lines end on this one.
+      let forward = dragging == .end
+      guard
+        let beside = text.position(beside: at, forward: forward)
+          ?? text.position(beside: at, forward: !forward)
+      else { return }
+      at = beside
     }
     if at < fixed {
       text.selection = TerminalRange(from: at, to: fixed)

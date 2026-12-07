@@ -78,6 +78,25 @@ final class TerminalText: UIView, UITextInput, UITextSelectionDisplayInteraction
   }
 
   /**
+   * The position one cell before `position`, or with `forward` one cell after it, across the end
+   * of a line. `nil` past the lines a Selection can cover.
+   */
+  func position(beside position: TerminalPosition, forward: Bool) -> TerminalPosition? {
+    if forward {
+      if position.column < columns {
+        return self.position(line: position.line, column: position.column + 1)
+      }
+      guard position.line < lines.upperBound else { return nil }
+      return self.position(line: position.line + 1, column: 1)
+    }
+    if position.column > 0 {
+      return self.position(line: position.line, column: position.column - 1)
+    }
+    guard position.line > lines.lowerBound else { return nil }
+    return self.position(line: position.line - 1, column: columns - 1)
+  }
+
+  /**
    * The rows `range` covers among those drawn, each out to the right edge but its last, and
    * whether they hold its start and its end.
    */

@@ -686,12 +686,15 @@ class KeyInputView(context: Context) : View(context), RowActions {
   // A hardware keyboard, and the keys the system keyboard sends as key events
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-    if (!active || !hasFocus() || event.isMetaPressed) return super.onKeyDown(keyCode, event)
-    if (keyCode == KeyEvent.KEYCODE_PASTE) {
+    if (!active || !hasFocus()) return super.onKeyDown(keyCode, event)
+    // Meta-V pastes, as Command-V does on iOS, where the system leaves it to apps; Control-V is
+    // the terminal's. Meta keeps the system's other shortcuts.
+    if (keyCode == KeyEvent.KEYCODE_PASTE || event.isMetaPressed && keyCode == KeyEvent.KEYCODE_V) {
       commitComposing()
       paste()
       return true
     }
+    if (event.isMetaPressed) return super.onKeyDown(keyCode, event)
     val held = Modifiers(control = event.isCtrlPressed, option = event.isAltPressed, shift = event.isShiftPressed)
     // A keyboard's Delete takes back text still being composed before it reaches the terminal.
     if (keyCode == KeyEvent.KEYCODE_DEL && held == Modifiers(false, false, false) && connections.any { it.deleteComposing() }) {

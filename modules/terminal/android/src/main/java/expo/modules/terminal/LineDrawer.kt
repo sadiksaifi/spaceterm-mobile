@@ -5,6 +5,9 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.os.Build
+import androidx.annotation.RequiresApi
 import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
@@ -185,6 +188,7 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
     paint.typeface = typeface
     paint.color = argb(color)
     if (!perCell) return canvas.drawText(text, x, baseline, paint)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return drawCells(text, x, typeface, canvas, baseline)
     // Printable ASCII takes exactly a cell in a monospaced face, so a stretch of it draws at once.
     var column = 0
     var index = 0
@@ -213,6 +217,60 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
     }
     flush(text.length)
   }
+
+  /**
+   * Draws `text` a character to a cell from `x` with each character's glyph, those from one font
+   * at once, and as text the characters that have none.
+   */
+  @RequiresApi(Build.VERSION_CODES.S)
+  private fun drawCells(text: String, x: Float, typeface: Typeface, canvas: Canvas, baseline: Float) {
+    val glyphs = glyphs(typeface)
+    if (ids.size < text.length) {
+      ids = IntArray(text.length)
+      positions = FloatArray(text.length * 2)
+    }
+    val ids = ids
+    val positions = positions
+    var font: Font? = null
+    var count = 0
+    var column = 0
+    var index = 0
+    while (index < text.length) {
+      val point = text.codePointAt(index)
+      val length = Character.charCount(point)
+      val left = x + column * metrics.width
+      if (point != ' '.code) {
+        val glyph = glyphs.glyph(point)
+        if (glyph == null || glyph.font !== font) {
+          if (count > 0) canvas.drawGlyphs(ids, 0, positions, 0, count, font!!, this.text)
+          count = 0
+          font = glyph?.font
+        }
+        if (glyph == null) {
+          canvas.drawText(text, index, index + length, left, baseline, this.text)
+        } else {
+          ids[count] = glyph.id
+          positions[count * 2] = left + glyph.x
+          positions[count * 2 + 1] = baseline + glyph.y
+          count += 1
+        }
+      }
+      index += length
+      column += 1
+    }
+    if (count > 0) canvas.drawGlyphs(ids, 0, positions, 0, count, font!!, this.text)
+  }
+
+  /** Glyph IDs and their places for `drawCells`, kept from line to line. */
+  private var ids = IntArray(0)
+  private var positions = FloatArray(0)
+
+  /** The glyphs of the faces this has drawn in. */
+  private val faces = HashMap<Typeface, CellGlyphs>()
+
+  @RequiresApi(Build.VERSION_CODES.S)
+  private fun glyphs(typeface: Typeface): CellGlyphs =
+    faces.getOrPut(typeface) { CellGlyphs.of(typeface, metrics.size) }
 }
 
 /** `0xRRGGBBAA` as Android's `0xAARRGGBB`. */

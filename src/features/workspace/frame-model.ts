@@ -35,6 +35,18 @@ export type TerminalControls = {
   pasteable: boolean;
   paste: () => void;
   find: () => void;
+  /** Terminal Find while it is open on Android, where its field is the top app bar's. */
+  finding: TerminalFinding | null;
+};
+
+/** Terminal Find, open, with what it found and what the top app bar's field and buttons do. */
+export type TerminalFinding = {
+  matches: number;
+  /** The current match's place among them, from 1, once a step selected one. */
+  current?: number;
+  query: (query: string) => void;
+  step: (step: "next" | "previous") => void;
+  close: () => void;
 };
 
 /** Tells the header of the live terminal of a Pane, `null` once it goes. */

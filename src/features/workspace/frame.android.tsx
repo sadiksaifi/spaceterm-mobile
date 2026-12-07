@@ -40,6 +40,7 @@ import { useColors } from "@/shared/theme/colors";
 import { ScreenHost } from "@/shared/ui/android/screen-host";
 import { SnackbarSlot, useSnackbar } from "@/shared/ui/android/snackbar";
 
+import { FindBar } from "./components/android/find-bar";
 import { RemovalDialogs } from "./components/android/removal-dialogs";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
@@ -230,12 +231,17 @@ function Header({
 }: {
   session: WorkspaceSession;
   header: HeaderText;
-  /** The live terminal on the whole page, whose Paste the More menu offers. */
+  /**
+   * The live terminal on the whole page, whose Paste and Find the More menu offers. The bar turns
+   * into its Find while that is open.
+   */
   terminal: TerminalControls | null;
 }) {
   const { picking, named } = session;
   const colors = useColors();
   const material = useMaterialColors();
+  if (terminal?.finding)
+    return <FindBar finding={terminal.finding} background={colors.background} />;
   return (
     <TopAppBar colors={{ containerColor: colors.background }}>
       <TopAppBar.NavigationIcon>
@@ -303,8 +309,8 @@ function Header({
 }
 
 /**
- * Paste on a live terminal's page, Split right and Split down, then Close pane on a Pane screen,
- * and Close Tab. No item is red.
+ * Paste and Find on a live terminal's page, Split right and Split down, then Close pane on a Pane
+ * screen, and Close Tab. No item is red.
  */
 function MoreMenu({
   session,
@@ -348,9 +354,9 @@ function MoreMenu({
         </IconButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Items>
-        {/* TODO: Find joins Paste once it opens in the top app bar. */}
         {menu.paste !== null && item(text.paste, menu.paste)}
-        {menu.paste !== null && <HorizontalDivider />}
+        {menu.find !== null && item(text.find, menu.find)}
+        {(menu.paste !== null || menu.find !== null) && <HorizontalDivider />}
         {item(text.splitRight, menu.splitRight)}
         {item(text.splitDown, menu.splitDown)}
         <HorizontalDivider />

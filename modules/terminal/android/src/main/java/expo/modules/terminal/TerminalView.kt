@@ -10,6 +10,10 @@ import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
+import android.view.ViewTreeObserver
+import android.view.inputmethod.InputMethodManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -26,10 +30,12 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.ClipboardAccess
 import uniffi.spaceterm_mobile.Delivery
+import uniffi.spaceterm_mobile.FindStep
 import uniffi.spaceterm_mobile.MachinesException
 import uniffi.spaceterm_mobile.PaneTerminal
 import uniffi.spaceterm_mobile.SessionEnded
 import uniffi.spaceterm_mobile.Swipes
+import uniffi.spaceterm_mobile.TerminalFind
 import uniffi.spaceterm_mobile.TerminalListener
 import uniffi.spaceterm_mobile.TerminalState
 import uniffi.spaceterm_mobile.TerminalStyle
@@ -45,7 +51,9 @@ import uniffi.spaceterm_mobile.TerminalStyle
  *
  * Copy and Paste work as in Android text, and a paste that could run commands asks first. Programs
  * reach the clipboard and ring the bell as the person allows, and hear focus leave while the app is
- * in the background. Back clears a Selection before it leaves the screen, through `back`.
+ * in the background or Terminal Find's query takes the typing. Find's field is the top app bar's,
+ * in JavaScript; the view finds what it asks for, shows the matches, and tells what it found.
+ * Back clears a Selection, then closes Find, before it leaves the screen, through `back`.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -119,9 +127,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   val onPasteboard by EventDispatcher()
   /** Open Link on a Selection made on a link, with its web address. */
   val onOpenLink by EventDispatcher()
+  /** Whether Terminal Find is open, and what it found, each time that changes: see `findEvent`. */
+  val onFind by EventDispatcher()
   /**
-   * Whether Back now takes a Selection away, by `back`, rather than leave the screen, each time
-   * that changes. React Native hears Back before the activity's dispatcher would tell a view.
+   * Whether Back now takes a Selection or Find away, by `back`, rather than leave the screen, each
+   * time that changes. React Native hears Back before the activity's dispatcher would tell a view.
    */
   val onTakesBack by EventDispatcher()
 
@@ -148,8 +158,15 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /** What `onPasteboard` last told. */
   private var toldPasteboard: Boolean? = null
   private val clipChanged = ClipboardManager.OnPrimaryClipChangedListener { tellPasteboard() }
+  /** Whether Terminal Find is open, from `find` until `closeFind`. */
+  private var finding = false
+  /** What `onFind` last told. */
+  private var toldFind: Map<String, Any>? = null
+  /** The Find steps whose match the view has shown. */
+  private var findSteps: ULong = 0u
   /** What `onTakesBack` last told. */
   private var toldBack = false
+  private val focusChanged = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ -> syncFocus() }
   /** The activity the view shows in, whose going to the background hides the terminal. */
   private var lifecycle: Lifecycle? = null
   private val lifecycleChanged = LifecycleEventObserver { _: LifecycleOwner, event: Lifecycle.Event ->
@@ -214,6 +231,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     }
     touch.onTouch = { terminal?.touched() }
     touch.onTake = { parent?.requestDisallowInterceptTouchEvent(true) }
+    // Moving the lines takes down the keyboard Find's query has, as in a find on a page.
+    scroll.onDrag = { if (findTyping()) hideFindKeyboard() }
   }
 
   override fun onInterceptTouchEvent(event: MotionEvent): Boolean = take(event)
@@ -261,6 +280,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     val gap = pixels(inset.vertical)
     val bottom = (pixels(inset.bottom) + gap).coerceAtLeast(if (keyboard > 0) keyboard + gap else 0f)
     val moved = bottom != canvas.inset.bottom
+    val match = canvas.screen?.find?.currentLines
+    val matchShown = match?.let { scroll.shows(it.first, it.last) } ?: false
     canvas.inset = Edges(
       left = pixels(inset.horizontal),
       top = pixels(inset.top + inset.lead),
@@ -273,6 +294,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     scroll.rowHeight = canvas.rowHeight
     scroll.inset = canvas.inset
     scroll.layout()
+    // The current match stays in view as the room for the lines changes.
+    if (match != null && matchShown) scroll.reveal(match.first, match.last)
     // A keyboard that slides in or out takes the lines with it, as it does a text field's.
     if (moved && input.sliding) scroll.beginSlide(line)
     connect()
@@ -287,6 +310,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     super.onAttachedToWindow()
     lifecycle = findViewTreeLifecycleOwner()?.lifecycle?.also { it.addObserver(lifecycleChanged) }
     clipboardManager.addPrimaryClipChangedListener(clipChanged)
+    viewTreeObserver.addOnGlobalFocusChangeListener(focusChanged)
     connect()
     tellPasteboard()
     syncBlink()
@@ -296,6 +320,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     lifecycle?.removeObserver(lifecycleChanged)
     lifecycle = null
     clipboardManager.removePrimaryClipChangedListener(clipChanged)
+    viewTreeObserver.removeOnGlobalFocusChangeListener(focusChanged)
     close()
     super.onDetachedFromWindow()
   }
@@ -385,6 +410,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     }
     opened = pane
     terminal?.setClipboard(clipboard)
+    syncFocus()
     if (lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == false) terminal?.setVisible(false)
     refresh()
   }
@@ -407,19 +433,93 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     input.paste()
   }
 
-  /** Clears a Selection, and its toolbar, as Android's text does. */
-  fun back() {
+  /**
+   * Opens Terminal Find with no query, for the top app bar's field, which takes the keyboard. A
+   * Selection goes, as the query takes the place of what was selected.
+   */
+  fun find() {
+    val terminal = terminal ?: return
+    if (!isAttachedToWindow) return
     selection.clear()
+    if (finding) return
+    finding = true
+    terminal.find("")
+    tellFind()
+    syncFocus()
+    syncBack()
+  }
+
+  /** Finds `query` while Terminal Find is open, in either case. */
+  fun findQuery(query: String) {
+    if (finding) terminal?.find(query)
+  }
+
+  /** Selects the next or previous match, which the view then moves to show. */
+  fun findStep(step: FindStep) {
+    if (finding) terminal?.findStep(step)
+  }
+
+  /**
+   * Ends Terminal Find. The keyboard its query had goes back to the terminal, unless `keyboard` is
+   * false, as when the Pane has no shell to type into.
+   */
+  fun closeFind(keyboard: Boolean = true) {
+    if (!finding) return
+    val typing = findTyping() && imeVisible()
+    finding = false
+    terminal?.find(null)
+    tellFind()
+    syncFocus()
+    syncBack()
+    if (typing && keyboard) input.showKeyboard()
+  }
+
+  /**
+   * Whether Find's query has the focus, and with it any keyboard, while Find is open: the window's
+   * focus is on a view other than the terminal's. Compose takes the focus for its field before the
+   * field reports itself a text editor.
+   */
+  private fun findTyping(): Boolean {
+    if (!finding) return false
+    val focused = rootView.findFocus() ?: return false
+    return focused !== input
+  }
+
+  private fun imeVisible() = ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+  private fun hideFindKeyboard() {
+    val inputMethods = context.getSystemService(InputMethodManager::class.java)
+    inputMethods.hideSoftInputFromWindow(windowToken, 0)
+  }
+
+  /** Programs lose the clipboard, and hear focus leave, while Find's query takes the typing, as on Desktop. */
+  private fun syncFocus() {
+    terminal?.setFocused(!findTyping())
+  }
+
+  /** Clears a Selection, and its toolbar, first, as Android's text does, then closes Find. */
+  fun back() {
+    if (selection.takesTap) selection.clear() else closeFind()
   }
 
   private fun syncBack() {
-    val takes = selection.takesTap
+    val takes = selection.takesTap || finding
     if (takes == toldBack) return
     toldBack = takes
     onTakesBack(mapOf("takes" to takes))
   }
 
+  /** Tells whether Find is open and what it found, when that changed. */
+  private fun tellFind(find: TerminalFind? = canvas.screen?.find) {
+    val event = findEvent(finding, find)
+    if (event == toldFind) return
+    toldFind = event
+    onFind(event)
+  }
+
   private fun close() {
+    closeFind(keyboard = false)
+    findSteps = 0u
     terminal?.let {
       it.release()
       it.close()
@@ -450,10 +550,19 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     input.cursorMoved()
     // Animations may have been turned off or on since.
     syncBlink()
+    val find = screen?.find
+    if (finding) tellFind(find)
+    // A step shows the match it selected.
+    if (find != null && find.steps != findSteps) {
+      findSteps = find.steps
+      find.currentLines?.let { scroll.reveal(it.first, it.last) }
+    }
     val state = terminal?.state() ?: return
     if (state == told) return
     told = state
     onState(stateEvent(state))
+    // A Pane with no shell has no lines to find in, nor a keyboard to give back.
+    if (state != TerminalState.Live && state != TerminalState.Connecting) closeFind(keyboard = false)
   }
 
   /** The Machine refused what was sent, or the connection could not take it. */
@@ -507,6 +616,17 @@ private fun memorySize(bytes: Long): String {
     unit += 1
   }
   return "${DecimalFormat("0.#").format(size)} ${units[unit]}"
+}
+
+/**
+ * Terminal Find as JavaScript reads it: whether it is open, and while it is, how many matches it
+ * found and the current one's place among them, from 1, once a step selected one.
+ */
+private fun findEvent(open: Boolean, find: TerminalFind?): Map<String, Any> {
+  if (!open) return mapOf("open" to false)
+  val event = mutableMapOf<String, Any>("open" to true, "matches" to (find?.matches ?: 0uL).toLong())
+  find?.current?.let { event["current"] = it.toLong() }
+  return event
 }
 
 /** `state` as JavaScript reads it. */

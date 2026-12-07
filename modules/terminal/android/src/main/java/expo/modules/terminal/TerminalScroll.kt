@@ -33,6 +33,8 @@ class TerminalScroll(private val host: View) {
   var onMoved: (() -> Unit)? = null
   /** Told when the person's move, and any glide after it, ends. */
   var onRest: (() -> Unit)? = null
+  /** Told as a finger starts to move the view. */
+  var onDrag: (() -> Unit)? = null
 
   /** A row's height, in pixels. A new one keeps the same line at the view's top. */
   var rowHeight = 1f
@@ -192,7 +194,9 @@ class TerminalScroll(private val host: View) {
 
   /** Starts moving the view under a finger. */
   fun beginDrag() {
-    if (enabled) dragging = true
+    if (!enabled) return
+    dragging = true
+    onDrag?.invoke()
   }
 
   /** Moves the view with a finger that moved `dy` pixels, down toward older lines, at `x`. */
@@ -431,6 +435,23 @@ class TerminalScroll(private val host: View) {
 
   /** The offset that puts line `line` at the view's top. */
   private fun offsetOf(line: Double): Double = (line - base.toDouble()) * rowHeight
+
+  /** Whether lines `first` through `last` all show between the insets. */
+  fun shows(first: ULong, last: ULong): Boolean =
+    first.toDouble() >= floor(top) && last.toDouble() + 1 <= top + fits
+
+  /**
+   * Moves the view the least that shows lines `first` through `last`, or as many of them as fit
+   * from `first`, as a Find step shows its match. The person's own move goes on undisturbed.
+   */
+  fun reveal(first: ULong, last: ULong) {
+    if (!enabled || moving || shows(first, last)) return
+    val start = first.toDouble()
+    val target = if (start < top) start else min(start, last.toDouble() + 1 - fits)
+    sliding = null
+    move(offsetOf(target))
+    request()
+  }
 
   /** Scrolls by `pixels`, positive toward newer lines, as a drag near an edge does. */
   fun nudge(pixels: Double) {

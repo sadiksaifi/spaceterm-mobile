@@ -65,7 +65,8 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
   /**
    * Where the top of the row's keys settles as the keyboard comes and goes, in pixels from the
-   * window's top, each time that changes; `null` while the row is not over a keyboard. It is where
+   * window's top, each time that changes; `null` while the row is not over a keyboard. While
+   * another field of the window has the keyboard, it is the keyboard's top instead. It is where
    * the keyboard ends up, not where it is on its way there: a change while `sliding` comes as the
    * keyboard starts to move, and `onSlide` follows it there.
    */
@@ -332,7 +333,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
   /**
    * Tells where the row's keys settle: on the keyboard where it ends up, or on the navigation bar
    * while a hardware keyboard stands in for the system's. A system keyboard on its way up or down
-   * leaves it as it is until the keyboard starts to move, so the terminal moves with it.
+   * leaves it as it is until the keyboard starts to move, so the terminal moves with it. While
+   * another field of the window has the keyboard, as Terminal Find's query does, the keyboard's
+   * own top stands in for the row's.
    */
   private fun tellRowTop() {
     if (keyboardAway) return
@@ -340,10 +343,14 @@ class KeyInputView(context: Context) : View(context), RowActions {
     val insets = ViewCompat.getRootWindowInsets(this)
     val ime = insets?.isVisible(WindowInsetsCompat.Type.ime()) == true
     val hardware = resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
-    val top = content?.takeIf { if (leaving) ime else ime || hardware }?.let {
-      val below = insets?.getInsets(WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
-      val origin = IntArray(2).also(it::getLocationInWindow)[1]
-      origin + it.height - below - (rowHeight(ime).value * resources.displayMetrics.density).toInt()
+    val top = if (content == null) {
+      insets?.takeIf { ime && isAttachedToWindow }?.let { rootView.height - it.getInsets(WindowInsetsCompat.Type.ime()).bottom }
+    } else {
+      content.takeIf { if (leaving) ime else ime || hardware }?.let {
+        val below = insets?.getInsets(WindowInsetsCompat.Type.ime() or WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+        val origin = IntArray(2).also(it::getLocationInWindow)[1]
+        origin + it.height - below - (rowHeight(ime).value * resources.displayMetrics.density).toInt()
+      }
     }
     if (top == rowTop) return
     rowTop = top

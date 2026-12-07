@@ -33,6 +33,22 @@ export const text = {
   cursor: "Cursor",
   paste: "Paste",
   find: "Find",
+  /** Terminal Find's field and buttons, in the top app bar on Android, as iOS's bar names them. */
+  closeFind: cased("Close Find", "Close find"),
+  findPrevious: cased("Find Previous", "Find previous"),
+  findNext: cased("Find Next", "Find next"),
+  /**
+   * What Terminal Find found: the current match's place among them once a step selected one, as
+   * iOS and Desktop say it.
+   */
+  findResults: (matches: number, current: number | undefined) =>
+    matches === 0
+      ? "No matches"
+      : current !== undefined
+        ? `${current} of ${matches}`
+        : matches === 1
+          ? "1 match"
+          : `${matches} matches`,
   openLink: cased("Open Link", "Open link"),
   /** What VoiceOver says of the work a Tab's program reports, in SpaceTerm Desktop's words. */
   progress: (progress: PaneProgress) =>

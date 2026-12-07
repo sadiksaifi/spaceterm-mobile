@@ -6,6 +6,7 @@ import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.records.Field
 import expo.modules.kotlin.records.Record
 import uniffi.spaceterm_mobile.ClipboardAccess
+import uniffi.spaceterm_mobile.FindStep
 import uniffi.spaceterm_mobile.TerminalStyle
 
 class TerminalModule : Module() {
@@ -30,13 +31,20 @@ class TerminalModule : Module() {
       Prop("pasteTooLargeText") { view: TerminalView, text: PasteTooLargeText -> view.pasteTooLargeText = text }
       Prop("openLinkTitle") { view: TerminalView, title: String -> view.openLinkTitle = title }
 
-      Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onTakesBack")
+      Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onFind", "onTakesBack")
 
       // The view lets go of its terminal on the main thread, so these reach it there too.
       AsyncFunction("start") { view: TerminalView -> view.start() }.runOnQueue(Queues.MAIN)
       AsyncFunction("retry") { view: TerminalView -> view.retry() }.runOnQueue(Queues.MAIN)
       // It reads the clipboard and may show a dialog, on the main thread.
       AsyncFunction("paste") { view: TerminalView -> view.paste() }.runOnQueue(Queues.MAIN)
+      // Terminal Find, whose field is the top app bar's.
+      AsyncFunction("find") { view: TerminalView -> view.find() }.runOnQueue(Queues.MAIN)
+      AsyncFunction("findQuery") { view: TerminalView, query: String -> view.findQuery(query) }.runOnQueue(Queues.MAIN)
+      AsyncFunction("findStep") { view: TerminalView, step: String ->
+        view.findStep(if (step == "previous") FindStep.PREVIOUS else FindStep.NEXT)
+      }.runOnQueue(Queues.MAIN)
+      AsyncFunction("closeFind") { view: TerminalView -> view.closeFind() }.runOnQueue(Queues.MAIN)
       AsyncFunction("back") { view: TerminalView -> view.back() }.runOnQueue(Queues.MAIN)
 
       OnViewDidUpdateProps { view: TerminalView -> view.connect() }

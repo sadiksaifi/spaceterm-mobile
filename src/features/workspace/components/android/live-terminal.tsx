@@ -60,7 +60,7 @@ export function LiveTerminal({
   const terminal = useRef<TerminalHandle>(null);
   const cover = useTerminalCover(paneId);
   const controls = useMenuControls(paneId, terminal);
-  // Back clears a Selection before it leaves the screen.
+  // Back clears a Selection, then closes Find, before it leaves the screen.
   const [back, setBack] = useState({ pane: paneId, takes: false });
   const takesBack = back.pane === paneId && back.takes;
   useEffect(() => {
@@ -107,6 +107,7 @@ export function LiveTerminal({
           }}
           onUnsent={cover.onUnsent}
           onPasteboard={controls.onPasteboard}
+          onFind={controls.onFind}
           onTakesBack={({ nativeEvent }) => setBack({ pane: paneId, takes: nativeEvent.takes })}
         />
       </View>

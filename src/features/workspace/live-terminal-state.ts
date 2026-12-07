@@ -1,6 +1,6 @@
 import { use, useCallback, useEffect, useState, type RefObject } from "react";
 
-import type { TerminalHandle, TerminalState } from "@/modules/terminal";
+import type { TerminalFind, TerminalHandle, TerminalState } from "@/modules/terminal";
 
 import { LiveTerminals, type TerminalControls } from "./frame-model";
 import { coverDue, NO_WATCH, terminalCover, typedUnsent, watched } from "./terminal-state";
@@ -23,27 +23,47 @@ export function useLiveTerminals() {
 
 /**
  * Gives the header's More menu Paste and Find on the terminal of `paneId`, `terminal`, with what
- * they need: whether its Terminal Session is live and the pasteboard has text.
+ * they need: whether its Terminal Session is live and the pasteboard has text. On Android, the
+ * header shows Find while it is open, with what it found.
  */
 export function useMenuControls(paneId: string, terminal: RefObject<TerminalHandle | null>) {
   const register = use(LiveTerminals);
   const [live, setLive] = useState({ pane: paneId, live: false });
   const [pasteable, setPasteable] = useState(false);
+  const [find, setFind] = useState<{ pane: string; find: TerminalFind }>({
+    pane: paneId,
+    find: { open: false },
+  });
   const isLive = live.pane === paneId && live.live;
+  const found = find.pane === paneId && find.find.open ? find.find : null;
+  const matches = found?.matches ?? null;
+  const current = found?.current;
   useEffect(() => {
     register(paneId, {
       live: isLive,
       pasteable,
       paste: () => void terminal.current?.paste(),
       find: () => void terminal.current?.find(),
+      finding:
+        matches === null
+          ? null
+          : {
+              matches,
+              current,
+              query: (query) => void terminal.current?.findQuery(query),
+              step: (step) => void terminal.current?.findStep(step),
+              close: () => void terminal.current?.closeFind(),
+            },
     });
     return () => register(paneId, null);
-  }, [register, paneId, isLive, pasteable, terminal]);
+  }, [register, paneId, isLive, pasteable, terminal, matches, current]);
   return {
     onState: ({ nativeEvent }: { nativeEvent: TerminalState }) =>
       setLive({ pane: paneId, live: nativeEvent.state === "live" }),
     onPasteboard: ({ nativeEvent }: { nativeEvent: { text: boolean } }) =>
       setPasteable(nativeEvent.text),
+    onFind: ({ nativeEvent }: { nativeEvent: TerminalFind }) =>
+      setFind({ pane: paneId, find: nativeEvent }),
   };
 }
 

@@ -30,6 +30,12 @@ export type TerminalState =
   | { state: "starting" }
   | { state: "closed" };
 
+/**
+ * Android: whether Terminal Find is open, and while it is, how many matches it found and the
+ * current one's place among them, from 1, once a step selected one.
+ */
+export type TerminalFind = { open: false } | { open: true; matches: number; current?: number };
+
 /** What the terminal does on request, through its ref. */
 export type TerminalHandle = {
   /** Starts a fresh shell in a Pane whose Session ended, or tries its directory again. */
@@ -41,8 +47,17 @@ export type TerminalHandle = {
    * a paste that could run commands. Reading the pasteboard may ask the person to allow it.
    */
   paste(): Promise<void>;
-  /** Opens Terminal Find over the terminal, with the keyboard up for its query. */
+  /**
+   * Opens Terminal Find with the keyboard up for its query: on iOS in a bar over the terminal, on
+   * Android with no query yet, for the top app bar's field, as `onFind` tells.
+   */
   find(): Promise<void>;
+  /** Android: finds `query` while Terminal Find is open, in either case. */
+  findQuery(query: string): Promise<void>;
+  /** Android: selects the next or previous match, and moves the view to show it. */
+  findStep(step: "next" | "previous"): Promise<void>;
+  /** Android: ends Terminal Find. The keyboard its query had goes back to the terminal. */
+  closeFind(): Promise<void>;
   /** Android: does what Back does while `onTakesBack` says it takes it. */
   back(): Promise<void>;
 };
@@ -106,9 +121,11 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
   /** Open Link on a link to `url`, a web address. */
   onOpenLink?: (event: NativeSyntheticEvent<{ url: string }>) => void;
+  /** Android: each change of Terminal Find, from `find` until it ends, as by Back. */
+  onFind?: (event: NativeSyntheticEvent<TerminalFind>) => void;
   /**
-   * Android: whether Back now clears a Selection rather than leave the screen, each time that
-   * changes. Back then calls `back`.
+   * Android: whether Back now clears a Selection, then closes Find, rather than leave the screen,
+   * each time that changes. Back then calls `back`.
    */
   onTakesBack?: (event: NativeSyntheticEvent<{ takes: boolean }>) => void;
   ref?: Ref<TerminalHandle>;

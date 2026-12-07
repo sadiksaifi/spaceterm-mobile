@@ -44,7 +44,15 @@ import { RemovalDialogs } from "./components/android/removal-dialogs";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, headerText, moreMenu, type HeaderText } from "./frame-model";
+import {
+  BarInset,
+  headerText,
+  LiveTerminals,
+  moreMenu,
+  type HeaderText,
+  type TerminalControls,
+} from "./frame-model";
+import { useLiveTerminals } from "./live-terminal-state";
 import { useWorkspace, type WorkspaceSession } from "./session";
 import { SlideStage } from "./slide-stage";
 import { failureText, text } from "./text";
@@ -79,6 +87,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const bottom = insets.bottom + BAR_MARGIN;
   const connected = session.view.kind === "tabs";
   const { view, sheet } = session;
+  const [terminals, register] = useLiveTerminals();
+  const page = session.zoomed ?? session.only;
+  const terminal = page === null ? null : (terminals.get(page.id) ?? null);
   const covered = view.kind === "unreachable";
   // What the cover says, kept a moment after the Machine is back, so it leaves whole.
   const [cover, setCover] = useState(covered ? { state: view.state, machine: view.machine } : null);
@@ -126,7 +137,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ height: insets.top + TOP_BAR_HEIGHT }}>
         <ScreenHost>
-          <Header session={session} header={headerText(session)} />
+          <Header session={session} header={headerText(session)} terminal={terminal} />
         </ScreenHost>
       </View>
       <View style={styles.fill}>
@@ -137,7 +148,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
             pointerEvents={covered ? "none" : "auto"}
             importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
           >
-            <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
+            <LiveTerminals value={register}>
+              <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
+            </LiveTerminals>
           </View>
           {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it.
               It is part of what the stage moves, so a switch to another Workspace slides the
@@ -210,7 +223,16 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   );
 }
 
-function Header({ session, header }: { session: WorkspaceSession; header: HeaderText }) {
+function Header({
+  session,
+  header,
+  terminal,
+}: {
+  session: WorkspaceSession;
+  header: HeaderText;
+  /** The live terminal on the whole page, whose Paste the More menu offers. */
+  terminal: TerminalControls | null;
+}) {
   const { picking, named } = session;
   const colors = useColors();
   const material = useMaterialColors();
@@ -273,18 +295,27 @@ function Header({ session, header }: { session: WorkspaceSession; header: Header
             <Icon source={closeIcon} contentDescription={text.cancelSplit} />
           </IconButton>
         ) : (
-          <MoreMenu session={session} />
+          <MoreMenu session={session} terminal={terminal} />
         )}
       </TopAppBar.Actions>
     </TopAppBar>
   );
 }
 
-/** Split right and Split down, then Close pane on a Pane screen, and Close Tab. No item is red. */
-function MoreMenu({ session }: { session: WorkspaceSession }) {
+/**
+ * Paste on a live terminal's page, Split right and Split down, then Close pane on a Pane screen,
+ * and Close Tab. No item is red.
+ */
+function MoreMenu({
+  session,
+  terminal,
+}: {
+  session: WorkspaceSession;
+  terminal: TerminalControls | null;
+}) {
   const material = useMaterialColors();
   const [expanded, setExpanded] = useState(false);
-  const menu = moreMenu(session);
+  const menu = moreMenu(session, terminal);
   const item = (label: string, { onPress }: Control) => (
     <DropdownMenuItem
       key={label}
@@ -317,6 +348,9 @@ function MoreMenu({ session }: { session: WorkspaceSession }) {
         </IconButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Items>
+        {/* TODO: Find joins Paste once it opens in the top app bar. */}
+        {menu.paste !== null && item(text.paste, menu.paste)}
+        {menu.paste !== null && <HorizontalDivider />}
         {item(text.splitRight, menu.splitRight)}
         {item(text.splitDown, menu.splitDown)}
         <HorizontalDivider />

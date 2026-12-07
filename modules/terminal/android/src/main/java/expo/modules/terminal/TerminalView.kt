@@ -7,6 +7,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import expo.modules.keyrow.KeyInputView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
@@ -34,6 +38,8 @@ import uniffi.spaceterm_mobile.TerminalStyle
  * client. The lines slide with the keyboard as it comes and goes. A vertical swipe scrolls through
  * history as any Android list does, or goes to the program that asked for the wheel. A program that
  * tracks the mouse takes taps and other drags too.
+ *
+ * Programs hear focus leave while the app is in the background.
  */
 class TerminalView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   var machineId = ""
@@ -105,6 +111,15 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   /** Where the key row's keys settle, from the window's top, while the row shows. */
   private var rowTop: Int? = null
   private val density = resources.displayMetrics.density
+  /** The activity the view shows in, whose going to the background hides the terminal. */
+  private var lifecycle: Lifecycle? = null
+  private val lifecycleChanged = LifecycleEventObserver { _: LifecycleOwner, event: Lifecycle.Event ->
+    when (event) {
+      Lifecycle.Event.ON_START -> terminal?.setVisible(true)
+      Lifecycle.Event.ON_STOP -> terminal?.setVisible(false)
+      else -> Unit
+    }
+  }
 
   init {
     addView(canvas)
@@ -217,11 +232,14 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
+    lifecycle = findViewTreeLifecycleOwner()?.lifecycle?.also { it.addObserver(lifecycleChanged) }
     connect()
     syncBlink()
   }
 
   override fun onDetachedFromWindow() {
+    lifecycle?.removeObserver(lifecycleChanged)
+    lifecycle = null
     close()
     super.onDetachedFromWindow()
   }
@@ -266,6 +284,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     }
     opened = pane
     terminal?.setClipboard(clipboard)
+    if (lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == false) terminal?.setVisible(false)
     refresh()
   }
 

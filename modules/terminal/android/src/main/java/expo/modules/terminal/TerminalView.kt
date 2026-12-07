@@ -1,6 +1,8 @@
 package expo.modules.terminal
 
+import android.animation.ValueAnimator
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import expo.modules.keyrow.KeyInputView
@@ -102,7 +104,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
         Delivery.Unsent -> refused()
         is Delivery.TooLarge -> Unit
       }
+      canvas.restartBlink()
     }
+    input.onFocus = { syncBlink() }
     input.onRowTop = { top ->
       rowTop = top
       placeGrid()
@@ -143,11 +147,27 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     connect()
+    syncBlink()
   }
 
   override fun onDetachedFromWindow() {
     close()
     super.onDetachedFromWindow()
+  }
+
+  override fun onWindowVisibilityChanged(visibility: Int) {
+    super.onWindowVisibilityChanged(visibility)
+    syncBlink()
+  }
+
+  /**
+   * Blinks what the program asks to while the person can see it: with the app in front, and
+   * unless animations are off. The cursor blinks only while the terminal takes typing.
+   */
+  private fun syncBlink() {
+    val animations = Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled()
+    canvas.blinks = isAttachedToWindow && windowVisibility == VISIBLE && animations
+    canvas.cursorBlinks = input.hasFocus()
   }
 
   /**
@@ -204,6 +224,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     val terminal = terminal
     val screen = terminal?.screen()
     canvas.show(screen, screen?.let(::following) ?: 0.0)
+    // Animations may have been turned off or on since.
+    syncBlink()
     val state = terminal?.state() ?: return
     if (state == told) return
     told = state

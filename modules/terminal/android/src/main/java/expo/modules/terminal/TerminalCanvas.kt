@@ -56,8 +56,48 @@ class TerminalCanvas(context: Context) : View(context) {
   private val cursorStroke = Paint().apply { style = Paint.Style.STROKE }
   private val cell = RectF()
 
+  /**
+   * Whether anything may blink: the terminal shows with the app in front, and animations are on.
+   * Otherwise blinking text and the cursor show steadily.
+   */
+  var blinks = false
+    set(value) {
+      if (value == field) return
+      field = value
+      syncBlink()
+    }
+
+  /**
+   * Whether a cursor the program asks to blink does: while the terminal takes typing, as on
+   * Desktop while it has focus. A change starts the blink from its visible half.
+   */
+  var cursorBlinks = false
+    set(value) {
+      if (value == field) return
+      field = value
+      resetBlink()
+      invalidate()
+      syncBlink()
+    }
+
+  /** Whether blinking text and the blinking cursor show now: in the first half of each blink. */
+  private var blinkVisible = true
+  private var blinking = false
+  private val blink = object : Runnable {
+    override fun run() {
+      blinkVisible = !blinkVisible
+      invalidate()
+      postDelayed(this, BLINK_INTERVAL)
+    }
+  }
+
   init {
     importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+  }
+
+  override fun onDetachedFromWindow() {
+    resetBlink()
+    super.onDetachedFromWindow()
   }
 
   /** The rows that fit between the insets at the font's own height. */
@@ -97,7 +137,39 @@ class TerminalCanvas(context: Context) : View(context) {
   fun show(next: TerminalScreen?, top: Double) {
     screen = next
     this.top = top
+    syncBlink()
     invalidate()
+  }
+
+  /** Starts the blink again from its visible half, as typing does while the cursor blinks. */
+  fun restartBlink() {
+    if (!blinking || !cursorBlinks || screen?.cursor?.blinking != true) return
+    resetBlink()
+    startBlink()
+  }
+
+  /** Blinks while something on screen blinks and may, and stops otherwise, showing it. */
+  private fun syncBlink() {
+    val screen = screen
+    val cursor = cursorBlinks && screen?.cursor?.blinking == true
+    val lines = screen?.lines?.any { line -> line.text.any { it.blinking } || line.lines.any { it.blinking } } == true
+    val next = blinks && (cursor || lines)
+    if (next == blinking) return
+    resetBlink()
+    if (next) startBlink()
+  }
+
+  private fun resetBlink() {
+    removeCallbacks(blink)
+    blinking = false
+    if (blinkVisible) return
+    blinkVisible = true
+    invalidate()
+  }
+
+  private fun startBlink() {
+    blinking = true
+    postDelayed(blink, BLINK_INTERVAL)
   }
 
   /** Shows the lines from `top`, the line at the grid's top, fractions included. */
@@ -123,6 +195,7 @@ class TerminalCanvas(context: Context) : View(context) {
     drawer.left = inset.left
     drawer.columns = screen.columns.toInt()
     drawer.right = width.toFloat()
+    drawer.blinkVisible = blinkVisible
     // The font's, centered in the stretched row on whole pixels.
     drawer.baseline = metrics.baseline + floor((rowHeight - metrics.height) / 2)
     // The offset from the grid's top is whole pixels, so text stays sharp while it moves.
@@ -142,7 +215,9 @@ class TerminalCanvas(context: Context) : View(context) {
       canvas.translate(0f, y)
       canvas.clipRect(0f, 0f, width.toFloat(), drawer.height)
       drawer.draw(line, canvas)
-      if (cursor != null && cursor.line == number) drawCursor(canvas)
+      if (cursor != null && cursor.line == number && (!cursor.blinking || !cursorBlinks || blinkVisible)) {
+        drawCursor(canvas)
+      }
       canvas.restore()
     }
     canvas.restore()
@@ -177,3 +252,6 @@ class TerminalCanvas(context: Context) : View(context) {
     }
   }
 }
+
+/** Each half of a blink, in milliseconds, as on Desktop. */
+private const val BLINK_INTERVAL = 600L

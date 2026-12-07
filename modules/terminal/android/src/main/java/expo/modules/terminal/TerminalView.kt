@@ -2,6 +2,7 @@ package expo.modules.terminal
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -43,6 +44,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       if (value == null || value == field) return
       field = value
       terminal?.setStyle(value)
+      canvas.foreground = value.foreground
     }
 
   /** In density-independent pixels, as iOS's points. */
@@ -123,8 +125,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       placeGrid()
     }
     input.onSlide = { fraction -> scroll.slide(fraction.toDouble()) }
+    input.onComposing = { composing -> canvas.composing = composing }
+    input.cursorRect = { cursorRect() }
     canvas.scroller = scroll
-    scroll.onTop = { top -> canvas.scroll(top) }
+    scroll.onTop = { top ->
+      canvas.scroll(top)
+      input.cursorMoved()
+    }
     scroll.onLine = { line, serial -> terminal?.scroll(line, serial) }
     scroll.onMoved = { canvas.showScrollBar() }
     swipe.rowHeight = { canvas.rowHeight }
@@ -202,6 +209,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     if (moved && input.sliding) scroll.beginSlide(line)
     connect()
   }
+
+  /** The cursor's cell, in the view's coordinates, or the grid's top-left without a cursor. */
+  private fun cursorRect(): RectF = canvas.cursorRect() ?: RectF(
+    canvas.inset.left, canvas.inset.top, canvas.inset.left + canvas.metrics.width, canvas.inset.top + canvas.rowHeight
+  )
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
@@ -288,6 +300,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     scroll.show(screen)
     swipe.takes = screen?.place?.swipes == Swipes.PROGRAM
     touch.takesPointer = screen?.mouseTracking == true
+    input.cursorMoved()
     // Animations may have been turned off or on since.
     syncBlink()
     val state = terminal?.state() ?: return

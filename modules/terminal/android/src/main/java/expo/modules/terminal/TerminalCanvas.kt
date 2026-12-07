@@ -7,13 +7,18 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
+import android.icu.lang.UCharacter
+import android.icu.lang.UProperty
+import android.icu.text.BreakIterator
 import android.os.Build
 import android.view.View
+import expo.modules.keyrow.Composing
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.CursorShape
+import uniffi.spaceterm_mobile.TerminalCursor
 import uniffi.spaceterm_mobile.TerminalScreen
 import uniffi.spaceterm_mobile.TerminalSize
 
@@ -70,6 +75,25 @@ class TerminalCanvas(context: Context) :
 
   /** What moves the lines, for its scroll bar and stretch. */
   var scroller: TerminalScroll? = null
+
+  /**
+   * What an input method is composing, drawn over the lines from the cursor's cell as Desktop
+   * draws it: underlined on the background, wrapping at the grid's edge, with a thin caret.
+   */
+  var composing: Composing? = null
+    set(value) {
+      if (value == field) return
+      field = value
+      invalidate()
+    }
+
+  /** The theme's text color, `0xRRGGBB`, which composed text takes. */
+  var foreground = 0xffffffu
+    set(value) {
+      if (value == field) return
+      field = value
+      if (composing != null) invalidate()
+    }
 
   var screen: TerminalScreen? = null
     private set
@@ -281,8 +305,45 @@ class TerminalCanvas(context: Context) :
       }
       canvas.restore()
     }
+    if (cursor != null) drawComposing(cursor, offset, canvas)
     drawFade(canvas)
     canvas.restore()
+  }
+
+  /**
+   * Draws what is being composed from the cursor's row, `offset` pixels of the lines above the
+   * grid's top.
+   */
+  private fun drawComposing(cursor: TerminalCursor, offset: Int, canvas: Canvas) {
+    val composing = composing ?: return
+    val screen = screen ?: return
+    val layout = composedLayout(composing, cursor, screen.columns.toInt())
+    val drawer = drawer
+    val thickness = drawer.thickness
+    val color = (foreground shl 8) or 0xffu
+    for (drawn in layout.cells) {
+      val number = cursor.line.toDouble() + drawn.row
+      val start = (number * rowHeight).roundToInt()
+      drawer.height = ((number + 1) * rowHeight).roundToInt() - start.toFloat()
+      canvas.save()
+      canvas.translate(0f, inset.top + (start - offset))
+      val rect = drawer.span(drawn.column, drawn.width, cell)
+      fill.color = argb(screen.background)
+      canvas.drawRect(rect, fill)
+      drawer.drawText(drawn.text, rect.left, false, color, metrics.regular, canvas)
+      fill.color = argb(color)
+      val underline = min(drawer.baseline + thickness, drawer.height - thickness * 3)
+      canvas.drawRect(rect.left, underline, rect.right, underline + thickness, fill)
+      canvas.restore()
+    }
+    val caret = cursor.line.toDouble() + layout.caretRow
+    val top = (caret * rowHeight).roundToInt()
+    val x = drawer.x(layout.caretColumn).roundToInt().toFloat()
+    fill.color = argb(cursor.color)
+    canvas.drawRect(
+      x, inset.top + (top - offset), x + thickness,
+      inset.top + (((caret + 1) * rowHeight).roundToInt() - offset), fill
+    )
   }
 
   /**
@@ -329,6 +390,64 @@ class TerminalCanvas(context: Context) :
         canvas.drawRect(rect, cursorStroke)
       }
     }
+  }
+}
+
+/** One character of composed text, in its cells from the cursor's row. */
+private class ComposedCell(val text: String, val row: Int, val column: Int, val width: Int)
+
+/** Where each character of composed text goes, with the caret's cell. */
+private class ComposedLayout(val cells: List<ComposedCell>, val caretRow: Int, val caretColumn: Int)
+
+/**
+ * Where each character of `composing` goes, from `cursor`'s cell: its row from the cursor's and its
+ * column, wrapping at the grid's `columns` as Desktop's do, with the caret's cell.
+ */
+private fun composedLayout(composing: Composing, cursor: TerminalCursor, columns: Int): ComposedLayout {
+  val columns = max(1, columns)
+  var row = 0
+  var column = min(cursor.column.toInt(), columns - 1)
+  var caret: Pair<Int, Int>? = if (composing.caret == 0) row to column else null
+  val cells = mutableListOf<ComposedCell>()
+  val text = composing.text
+  val characters = BreakIterator.getCharacterInstance().apply { setText(text) }
+  var start = characters.first()
+  var end = characters.next()
+  while (end != BreakIterator.DONE) {
+    val character = text.substring(start, end)
+    val width = min(columns, cellsOf(character))
+    if (column + width > columns) {
+      row += 1
+      column = 0
+    }
+    if (caret == null && composing.caret <= start) caret = row to column
+    cells += ComposedCell(character, row, column, width)
+    column += width
+    if (caret == null && composing.caret <= end) caret = row to column
+    start = end
+    end = characters.next()
+  }
+  val (caretRow, caretColumn) = caret ?: (row to column)
+  return ComposedLayout(cells, caretRow, caretColumn)
+}
+
+/**
+ * The cells a character takes: two for East Asian wide characters and emoji, as a terminal gives
+ * them, otherwise one.
+ */
+private fun cellsOf(character: String): Int {
+  val scalar = character.codePointAt(0)
+  val emoji = character.contains('\uFE0F') || if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+    UCharacter.hasBinaryProperty(scalar, UProperty.EMOJI_PRESENTATION)
+  } else {
+    scalar in 0x1f300..0x1faff
+  }
+  if (emoji) return 2
+  return when (scalar) {
+    in 0x1100..0x115f, in 0x2e80..0x303e, in 0x3041..0x33ff, in 0x3400..0x4dbf, in 0x4e00..0x9fff,
+    in 0xa000..0xa4cf, in 0xac00..0xd7a3, in 0xf900..0xfaff, in 0xfe30..0xfe4f, in 0xff00..0xff60,
+    in 0xffe0..0xffe6, in 0x20000..0x3fffd -> 2
+    else -> 1
   }
 }
 

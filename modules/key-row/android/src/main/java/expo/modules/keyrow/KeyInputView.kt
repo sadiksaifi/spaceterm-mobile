@@ -3,7 +3,9 @@ package expo.modules.keyrow
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Matrix
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
@@ -14,6 +16,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -75,6 +78,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
   var sliding = false
     private set
 
+  /** Where the terminal's cursor is, in the view's coordinates, for the input method's candidates. */
+  var cursorRect: () -> RectF? = { null }
+
   /** Whether it takes taps and keeps the keyboard. The keyboard goes down when it stops. */
   var active = true
     set(value) {
@@ -106,6 +112,15 @@ class KeyInputView(context: Context) : View(context), RowActions {
   /** The keyboard's top, from the window's bottom, as its slide started and where it ends. */
   private var slideFrom = 0
   private var slideTo = 0
+  /**
+   * The text the keyboard typed since anything else was sent, its last `TYPED_TAIL` units, which
+   * a keyboard deletes again by its length.
+   */
+  private val typedTail = StringBuilder()
+  /** Whether the keyboard wants to hear where the cursor is each time it moves. */
+  private var cursorMonitored = false
+  /** Where the keyboard last heard the cursor is, and what was being composed there. */
+  private var toldAnchor: List<Any>? = null
 
   init {
     // Focusable in touch mode only while it has the keyboard: a view that is gives focus back to
@@ -145,6 +160,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
     } else {
       removeCallbacks(putAway)
       accent = 0
+      cursorMonitored = false
       isFocusableInTouchMode = false
       // The keyboard's connection sends nothing once the keyboard is another view's or gone.
       dropConnection()
@@ -182,6 +198,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
   }
 
   private fun send(typed: Typed) {
+    typedTail.clear()
     latches = keys.latches()
     // The row going down with the keyboard types nothing.
     if (hasFocus()) onTyped?.invoke(typed)
@@ -191,6 +208,34 @@ class KeyInputView(context: Context) : View(context), RowActions {
     if (next == composing) return
     composing = next
     onComposing?.invoke(next)
+    cursorMoved()
+  }
+
+  /**
+   * Tells the keyboard where the cursor is now, if it asked to hear each time, so its candidates
+   * and other popups stay by it.
+   */
+  fun cursorMoved() {
+    if (cursorMonitored && hasFocus()) updateCursorAnchorInfo(again = false)
+  }
+
+  /**
+   * Tells the keyboard where the cursor and the text being composed are, on the screen, unless
+   * that is what it was last told and it did not ask `again`.
+   */
+  private fun updateCursorAnchorInfo(again: Boolean) {
+    val rect = cursorRect() ?: return
+    val origin = IntArray(2).also(::getLocationOnScreen)
+    val text = composing?.text.orEmpty()
+    val anchor = listOf(rect, origin.toList(), text)
+    if (!again && anchor == toldAnchor) return
+    toldAnchor = anchor
+    val builder = CursorAnchorInfo.Builder()
+      .setMatrix(Matrix().apply { setTranslate(origin[0].toFloat(), origin[1].toFloat()) })
+      .setSelectionRange(text.length, text.length)
+      .setInsertionMarkerLocation(rect.left, rect.top, rect.bottom, rect.bottom, CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION)
+    if (text.isNotEmpty()) builder.setComposingText(0, text)
+    inputMethods.updateCursorAnchorInfo(this, builder.build())
   }
 
   /** Sends what is being composed as committed, as when a key of the row is tapped. */
@@ -373,15 +418,17 @@ class KeyInputView(context: Context) : View(context), RowActions {
   override fun onCheckIsTextEditor() = true
 
   override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-    // A terminal takes keys as they are: no suggestions, corrections, or capitals, no full-screen
-    // editor, and Enter as a key.
-    outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-      InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
-      InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    // A terminal takes keys as they are: no suggestions, corrections, or capitals, nothing learned
+    // from what is typed, no full-screen editor, and Enter as a key. Input methods that compose,
+    // as for Chinese or a glided word, still may.
+    outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
     outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or
       EditorInfo.IME_FLAG_NO_ENTER_ACTION or
       EditorInfo.IME_FLAG_NO_EXTRACT_UI or
-      EditorInfo.IME_FLAG_NO_FULLSCREEN
+      EditorInfo.IME_FLAG_NO_FULLSCREEN or
+      EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+    outAttrs.initialSelStart = 0
+    outAttrs.initialSelEnd = 0
     return Connection().also { connections += it }
   }
 
@@ -455,8 +502,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
       if (!live) return false
       val (before, after) = around { it.length }
       super.deleteSurroundingText(beforeLength, afterLength)
-      deleteSent(beforeLength - before, afterLength - after)
+      deleteSent(beforeLength - before, afterLength - after, codePoints = false)
       tellComposing()
+      if (beforeLength > before || afterLength > after) tellSelection()
       return true
     }
 
@@ -464,8 +512,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
       if (!live) return false
       val (before, after) = around { Character.codePointCount(it, 0, it.length) }
       super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
-      deleteSent(beforeLength - before, afterLength - after)
+      deleteSent(beforeLength - before, afterLength - after, codePoints = true)
       tellComposing()
+      if (beforeLength > before || afterLength > after) tellSelection()
       return true
     }
 
@@ -485,14 +534,27 @@ class KeyInputView(context: Context) : View(context), RowActions {
     }
 
     /**
-     * Past the text kept here, each character deleted is one Delete to the terminal. A keyboard
-     * asking for more than a few words is clearing its field, as some keyboards' Clear does with
-     * every character there is, which is not the terminal's to lose.
+     * Past the text kept here, each character deleted is one Delete to the terminal, counted in
+     * the text the keyboard last typed where it reaches into that: a keyboard deletes an emoji it
+     * typed by its two UTF-16 units, or by `codePoints`. A keyboard asking for more than a few
+     * words is clearing its field, as some keyboards' Clear does with every character there is,
+     * which is not the terminal's to lose.
      */
-    private fun deleteSent(before: Int, after: Int) {
+    private fun deleteSent(before: Int, after: Int, codePoints: Boolean) {
       if (before > MOST_DELETED || after > MOST_DELETED) return
-      repeat(before.coerceAtLeast(0)) { send(keys.press(Key.BACKSPACE)) }
+      var left = before.coerceAtLeast(0)
+      var characters = 0
+      var end = typedTail.length
+      while (left > 0 && end > 0) {
+        val point = Character.codePointBefore(typedTail, end)
+        end -= Character.charCount(point)
+        left -= if (codePoints) 1 else Character.charCount(point)
+        characters += 1
+      }
+      val rest = typedTail.substring(0, end)
+      repeat(characters + left.coerceAtLeast(0)) { send(keys.press(Key.BACKSPACE)) }
       repeat(after.coerceAtLeast(0)) { send(keys.press(Key.FORWARD_DELETE)) }
+      typedTail.append(rest)
     }
 
     // Only keyboards on Android 14 and later call it.
@@ -522,6 +584,13 @@ class KeyInputView(context: Context) : View(context), RowActions {
       return true
     }
 
+    override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean {
+      if (!live) return false
+      cursorMonitored = cursorUpdateMode and InputConnection.CURSOR_UPDATE_MONITOR != 0
+      if (cursorUpdateMode and InputConnection.CURSOR_UPDATE_IMMEDIATE != 0) updateCursorAnchorInfo(again = true)
+      return true
+    }
+
     override fun performContextMenuAction(id: Int): Boolean {
       if (!live) return false
       if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) paste()
@@ -547,13 +616,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
       if (editable.isEmpty()) removeComposingSpans(editable)
       tellComposing()
       // The keyboard learns the text it is composing changed, and starts over from it.
-      inputMethods.updateSelection(
-        this@KeyInputView,
-        Selection.getSelectionStart(editable),
-        Selection.getSelectionEnd(editable),
-        getComposingSpanStart(editable),
-        getComposingSpanEnd(editable)
-      )
+      tellSelection()
       return true
     }
 
@@ -567,7 +630,32 @@ class KeyInputView(context: Context) : View(context), RowActions {
       val text = editable.toString()
       editable.clear()
       tellComposing()
-      if (text.isNotEmpty()) send(if (committing) keys.commit(text) else keys.typeText(text))
+      if (text.isEmpty()) return
+      send(if (committing) keys.commit(text) else keys.typeText(text))
+      typedTail.append(text)
+      if (typedTail.length > TYPED_TAIL) {
+        // On a character's start, never inside one.
+        var cut = typedTail.length - TYPED_TAIL
+        if (Character.isLowSurrogate(typedTail[cut])) cut += 1
+        typedTail.delete(0, cut)
+      }
+      tellSelection()
+    }
+
+    /**
+     * Tells the keyboard the text it can see now, which is only what is being composed: what went
+     * to the terminal is gone from here. Otherwise it goes on suggesting from, and deleting by,
+     * text it believes is still before the cursor.
+     */
+    private fun tellSelection() {
+      val editable = editable ?: return
+      inputMethods.updateSelection(
+        this@KeyInputView,
+        Selection.getSelectionStart(editable),
+        Selection.getSelectionEnd(editable),
+        getComposingSpanStart(editable),
+        getComposingSpanEnd(editable)
+      )
     }
 
     /** Tells the text being composed and its caret, from the start of the composing text. */
@@ -586,6 +674,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
     if (!active || !hasFocus() || event.isMetaPressed) return super.onKeyDown(keyCode, event)
     if (keyCode == KeyEvent.KEYCODE_PASTE) {
+      commitComposing()
       paste()
       return true
     }
@@ -640,6 +729,9 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
     /** The most characters past its own text a keyboard deletes as keys to the terminal. */
     const val MOST_DELETED = 64
+
+    /** How much of what the keyboard typed, in UTF-16 units, its deletes are counted in. */
+    const val TYPED_TAIL = 64
 
     val NAMED_KEYS = mapOf(
       KeyEvent.KEYCODE_ESCAPE to Key.ESCAPE,

@@ -13,6 +13,7 @@ import android.view.HapticFeedbackConstants
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.Magnifier
 import androidx.compose.ui.graphics.toArgb
 import expo.modules.keyrow.appColorScheme
@@ -101,6 +102,14 @@ class TextSelection(private val canvas: TerminalCanvas) {
   private var lastX = 0f
   private var lastY = 0f
   private var lastAt: Spot? = null
+  /**
+   * Where the finger of a hold or a handle's drag landed, until it moves past the touch slop. The
+   * lines may move under a finger that stays, as when the keyboard's room changes, and the
+   * Selection stays what the finger landed on until the finger itself moves.
+   */
+  private var landedX: Float? = null
+  private var landedY = 0f
+  private val slop = ViewConfiguration.get(canvas.context).scaledTouchSlop
   /** A touch and hold on no word, which offers Paste where it lifts. */
   private var holdingBlank = false
   /** The cell the touch that made the Selection was on, whose link Open Link opens. */
@@ -296,6 +305,7 @@ class TextSelection(private val canvas: TerminalCanvas) {
     gripX = 0f
     gripY = 0f
     lastAt = null
+    land(x, y)
     magnify(x, cell)
     startAutoscroll(x, y)
   }
@@ -336,6 +346,7 @@ class TextSelection(private val canvas: TerminalCanvas) {
     // The Selection is the person's own now, not what the touch was on.
     touched = null
     lastAt = spot
+    land(x, y)
     magnify(x - gripX, spot)
     startAutoscroll(x, y)
     return true
@@ -366,14 +377,22 @@ class TextSelection(private val canvas: TerminalCanvas) {
     magnify(px, at)
   }
 
+  /** Notes where the finger landed, which it has yet to move from. */
+  private fun land(x: Float, y: Float) {
+    landedX = x
+    landedY = y
+  }
+
   /** Follows the finger of a hold or a handle's drag to `x`, `y`. */
   fun drag(x: Float, y: Float) {
     lastX = x
     lastY = y
+    val still = landedX?.let { max(abs(x - it), abs(y - landedY)) <= slop } ?: false
+    if (!still) landedX = null
     when {
       holdingBlank -> Unit
       dragging != null -> moveHandle(x, y)
-      anchor != null -> extend(x, y)
+      anchor != null && !still -> extend(x, y)
     }
   }
 
@@ -393,6 +412,7 @@ class TextSelection(private val canvas: TerminalCanvas) {
     anchor = null
     dragging = null
     lastAt = null
+    landedX = null
     stopAutoscroll()
   }
 
@@ -448,7 +468,8 @@ class TextSelection(private val canvas: TerminalCanvas) {
       lastY > bottom - edge -> lastY - (bottom - edge)
       else -> 0f
     }
-    if (into == 0f || seconds <= 0) return
+    // Not for a finger that has yet to move, which may have landed near an edge.
+    if (into == 0f || seconds <= 0 || landedX != null) return
     // Faster the further in, up to a screen's height a second.
     val speed = (bottom - top) * min(1f, abs(into) / edge) * (if (into < 0) -1 else 1)
     onAutoscroll?.invoke(speed * seconds)

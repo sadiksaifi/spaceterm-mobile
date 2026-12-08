@@ -78,8 +78,12 @@ final class SnapshotCanvas: UIView {
   var snapshot = Snapshot() {
     didSet {
       guard snapshot != oldValue else { return }
-      if snapshot.rows != oldValue.rows || snapshot.style != oldValue.style {
-        drawn = snapshot.rows.isEmpty ? nil : drawScreen(rows: snapshot.rows, style: snapshot.style)
+      if snapshot.rows != oldValue.rows || snapshot.columns != oldValue.columns
+        || snapshot.style != oldValue.style
+      {
+        drawn =
+          snapshot.rows.isEmpty
+          ? nil : drawScreen(rows: snapshot.rows, columns: snapshot.columns, style: snapshot.style)
       }
       setNeedsLayout()
       lines.setNeedsDisplay()

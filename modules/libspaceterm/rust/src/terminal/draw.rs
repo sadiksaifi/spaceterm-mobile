@@ -21,7 +21,7 @@ pub struct TerminalLine {
     pub found: Vec<CellSpan>,
     pub text: Vec<TextRun>,
     pub lines: Vec<CellLine>,
-    /// Whether every cell has a background, as in a program's full-width band. Only then do the
+    /// Whether every cell of the screen's width has a background, as in a program's full-width band. Only then do the
     /// backgrounds at the row's ends color the margins beside it: a colored cell at an edge of an
     /// otherwise plain row, such as a program's own cursor, stays in its cell.
     pub edge_to_edge: bool,
@@ -207,12 +207,13 @@ impl Painter {
         found: &[FindHighlight],
     ) -> TerminalLine {
         let cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
-        line(&cells, &self.colors(), found)
+        line(&cells, &self.colors(), found, cells.len())
     }
 
-    /// A row of `cells`, one per column, with no Find matches.
-    pub(crate) fn cells_line(&self, cells: &[Cell<'_>]) -> TerminalLine {
-        line(cells, &self.colors(), &[])
+    /// A row of `cells`, one per column, with no Find matches, on a screen `columns` wide. The
+    /// row may end early: the columns past its cells are blank.
+    pub(crate) fn cells_line(&self, cells: &[Cell<'_>], columns: u16) -> TerminalLine {
+        line(cells, &self.colors(), &[], usize::from(columns))
     }
 
     /// The cursor of `screen`, whose top row is line `top`.
@@ -225,7 +226,12 @@ impl Painter {
     }
 }
 
-fn line(cells: &[Cell<'_>], colors: &Colors<'_>, found: &[FindHighlight]) -> TerminalLine {
+fn line(
+    cells: &[Cell<'_>],
+    colors: &Colors<'_>,
+    found: &[FindHighlight],
+    columns: usize,
+) -> TerminalLine {
     let plan = render::plan_row(cells.iter().copied(), colors, 0, found);
     let span = |start: usize, len: usize, color: Color| CellSpan {
         start: column(start),
@@ -328,7 +334,7 @@ fn line(cells: &[Cell<'_>], colors: &Colors<'_>, found: &[FindHighlight]) -> Ter
         found,
         text,
         lines,
-        edge_to_edge: !cells.is_empty() && covered == Some(cells.len()),
+        edge_to_edge: columns > 0 && covered.is_some_and(|end| end >= columns),
     }
 }
 

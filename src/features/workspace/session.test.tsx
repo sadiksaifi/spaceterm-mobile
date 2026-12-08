@@ -241,10 +241,14 @@ const stagedSlide: ContentSlide = {
   },
 };
 
+/** What the Workspace named in the header, at each commit. */
+let namedAt: (string | null)[] = [];
+
 function Probe() {
   const current = useWorkspace();
   useEffect(() => {
     session = current;
+    namedAt.push(current.named?.id ?? null);
   });
   return null;
 }
@@ -691,13 +695,74 @@ describe("the zoomed Pane closing", () => {
     expect(session.zoomed?.id).toBe("p3");
   });
 
-  it("goes to the canvas when it closes on its way out by Zoom Out", async () => {
+  it("goes to the canvas when it closes on its way out by Zoom Out, never naming the next", async () => {
     const machine = await open([tab("t", "p1", "p2", "p3")], { tab: "t", zoom: { t: "p2" } });
     await act(async () => session.zoomOut());
+    namedAt = [];
 
     await act(async () => machine.publish([tab("t", "p1", "p3")]));
     await settle();
     expect(session.zoomed).toBeNull();
+    expect(namedAt).not.toContain("p3");
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["held", ["moving"]],
+    ["let go", ["moving", "gone"]],
+  ] as const)("goes to the canvas when it closes under a swipe %s", async (_how, phases) => {
+    const machine = await open([tab("t", "p1", "p2", "p3")], { tab: "t", zoom: { t: "p2" } });
+    for (const phase of phases) await act(async () => session.swipe(phase));
+
+    await act(async () => machine.publish([tab("t", "p1", "p3")]));
+    await settle();
+    expect(session.zoomed).toBeNull();
+    expect(mockRouter.replace).not.toHaveBeenCalled();
+  });
+
+  it("zooms into the next Pane after a Zoom Out that never moved", async () => {
+    jest.useFakeTimers();
+    try {
+      const machine = await open([tab("t", "p1", "p2", "p3")], { tab: "t", zoom: { t: "p2" } });
+      const leave = jest.fn();
+      await act(async () =>
+        session.onShow({ id: "p2", pane: null, zooms: false, slides: false, out: "stage", leave }),
+      );
+      await act(async () => session.zoomOut());
+      expect(leave).toHaveBeenCalledWith(true);
+      // The screen never leaves, and the Workspace stops waiting for it.
+      await act(async () => jest.advanceTimersByTime(1000));
+
+      await act(async () => machine.publish([tab("t", "p1", "p3")]));
+      await act(async () => jest.advanceTimersByTime(100));
+      expect(session.zoomed?.id).toBe("p3");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("waits for a screen on its way in whose Pane closed, then puts the next in its place", async () => {
+    const tabs = [tab("t1", "a1", "a2"), tab("t2", "q1", "q2", "q3")];
+    const machine = await open(tabs, { tab: "t1", zoom: { t2: "q2" } }, "");
+    await act(async () => session.onShow(null));
+    await act(async () => session.switchTab("t2"));
+    expect(mockRouter.push).toHaveBeenCalledWith(toPane("q2"));
+
+    await act(async () => machine.publish([tabs[0], tab("t2", "q1", "q3")]));
+    await settle();
+    expect(mockRouter.push).toHaveBeenCalledTimes(1);
+
+    await act(async () =>
+      session.onShow({
+        id: "q2",
+        pane: null,
+        zooms: false,
+        slides: false,
+        out: "system",
+        leave: () => {},
+      }),
+    );
+    expect(mockRouter.replace).toHaveBeenCalledWith(toPane("q3"));
   });
 
   it("takes away a Pane screen whose Pane closed before it came on top", async () => {

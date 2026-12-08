@@ -470,11 +470,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     [views],
   );
-  // The Pane screen Zoom Out told to leave, and its Tab, until another screen is on top.
-  const zoomingOut = useRef<{ tab: string; pane: string } | null>(null);
   const leaveZoomed = () => {
     if (zoomed == null) return;
-    if (tab !== null) zoomingOut.current = { tab: tab.id, pane: zoomed.id };
     // Set first: the stage may say at once that nothing will move.
     setLeaving({ pane: zoomed.pane, by: zoomed.out, moving: false });
     zoomed.leave(true);
@@ -577,18 +574,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           ? (tab.panes.find((pane) => pane.id === held.pane) ?? null)
           : null;
 
+  // Whether the Pane screen on top closed on its way out, by Zoom Out or under a swipe: it leaves
+  // for the canvas it was going to, not for the Pane beside it that the saved view gives way to.
+  const onWayOut = zoomed != null && (swiping !== null || leaving?.pane?.id === zoomed.id);
+  const closedOnWayOut =
+    onWayOut && !workspace.tabs.some((each) => each.panes.some((pane) => pane.id === zoomed.id));
+
   // What was saved, less what no longer exists, with the Tab shown in place of a gone one. It
   // settles the view saved now, which a Tab just opened may have changed since this render.
   // Under another screen it waits, and settles again once the Workspace is on top.
   useEffect(() => {
     if (!connected || !focused) return;
-    // A Pane that closes on its way out, by Zoom Out or a swipe, leaves for the canvas it was
-    // going to, not for the Pane beside it that the saved view gives way to.
-    const out = zoomingOut.current ?? swipedOut.current;
-    if (out !== null && out.tab === tab?.id && !tab.panes.some((pane) => pane.id === out.pane)) {
-      zoomingOut.current = null;
-      views.zoom(machineId, workspaceId, out.tab, null);
-    }
+    if (closedOnWayOut && tab !== null) views.zoom(machineId, workspaceId, tab.id, null);
     views.update(machineId, workspaceId, (current) =>
       settledView(current, shownNow(), workspace.tabs),
     );
@@ -600,7 +597,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // screen, as Machine Settings opened from the Machine's state, it waits until the Workspace is on
   // top again, so it never replaces that screen.
   const heading = useRef<string | null | undefined>(undefined);
-  const wanted = shown.pane;
+  const wanted = closedOnWayOut ? null : shown.pane;
   // The Pane the header still names on its way out: only while its Tab still shows and lists it.
   const departing = leaving !== null && !leaving.moving ? leaving.pane : null;
   const leavingPane =
@@ -628,11 +625,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (showing === undefined || !connected || !navigation.isFocused()) return;
     // What is saved now: a Pane screen taken up in this commit, as a link's once its Machine
     // lists it, is what the Workspace wants, though this render does not know it yet.
-    const wanted = shownNow().pane;
+    const wanted = closedOnWayOut ? null : shownNow().pane;
     if (showing === (wanted?.id ?? null)) {
       heading.current = undefined;
       return;
     }
+    // A screen pushed over the canvas reports once it is on top, though its Pane closed on the
+    // way in. The step waits for it, so no second screen goes on top of it.
+    const pushed = showing === null ? heading.current : undefined;
+    if (
+      pushed != null &&
+      !workspace.tabs.some((each) => each.panes.some(({ id }) => id === pushed))
+    )
+      return;
     const step = zoomStep(showing, wanted, heading.current);
     if (step.kind === "stay") return;
     // iOS takes no screen off the stack until a sheet on its way down is gone. A Pane screen React
@@ -889,7 +894,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setSettled((now) => (now === next?.id ? now : null));
       if (next !== null) setLeaving(null);
       if (next?.id !== left?.id) {
-        zoomingOut.current = null;
         // The screen a swipe took away is gone, and the Tab it was in zooms out. Another Tab may
         // show by now, picked on the screen's way out.
         const out = swipedOut.current;

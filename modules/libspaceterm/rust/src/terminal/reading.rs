@@ -271,12 +271,9 @@ impl Window {
         } else {
             let last = self.first + u64::from(rows) - 1;
             let ends = |column: u16| {
-                self.rows.last().is_some_and(|cells| {
-                    cells
-                        .iter()
-                        .skip(usize::from(column) + 1)
-                        .all(|cell| cell.spacer_tail)
-                })
+                self.rows
+                    .last()
+                    .is_some_and(|cells| cells.iter().skip(usize::from(column) + 1).all(spacer))
             };
             if let Some(above) = self.word_above.filter(|_| start == (self.first, 0)) {
                 start = above;
@@ -328,7 +325,7 @@ impl Reach {
     /// The word that cell `cell` is in, `None` without text.
     fn word(cell: &CellSnapshot<Hyperlink>) -> Option<Self> {
         let text = cell.text.as_str();
-        (!cell.spacer_tail && text != " ").then(|| Self::Word {
+        (!spacer(cell) && text != " ").then(|| Self::Word {
             boundary: text
                 .chars()
                 .next()
@@ -343,7 +340,7 @@ impl Reach {
         if self == Self::Line {
             return (text_column(row, down), true);
         }
-        let mut cells = row.iter().enumerate().filter(|(_, cell)| !cell.spacer_tail);
+        let mut cells = row.iter().enumerate().filter(|(_, cell)| !spacer(cell));
         let take = |cells: &mut dyn Iterator<Item = (usize, &CellSnapshot<Hyperlink>)>| {
             let mut taken = None;
             for (column, cell) in cells {
@@ -372,10 +369,17 @@ struct Stamp {
     frames: u64,
 }
 
+/// Whether `cell` only holds a place beside a wide character: the second half of one, or the
+/// spacer head that ends a row the wide character after it did not fit on. Neither ends a word or
+/// a line, as on Desktop.
+fn spacer(cell: &CellSnapshot<Hyperlink>) -> bool {
+    cell.spacer_tail || cell.spacer_head
+}
+
 /// The first or, `last`, the last column of `row` with text.
 fn text_column(row: &RowSnapshot<Hyperlink>, last: bool) -> Option<u16> {
     let text = |cell: &CellSnapshot<Hyperlink>| {
-        !cell.spacer_tail && !matches!(cell.text.as_str(), "" | " " | "\t")
+        !spacer(cell) && !matches!(cell.text.as_str(), "" | " " | "\t")
     };
     let column = if last {
         row.iter().rposition(text)
@@ -983,7 +987,7 @@ impl Reading {
             .and_then(|reach| self.above(first, floor, history_stamp, reach));
         let word_below = below
             .and(rows.last())
-            .and_then(|(row, _)| Reach::word(row.iter().rfind(|cell| !cell.spacer_tail)?))
+            .and_then(|(row, _)| Reach::word(row.iter().rfind(|cell| !spacer(cell))?))
             .and_then(|reach| self.below(end - 1, end, stamp, reach));
         // Back to the view.
         self.scrollback.scroll_to(top - oldest);
@@ -1704,6 +1708,73 @@ mod tests {
                 ..word
             })
         );
+    }
+
+    /// A row of `wide`'s four wide characters after an `a`, which leaves the last column to the
+    /// spacer head of the wide character that went on to the next row.
+    fn headed(index: u16) -> Row {
+        Row {
+            index,
+            wrapped: true,
+            runs: vec![
+                Run {
+                    style: StyleRef::Default,
+                    link: None,
+                    text: "aあいうえ".to_owned(),
+                    cells: Cells::Explicit(vec![1, 3, 0, 3, 0, 3, 0, 3, 0]),
+                },
+                Run {
+                    style: StyleRef::Default,
+                    link: None,
+                    text: String::new(),
+                    cells: Cells::SpacerHead,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_spacer_head_draws_blank_and_neither_ends_a_word_nor_copies_as_a_space() {
+        // One word of wide characters from history line 4990 to the screen's second row.
+        let mut reading = reading_with(Modes::default(), vec![headed(0), row(1, "x y", false)]);
+        loop {
+            let requests = reading.requests();
+            if requests.is_empty() {
+                break;
+            }
+            for request in requests {
+                let rows = (0..request.rows)
+                    .map(|index| match request.start + u64::from(index) {
+                        4990.. => headed(index),
+                        _ => row(index, "z", false),
+                    })
+                    .collect();
+                let page = Page {
+                    epoch: request.epoch,
+                    start: request.start,
+                    rows,
+                    styles: Vec::new(),
+                    links: Vec::new(),
+                };
+                reading.page(request, Some(page));
+            }
+        }
+        let (screen, window) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&screen, 5000).0, "aあいうえ");
+        let word = TerminalSelection {
+            epoch: 1,
+            start_line: 4990,
+            start_column: 0,
+            end_line: 5001,
+            end_column: 0,
+        };
+        assert_eq!(window.select(5000, 3, 2), Some(word));
+        assert_eq!(
+            window.select(5000, 3, 3).map(|line| line.start_line),
+            Some(4990)
+        );
+        let copy = copied(reading.copy(word)).unwrap();
+        assert_eq!(copy, format!("{}x", "aあいうえ".repeat(11)));
     }
 
     #[test]

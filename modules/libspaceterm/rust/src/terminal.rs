@@ -1536,10 +1536,10 @@ fn live(
                         Answer::Page(page) => Some(page),
                         Answer::Refused | Answer::Lost => None,
                     };
-                    reading.page(request, page);
+                    let copy = reading.page(request, page);
                     show(shared, reading, graphics);
                     ask_pages(shared, &channel, claim, reading);
-                    copied(shared, reading.copied());
+                    copied(shared, copy);
                 }
                 continue;
             }
@@ -1667,11 +1667,13 @@ fn live(
                     view.predictor.overlay()
                 };
                 reading.predict(overlay);
+                // A frame may take rows a copy waits for out of the history. The copy settles
+                // before the next pages are asked for, which then follow where it stands.
+                let copy = reading.copied();
                 show(shared, reading, graphics);
                 ask_pages(shared, &channel, claim, reading);
                 ask_chunks(shared, link, &channel, claim, graphics);
-                // A frame may take rows a copy waits for out of the history.
-                copied(shared, reading.copied());
+                copied(shared, copy);
                 // Typing waits for the channel's own screen: the last one may be of a Session the
                 // Machine has since replaced, as after it restarted.
                 shared.set_state(TerminalState::Live);

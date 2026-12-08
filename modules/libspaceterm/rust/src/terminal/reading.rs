@@ -806,8 +806,10 @@ impl Reading {
         self.scrollback.unsent(requests);
     }
 
-    /// Settles `request` with the Machine's page, or with none when it refused or never answered.
-    pub(crate) fn page(&mut self, request: PageRequest, page: Option<Page>) {
+    /// Settles `request` with the Machine's page, or with none when it refused or never answered,
+    /// and returns what a copy that waited for rows came to. The copy reads the rows that came
+    /// before the next pages are asked for, so they are the ones it needs next.
+    pub(crate) fn page(&mut self, request: PageRequest, page: Option<Page>) -> Option<Copied> {
         let columns = self
             .frame
             .as_ref()
@@ -824,6 +826,7 @@ impl Reading {
         {
             frame.history.oldest = frame.history.oldest.max(cached.oldest);
         }
+        self.copied()
     }
 
     /// The lines to draw in `theme`: the view's, and a screen's worth above and below it, with
@@ -1573,33 +1576,48 @@ mod tests {
     /// A line of history's text, and whether it wraps onto the next.
     type HistoryLine = fn(u64) -> (&'static str, bool);
 
-    /// Answers every page `reading` asks for with `line`, or refuses them all.
-    fn answer(reading: &mut Reading, line: Option<HistoryLine>) {
+    /// Answers every page `reading` asks for with `line`, or refuses them all. What a copy that
+    /// waited for rows came to, if it settled.
+    fn answer(reading: &mut Reading, line: Option<HistoryLine>) -> Option<Copied> {
+        let mut copy = None;
         loop {
             let requests = reading.requests();
             if requests.is_empty() {
-                return;
+                return copy;
             }
-            answer_each(reading, requests, line);
+            copy = answer_each(reading, requests, line).or(copy);
         }
     }
 
-    /// Answers `requests` with `line`, or refuses them.
-    fn answer_each(reading: &mut Reading, requests: Vec<PageRequest>, line: Option<HistoryLine>) {
+    /// Answers `requests` with `line`, or refuses them. What a copy that waited for rows came to,
+    /// if it settled.
+    fn answer_each(
+        reading: &mut Reading,
+        requests: Vec<PageRequest>,
+        line: Option<HistoryLine>,
+    ) -> Option<Copied> {
+        let mut copy = None;
         for request in requests {
-            let page = line.map(|line| Page {
-                epoch: request.epoch,
-                start: request.start,
-                rows: (0..request.rows)
-                    .map(|index| {
-                        let (text, wrapped) = line(request.start + u64::from(index));
-                        row(index, text, wrapped)
-                    })
-                    .collect(),
-                styles: Vec::new(),
-                links: Vec::new(),
-            });
-            reading.page(request, page);
+            copy = reading
+                .page(request, line.map(|line| page(request, line)))
+                .or(copy);
+        }
+        copy
+    }
+
+    /// The page of `request`, its lines `line`.
+    fn page(request: PageRequest, line: HistoryLine) -> Page {
+        Page {
+            epoch: request.epoch,
+            start: request.start,
+            rows: (0..request.rows)
+                .map(|index| {
+                    let (text, wrapped) = line(request.start + u64::from(index));
+                    row(index, text, wrapped)
+                })
+                .collect(),
+            styles: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -1822,8 +1840,68 @@ mod tests {
         while copy.is_none() {
             let requests = reading.requests();
             assert!(!requests.is_empty());
-            answer_each(&mut reading, requests, Some(wrapped));
-            copy = reading.copied();
+            copy = answer_each(&mut reading, requests, Some(wrapped));
+        }
+        assert_eq!(copied(copy).map(|copy| copy.len()), Some(18_000 * 10 + 4));
+    }
+
+    /// Answers `request` with `line` as the terminal's worker does: the page, then the pages the
+    /// reading needs next, which join `asked`. What the copy came to, if it settled.
+    fn settle(
+        reading: &mut Reading,
+        request: PageRequest,
+        line: HistoryLine,
+        asked: &mut Vec<PageRequest>,
+    ) -> Option<Copied> {
+        let copy = reading.page(request, Some(page(request, line)));
+        asked.extend(reading.requests());
+        copy
+    }
+
+    #[test]
+    fn a_long_copy_goes_on_once_the_page_of_its_first_rows_comes_last() {
+        let history = History {
+            epoch: 1,
+            oldest: 0,
+            total: 20_000,
+        };
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        let rows = vec![row(0, "aaaa", false)];
+        frame_at(
+            &mut reading,
+            history,
+            4,
+            Modes::default(),
+            rows,
+            Cursor::default(),
+        );
+        let line = TerminalSelection {
+            epoch: 1,
+            start_line: 2000,
+            start_column: 0,
+            end_line: 20_000,
+            end_column: 3,
+        };
+        assert!(reading.copy(line).is_none());
+        let wrapped: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let mut asked = reading.requests();
+        asked.sort_by_key(|request| request.start);
+        let first = asked.remove(0);
+        // Every other page comes first, so the rows this device holds for the copy all come
+        // before the copy can read any of them.
+        while !asked.is_empty() {
+            let request = asked.remove(0);
+            assert!(settle(&mut reading, request, wrapped, &mut asked).is_none());
+        }
+        let mut copy = settle(&mut reading, first, wrapped, &mut asked);
+        while copy.is_none() {
+            assert!(
+                !asked.is_empty(),
+                "the copy waits for rows nobody asked for"
+            );
+            let request = asked.remove(0);
+            copy = settle(&mut reading, request, wrapped, &mut asked);
         }
         assert_eq!(copied(copy).map(|copy| copy.len()), Some(18_000 * 10 + 4));
     }
@@ -1872,8 +1950,7 @@ mod tests {
         let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
         answer(&mut reading, Some(history));
         assert!(reading.copy(line).is_none());
-        answer(&mut reading, None);
-        assert!(matches!(reading.copied(), Some(Copied::Failed)));
+        assert!(matches!(answer(&mut reading, None), Some(Copied::Failed)));
 
         // A copy waiting when the connection ends fails with it, and the pages it asked for are
         // no refusal: once the Pane is claimed again, the view's rows among them come.
@@ -1900,8 +1977,7 @@ mod tests {
         assert!(again.iter().any(held));
         answer_each(&mut reading, again, Some(history));
         assert!(reading.copy(line).is_none());
-        answer(&mut reading, Some(history));
-        let copy = copied(reading.copied()).unwrap();
+        let copy = copied(answer(&mut reading, Some(history))).unwrap();
         assert_eq!(copy.len(), 2000 * 10 + 4);
     }
 

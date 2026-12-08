@@ -11,7 +11,6 @@ use super::links;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
-use spaceterm_protocol::protocol::limits::MAX_CACHED_ROWS;
 use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
 use spaceterm_terminal_client::find::{FindDirection, FindQueryGeneration};
 use spaceterm_terminal_client::prediction::Overlay;
@@ -960,11 +959,8 @@ impl Reading {
             current_lines,
             steps: self.steps,
         });
-        // A Selection reads no further back than a copy does.
-        let floor = history
-            .total
-            .saturating_sub(MAX_CACHED_ROWS as u64)
-            .max(oldest);
+        // A Selection reads as far back as a copy does: any line of history the Machine keeps.
+        let floor = oldest;
         let stamp = Stamp {
             epoch: history.epoch,
             oldest,
@@ -1708,6 +1704,45 @@ mod tests {
                 ..word
             })
         );
+    }
+
+    #[test]
+    fn a_selection_and_its_copy_reach_back_past_the_rows_this_device_holds() {
+        let history = History {
+            epoch: 1,
+            oldest: 0,
+            total: 20_000,
+        };
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        let rows = vec![row(0, "aaaa", false)];
+        frame_at(
+            &mut reading,
+            history,
+            4,
+            Modes::default(),
+            rows,
+            Cursor::default(),
+        );
+        let line = TerminalSelection {
+            epoch: 1,
+            start_line: 2000,
+            start_column: 0,
+            end_line: 20_000,
+            end_column: 3,
+        };
+        let (_, window) = reading.present(&theme()).unwrap();
+        assert_eq!(window.keep(None, line), Some(line));
+        assert!(reading.copy(line).is_none());
+        let wrapped: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let mut copy = None;
+        while copy.is_none() {
+            let requests = reading.requests();
+            assert!(!requests.is_empty());
+            answer_each(&mut reading, requests, Some(wrapped));
+            copy = reading.copied();
+        }
+        assert_eq!(copied(copy).map(|copy| copy.len()), Some(18_000 * 10 + 4));
     }
 
     #[test]

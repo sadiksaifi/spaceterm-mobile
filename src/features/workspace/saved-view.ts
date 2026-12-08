@@ -27,26 +27,28 @@ export function shownView(saved: SavedView, visible: readonly Tab[]): ShownView 
 }
 
 /**
- * `saved` with a Tab or zoomed Pane that was listed `before` and has gone `after` replaced by its
- * neighbor in the order `before` listed: the first after it that is still listed, else the last
- * before it. A closed Tab or Pane so gives way to the one beside it rather than to the first Tab or
- * to the canvas. Returns `saved` itself when nothing changes.
+ * `saved` with its Tab, or the Pane that Tab is zoomed into, replaced by its neighbor once it was
+ * listed `before` and has gone `after`: the first after it in the order `before` listed that is
+ * still listed, else the last before it. A closed Tab or Pane so gives way to the one beside it
+ * rather than to the first Tab or to the canvas. The zooms of other Tabs are left to
+ * `listedZooms`. Returns `saved` itself when nothing changes.
  */
 export function followedView(
   saved: SavedView,
   before: readonly Tab[],
   after: readonly Tab[],
 ): SavedView {
-  const tab = saved.tab === null ? null : neighbor(saved.tab, before, after);
-  let zoom = saved.zoom;
-  for (const [tabId, paneId] of Object.entries(saved.zoom)) {
-    const was = before.find((each) => each.id === tabId)?.panes;
-    const now = after.find((each) => each.id === tabId)?.panes;
-    if (was === undefined || now === undefined) continue;
-    const next = neighbor(paneId, was, now);
-    if (next !== paneId) zoom = { ...zoom, [tabId]: next };
-  }
-  return tab === saved.tab && zoom === saved.zoom ? saved : { tab: tab ?? saved.tab, zoom };
+  if (saved.tab === null) return saved;
+  const tab = neighbor(saved.tab, before, after);
+  const zoomed = saved.zoom[saved.tab];
+  const was = before.find((each) => each.id === saved.tab)?.panes;
+  const now = after.find((each) => each.id === saved.tab)?.panes;
+  const pane =
+    zoomed === undefined || was === undefined || now === undefined
+      ? null
+      : neighbor(zoomed, was, now);
+  const zoom = pane === null || pane === zoomed ? saved.zoom : { ...saved.zoom, [saved.tab]: pane };
+  return tab === saved.tab && zoom === saved.zoom ? saved : { tab, zoom };
 }
 
 /**

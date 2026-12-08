@@ -678,6 +678,28 @@ describe("the zoomed Pane closing", () => {
     expect(session.zoomed?.id).toBe(next);
   });
 
+  it("zooms into the Pane after it once back from another screen, reconnected meanwhile", async () => {
+    const machine = await open([tab("t", "p1", "p2", "p3")], { tab: "t", zoom: { t: "p2" } });
+    await act(async () => machine.publish([tab("t", "p1", "p2", "p3")], "reconnecting"));
+    mockNavigation.focused = false;
+    await machine.rerender();
+
+    await act(async () => machine.publish([tab("t", "p1", "p3")]));
+    mockNavigation.focused = true;
+    await machine.rerender();
+    await settle();
+    expect(session.zoomed?.id).toBe("p3");
+  });
+
+  it("goes to the canvas when it closes on its way out by Zoom Out", async () => {
+    const machine = await open([tab("t", "p1", "p2", "p3")], { tab: "t", zoom: { t: "p2" } });
+    await act(async () => session.zoomOut());
+
+    await act(async () => machine.publish([tab("t", "p1", "p3")]));
+    await settle();
+    expect(session.zoomed).toBeNull();
+  });
+
   it("takes away a Pane screen whose Pane closed before it came on top", async () => {
     await open([tab("t", "p1", "p2")], { tab: "t", zoom: {} }, "p3");
     await settle();

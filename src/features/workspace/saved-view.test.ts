@@ -140,6 +140,12 @@ describe("followedView", () => {
     ).toEqual({ t2: "p3" });
   });
 
+  it("leaves the zooms of the Tabs not shown to be cleared", () => {
+    const saved = { tab: "t1", zoom: { t2: "p3" } };
+
+    expect(followedView(saved, tabs, [one, tab("t2", "p2", "p7"), other])).toBe(saved);
+  });
+
   it("returns the view itself when what it shows is still listed", () => {
     const saved = { tab: "t2", zoom: { t2: "p3" } };
 

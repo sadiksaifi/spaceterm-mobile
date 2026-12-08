@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
@@ -284,6 +285,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       if (accessibility.reading) accessibility.refresh()
     }
     selection.select = { line, column, clicks -> terminal?.select(line, column, clicks) }
+    selection.keep = { selected -> terminal?.keep(selected) }
     selection.link = { line, column -> terminal?.link(line, column) }
     selection.onOpenLink = { address -> onOpenLink(mapOf("url" to address)) }
     selection.onCopy = { copied -> terminal?.copy(copied) }
@@ -569,11 +571,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 
   /**
-   * Pastes the clipboard's text as Meta-V does, asking first for a paste that could run commands,
-   * also while the keyboard is down. One asked for from another window, as the More menu, waits
-   * for the terminal's window to have the focus again, as the menu goes: until then the Pane has
-   * none to paste in. Only for that long, though: the clipboard may hold something else by the
-   * time the window has the focus again from anywhere else.
+   * Pastes the clipboard's text as Control-Alt-V does, asking first for a paste that could run
+   * commands, also while the keyboard is down. One asked for from another window, as the More
+   * menu, waits for the terminal's window to have the focus again, as the menu goes: until then
+   * the Pane has none to paste in. Only for that long, though: the clipboard may hold something
+   * else by the time the window has the focus again from anywhere else.
    */
   fun paste() {
     if (hasWindowFocus()) return input.paste()
@@ -612,7 +614,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    */
   fun closeFind(keyboard: Boolean = true) {
     if (!finding) return
-    val typing = findTyping() && imeVisible()
+    // A hardware keyboard stands in for the system's, as does a key typed into the query, which
+    // left touch mode: typing goes back to the terminal with no system keyboard up.
+    val hardware = resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    val typing = findTyping() && (imeVisible() || hardware || !isInTouchMode)
     finding = false
     terminal?.find(null)
     tellFind()

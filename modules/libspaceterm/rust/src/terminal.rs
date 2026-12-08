@@ -395,8 +395,23 @@ impl PaneTerminal {
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
     /// double or triple click selects them on Desktop. `None` where the screen carries no text.
     pub fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
-        let window = self.shared.lock().window.clone()?;
+        let mut view = self.shared.lock();
+        let window = view.window.clone()?;
+        view.kept = Some(window.clone());
+        drop(view);
         window.select(line, column, clicks)
+    }
+
+    /// `selection`, which the platform holds, as it stands on the latest screen: `None` once its
+    /// text changed or its lines went, as when `clear` erases them, or once they are numbered
+    /// anew. It may start further on, where the history it covered went. The platform asks with
+    /// each screen while it has a Selection, which a touch made through `select`.
+    pub fn keep(&self, selection: TerminalSelection) -> Option<TerminalSelection> {
+        let mut view = self.shared.lock();
+        let window = view.window.clone()?;
+        let kept = window.keep(view.kept.as_ref(), selection);
+        view.kept = Some(window);
+        kept
     }
 
     /// The web address cell `column` of line `line` links to, as Open Link opens on Desktop: a
@@ -720,6 +735,7 @@ pub(crate) fn open(
             claim: 0,
             scroll: None,
             window: None,
+            kept: None,
             copy: None,
             find: None,
             finds: 0,
@@ -802,6 +818,8 @@ struct View {
     scroll: Option<(u64, u64)>,
     /// The rows of `screen`'s lines.
     window: Option<Window>,
+    /// The rows the platform's Selection last stood on: see `PaneTerminal::keep`.
+    kept: Option<Window>,
     /// The Selection to copy next.
     copy: Option<TerminalSelection>,
     /// The Terminal Find query while Find is open, and the count of the platform's changes to it.

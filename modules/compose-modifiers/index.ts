@@ -1,4 +1,7 @@
-import { createModifier } from "@expo/ui/jetpack-compose/modifiers";
+import {
+  createModifier,
+  createModifierWithEventListener,
+} from "@expo/ui/jetpack-compose/modifiers";
 import type { ColorValue } from "react-native";
 
 /**
@@ -39,3 +42,27 @@ export const shrinkToFit = () => createModifier("shrinkToFit", {});
  */
 export const roundedBorder = (width: number, color: ColorValue, corner: number) =>
   createModifier("roundedBorder", { width, color, corner });
+
+/**
+ * A key on a hardware keyboard, by its name in Android's `KEYCODE_` constants without the prefix,
+ * such as `ESCAPE` or `G`, pressed with exactly the modifiers set here. Android keeps every chord
+ * with Meta for itself, so a shortcut has none.
+ */
+export type KeyShortcut<Name extends string> = {
+  name: Name;
+  key: string;
+  ctrl?: boolean;
+  shift?: boolean;
+};
+
+/**
+ * Takes a hardware keyboard's `shortcuts` before the view, as a text field would type or ignore
+ * them, and calls `onShortcut` with the name of each one pressed. Several may share a name.
+ */
+export const keyShortcuts = <Name extends string>(
+  shortcuts: readonly KeyShortcut<Name>[],
+  onShortcut: (name: Name) => void,
+) =>
+  createModifierWithEventListener("keyShortcuts", ({ name }: { name: Name }) => onShortcut(name), {
+    shortcuts,
+  });

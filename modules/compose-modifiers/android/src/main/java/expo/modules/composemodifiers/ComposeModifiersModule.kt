@@ -1,10 +1,14 @@
 package expo.modules.composemodifiers
 
 import android.graphics.Color as AndroidColor
+import android.view.KeyEvent
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -43,6 +47,17 @@ data class RoundedBorderParams(
 ) : Record
 
 @OptimizedRecord
+data class KeyShortcutRecord(
+  @Field val name: String = "",
+  @Field val key: String = "",
+  @Field val ctrl: Boolean = false,
+  @Field val shift: Boolean = false
+) : Record
+
+@OptimizedRecord
+data class KeyShortcutsParams(@Field val shortcuts: List<KeyShortcutRecord> = emptyList()) : Record
+
+@OptimizedRecord
 data class RadioSelectedParams(@Field val selected: Boolean = false) : Record
 
 /** Caps the width at a fraction of the width offered. In a Row, that is the space left for the view. */
@@ -52,6 +67,29 @@ fun maxWidthFraction(fraction: Float): Modifier =
     val placeable = measurable.measure(constraints.copy(maxWidth = maxWidth))
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
   }
+
+/**
+ * Takes a hardware keyboard's `shortcuts` before the view, as a text field would type or ignore
+ * them, and tells each press of one by its name. A shortcut holds exactly its modifiers. Android
+ * keeps every chord with Meta for itself, so a shortcut has none.
+ */
+fun keyShortcuts(shortcuts: List<KeyShortcutRecord>, pressed: (String) -> Unit): Modifier {
+  val codes = shortcuts.map { KeyEvent.keyCodeFromString("KEYCODE_${it.key}") }
+  return Modifier.onPreviewKeyEvent { event ->
+    val key = event.nativeKeyEvent
+    val index = shortcuts.indices.firstOrNull { index ->
+      val shortcut = shortcuts[index]
+      key.keyCode == codes[index] &&
+        key.isCtrlPressed == shortcut.ctrl &&
+        key.isShiftPressed == shortcut.shift &&
+        !key.isAltPressed &&
+        !key.isMetaPressed
+    } ?: return@onPreviewKeyEvent false
+    // Its release too, so that neither half reaches the view.
+    if (event.type == KeyEventType.KeyDown) pressed(shortcuts[index].name)
+    true
+  }
+}
 
 /** Modifiers Expo UI leaves out. */
 class ComposeModifiersModule : Module() {
@@ -85,6 +123,10 @@ class ComposeModifiersModule : Module() {
         val color = params.color?.let { Color(it.toArgb()) } ?: Color.Transparent
         Modifier.border(params.width.dp, color, RoundedCornerShape(params.corner.dp))
       }
+      ModifierRegistry.register("keyShortcuts") { map, _, converterContext, eventDispatcher ->
+        val shortcuts = recordFromMap<KeyShortcutsParams>(map, converterContext).shortcuts
+        keyShortcuts(shortcuts) { eventDispatcher("keyShortcuts", mapOf("name" to it)) }
+      }
       ModifierRegistry.register("absolutePadding") { map, _, converterContext, _ ->
         val params = recordFromMap<AbsolutePaddingParams>(map, converterContext)
         Modifier.absolutePadding(params.left.dp, params.top.dp, params.right.dp, params.bottom.dp)
@@ -100,6 +142,7 @@ class ComposeModifiersModule : Module() {
       ModifierRegistry.unregister("shrinkToFit")
       ModifierRegistry.unregister("absolutePadding")
       ModifierRegistry.unregister("roundedBorder")
+      ModifierRegistry.unregister("keyShortcuts")
     }
   }
 }

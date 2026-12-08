@@ -43,8 +43,9 @@ export type TerminalHandle = {
   /** Claims the Pane again now while connecting. It never starts a shell. */
   retry(): Promise<void>;
   /**
-   * Pastes the pasteboard's text as Command-V does on iOS and Meta-V on Android, asking first for
-   * a paste that could run commands. Reading the pasteboard may ask the person to allow it.
+   * Pastes the pasteboard's text as Command-V does on iOS and Control-Alt-V on Android, asking
+   * first for a paste that could run commands. Reading the pasteboard may ask the person to allow
+   * it.
    */
   paste(): Promise<void>;
   /**

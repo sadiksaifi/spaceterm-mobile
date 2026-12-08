@@ -16,6 +16,11 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   let text = TerminalText()
   /** The word, or with 3 clicks the line, at a cell, by Desktop's rules. */
   var select: ((UInt64, UInt16, UInt8) -> TerminalSelection?)?
+  /**
+   * The Selection as it stands on the latest screen, by the terminal's rules: `nil` once its text
+   * or its lines went.
+   */
+  var keep: ((TerminalSelection) -> TerminalSelection?)?
   /** The web address a cell links to, if any. */
   var link: ((UInt64, UInt16) -> String?)?
   /** Open Link, with what the edit menu calls it. */
@@ -114,7 +119,10 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     touched = nil
   }
 
-  /** Takes the screen's lines. A Selection of lines numbered anew goes. */
+  /**
+   * Takes the screen's lines. A Selection of lines numbered anew goes, as does one the terminal no
+   * longer keeps, as once `clear` erases its text.
+   */
   func show(_ screen: TerminalScreen?) {
     guard let screen else {
       epoch = nil
@@ -129,7 +137,18 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     text.lines = min(screen.place.oldest, last)...last
     text.drawn = screen.first...(screen.first + UInt64(max(1, screen.lines.count)) - 1)
     cursor = screen.cursor.map { text.position(line: $0.line, column: Int($0.column)) }
+    keepSelection()
     text.refresh()
+  }
+
+  /** Keeps the Selection as the terminal keeps it, which may start it further on or end it. */
+  private func keepSelection() {
+    guard let range = text.selection, let keep, let asked = copied else { return }
+    guard let kept = keep(asked) else { return clear() }
+    if kept != asked {
+      text.selection = TerminalRange(
+        from: text.position(line: kept.startLine, column: Int(kept.startColumn)), to: range.to)
+    }
   }
 
   /** The Selection as the terminal copies it: its cells, both ends included. */
@@ -359,16 +378,30 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
 
   /** Offers Copy again once the lines stop, as iOS does after text scrolls, if it is in view. */
   func rest() {
-    guard let selection = text.selection, let host, dragging == nil, anchor == nil else { return }
-    let shown = text.selectionRects(for: selection).contains {
-      text.convert($0.rect, to: host).intersects(visible())
-    }
-    if shown { showMenu() }
+    guard dragging == nil, anchor == nil, inView() else { return }
+    showMenu()
   }
 
-  /** Keeps the edit menu by the Selection as the lines slide under it. */
+  /** Puts the edit menu away as the person moves the lines, as iOS text does while it scrolls. */
+  func moving() {
+    if menuShown { menu.dismissMenu() }
+  }
+
+  /**
+   * Keeps the edit menu by the Selection as the lines move under it, and puts it away while the
+   * Selection is out of view: it comes back once the lines stop with it in view.
+   */
   func follow() {
-    if menuShown, text.selection != nil { menu.updateVisibleMenuPosition(animated: false) }
+    guard menuShown, pasteTarget == nil, text.selection != nil else { return }
+    if inView() { menu.updateVisibleMenuPosition(animated: false) } else { menu.dismissMenu() }
+  }
+
+  /** Whether any of the Selection shows between the bars. */
+  private func inView() -> Bool {
+    guard let selection = text.selection, let host else { return false }
+    return text.selectionRects(for: selection).contains {
+      text.convert($0.rect, to: host).intersects(visible())
+    }
   }
 
   private func showMenu() {

@@ -290,6 +290,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     selection.select = { line, column, clicks -> terminal?.select(line, column, clicks) }
     selection.keep = { selected -> terminal?.keep(selected) }
     selection.link = { line, column -> terminal?.link(line, column) }
+    selection.onChange = { terminal?.selectionChanged() }
     selection.onOpenLink = { address -> onOpenLink(mapOf("url" to address)) }
     selection.onCopy = { copied -> terminal?.copy(copied) }
     selection.onPaste = { paste() }

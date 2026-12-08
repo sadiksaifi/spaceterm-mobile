@@ -201,6 +201,7 @@ final class TerminalView: ExpoView {
     }
     selection.keep = { [weak self] selected in self?.terminal?.keep(selection: selected) }
     selection.link = { [weak self] line, column in self?.terminal?.link(line: line, column: column) }
+    selection.onChange = { [weak self] in self?.terminal?.selectionChanged() }
     selection.onOpenLink = { [weak self] address in self?.onOpenLink(["url": address]) }
     selection.onAutoscroll = { [weak self] points in self?.scroll.nudge(by: points) }
     // Below the bars that float over the lines, where a drag scrolls near the edges.

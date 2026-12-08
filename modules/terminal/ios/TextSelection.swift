@@ -23,6 +23,8 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   var keep: ((TerminalSelection) -> TerminalSelection?)?
   /** The web address a cell links to, if any. */
   var link: ((UInt64, UInt16) -> String?)?
+  /** The person starts moving an end of the Selection. */
+  var onChange: (() -> Void)?
   /** Open Link, with what the edit menu calls it. */
   var onOpenLink: ((String) -> Void)?
   var openLinkTitle = ""
@@ -282,6 +284,7 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
       menu.dismissMenu()
       // The Selection is the person's own now, not what the touch was on.
       touched = nil
+      onChange?()
       let point = pan.location(in: text)
       loupe = UITextLoupeSession.begin(at: point, fromSelectionWidgetView: nil, in: text)
       startAutoscroll(at: pan.location(in: host))

@@ -779,6 +779,17 @@ impl Reading {
         }
     }
 
+    /// The person made another Selection or moved an end of this one: a copy that waits for rows
+    /// of the one before copies nothing, as on Desktop, and its rows are no longer asked for.
+    pub(crate) fn selected(&mut self) {
+        if std::mem::take(&mut self.copying) {
+            self.scrollback.select(None);
+            if self.scrollback.copy_settled() {
+                self.scrollback.take_settled_copy();
+            }
+        }
+    }
+
     /// The channel's connection ended. A copy that waited for rows fails with it, and the pages
     /// still asked for settle as their answers come without counting as refused, so the next
     /// connection asks for their rows again. Cached rows stay for a reconnect to the same Session.
@@ -1904,6 +1915,28 @@ mod tests {
             copy = settle(&mut reading, request, wrapped, &mut asked);
         }
         assert_eq!(copied(copy).map(|copy| copy.len()), Some(18_000 * 10 + 4));
+    }
+
+    #[test]
+    fn a_copy_waiting_for_rows_copies_nothing_once_the_person_selects_again() {
+        let line = TerminalSelection {
+            epoch: 1,
+            start_line: 3000,
+            start_column: 0,
+            end_line: 5000,
+            end_column: 3,
+        };
+        let history: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
+        assert!(reading.copy(line).is_none());
+        reading.selected();
+        assert!(answer(&mut reading, Some(history)).is_none());
+        // Its rows are no longer asked for.
+        assert!(reading.requests().is_empty());
+
+        // A copy made after it copies as ever.
+        assert!(reading.copy(line).is_none());
+        assert!(copied(answer(&mut reading, Some(history))).is_some());
     }
 
     #[test]

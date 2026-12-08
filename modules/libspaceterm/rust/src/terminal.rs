@@ -398,12 +398,21 @@ impl PaneTerminal {
 
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
     /// double or triple click selects them on Desktop. `None` where the screen carries no text.
+    /// The platform's every new Selection starts here, which ends a copy still waiting for rows
+    /// of the one before: it copies nothing, as on Desktop.
     pub fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
+        self.shared.inbox.push(Event::Selected);
         let mut view = self.shared.lock();
         let window = view.window.clone()?;
         view.kept = Some(window.clone());
         drop(view);
         window.select(line, column, clicks)
+    }
+
+    /// The person starts moving an end of the platform's Selection, as by its handle: a copy still
+    /// waiting for rows of it copies nothing, as on Desktop.
+    pub fn selection_changed(&self) {
+        self.shared.inbox.push(Event::Selected);
     }
 
     /// `selection`, which the platform holds, as it stands on the latest screen: `None` once its
@@ -1096,6 +1105,8 @@ enum Event {
     Scroll,
     /// The platform copies: see `View::copy`.
     Copy,
+    /// The person changed the platform's Selection: see `PaneTerminal::selection_changed`.
+    Selected,
     /// Terminal Find's query changed: see `View::find`.
     Find,
     FindStep(FindStep),
@@ -1584,6 +1595,10 @@ fn live(
                     }
                     copied(shared, copy);
                 }
+                continue;
+            }
+            Some(Event::Selected) => {
+                reading.selected();
                 continue;
             }
             Some(Event::Touched) => {

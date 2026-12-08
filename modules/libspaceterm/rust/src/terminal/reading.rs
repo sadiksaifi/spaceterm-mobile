@@ -31,6 +31,14 @@ use std::time::Instant;
 /// The most wheel steps one message carries: the Machine refuses more.
 const MAX_WHEEL_STEPS: i32 = 100;
 
+/// The most bytes of HTML a copy may build, and about the most a cell takes in it: a cell whose
+/// style differs from the one before takes a styled element of its own. A Selection of more cells
+/// copies its text alone, so how styled the output is never decides how much a copy holds. Its
+/// text is bounded by the history the Machine keeps, and each platform's clipboard takes what it
+/// can: Android falls back to the text alone, and refuses text past its own limit.
+const HTML_BUDGET: u64 = 4 << 20;
+const HTML_CELL_BYTES: u64 = 400;
+
 /// The characters a word stops at, as Desktop's double click stops at them.
 const WORD_BOUNDARIES: [char; 20] = [
     '\0', ' ', '\t', '\'', '"', '│', '`', '|', ':', ';', ',', '(', ')', '[', ']', '{', '}', '<',
@@ -752,7 +760,19 @@ impl Reading {
         if !self.scrollback.select(Some(selected)) && !self.scrollback.selection_present() {
             return None;
         }
-        let outcome = self.scrollback.copy(SelectionCopyOptions::default());
+        let columns = self
+            .frame
+            .as_ref()
+            .map_or(0, |frame| u64::from(frame.geometry.columns));
+        let cells = (selection.end_line.saturating_sub(start.0) * columns
+            + u64::from(selection.end_column)
+            + 1)
+        .saturating_sub(u64::from(start.1));
+        let options = SelectionCopyOptions {
+            include_html: cells.saturating_mul(HTML_CELL_BYTES) <= HTML_BUDGET,
+            ..SelectionCopyOptions::default()
+        };
+        let outcome = self.scrollback.copy(options);
         self.settle(outcome)
     }
 
@@ -1915,6 +1935,28 @@ mod tests {
             copy = settle(&mut reading, request, wrapped, &mut asked);
         }
         assert_eq!(copied(copy).map(|copy| copy.len()), Some(18_000 * 10 + 4));
+    }
+
+    #[test]
+    fn a_copy_too_large_for_its_html_copies_its_text_alone() {
+        let history: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let html = |copy: Option<Copied>| match copy {
+            Some(Copied::Text(copy)) => copy.html.is_some(),
+            _ => panic!("nothing was copied"),
+        };
+        let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
+        answer(&mut reading, Some(history));
+        let mut line = TerminalSelection {
+            epoch: 1,
+            start_line: 4990,
+            start_column: 0,
+            end_line: 5000,
+            end_column: 3,
+        };
+        assert!(html(reading.copy(line)));
+        line.start_line = 3000;
+        assert!(reading.copy(line).is_none());
+        assert!(!html(answer(&mut reading, Some(history))));
     }
 
     #[test]

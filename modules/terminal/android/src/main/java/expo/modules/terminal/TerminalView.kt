@@ -478,6 +478,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    * little room left, is refused rather than taken.
    */
   private fun put(clip: ClipData): Boolean {
+    // A clip holds at least a byte for each of its characters, so one with more than the room is
+    // refused before it is written out whole.
+    val characters = (0 until clip.itemCount).sumOf { index ->
+      val item = clip.getItemAt(index)
+      (item.text?.length ?: 0).toLong() + (item.htmlText?.length ?: 0)
+    }
+    if (characters > CLIP_LIMIT) return false
     val parcel = Parcel.obtain()
     val size = try {
       clip.writeToParcel(parcel, 0)

@@ -38,11 +38,17 @@ import uniffi.spaceterm_mobile.TerminalSelection
  * does on Desktop while a program tracks the mouse.
  *
  * It draws over `canvas`'s lines, in their coordinates, and keeps the Selection on its lines as
- * they move, until they are numbered anew.
+ * they move, until they are numbered anew or the terminal no longer keeps it, as once `clear`
+ * erases its text.
  */
 class TextSelection(private val canvas: TerminalCanvas) {
   /** The word, or with 3 clicks the line, at a cell, by Desktop's rules. */
   var select: ((ULong, UShort, UByte) -> TerminalSelection?)? = null
+  /**
+   * The Selection as it stands on the latest screen, by the terminal's rules: `null` once its text
+   * or its lines went.
+   */
+  var keep: ((TerminalSelection) -> TerminalSelection?)? = null
   /** The web address a cell links to, if any. */
   var link: ((ULong, UShort) -> String?)? = null
   /** Open Link, with what the toolbar calls it. */
@@ -137,7 +143,10 @@ class TextSelection(private val canvas: TerminalCanvas) {
 
   private enum class End { START, END }
 
-  /** Takes the screen's lines. A Selection of lines numbered anew goes. */
+  /**
+   * Takes the screen's lines. A Selection of lines numbered anew goes, as does one the terminal no
+   * longer keeps.
+   */
   fun show(screen: TerminalScreen?) {
     if (screen == null) {
       epoch = null
@@ -152,8 +161,18 @@ class TextSelection(private val canvas: TerminalCanvas) {
     lines = min(screen.place.oldest.toLong(), last)..last
     drawn = screen.first.toLong()..(screen.first.toLong() + max(1, screen.lines.size) - 1)
     cursor = screen.cursor?.let { Spot(it.line.toLong(), it.column.toInt()) }
+    keepSelection()
     canvas.invalidate()
     follow()
+  }
+
+  /** Keeps the Selection as the terminal keeps it, which may start it further on or end it. */
+  private fun keepSelection() {
+    val range = selection ?: return
+    val keep = keep ?: return
+    val asked = copied ?: return
+    val kept = keep(asked) ?: return clear()
+    if (kept != asked) selection = Span(Spot(kept.startLine.toLong(), kept.startColumn.toInt()), range.to)
   }
 
   /** Clears the Selection. */

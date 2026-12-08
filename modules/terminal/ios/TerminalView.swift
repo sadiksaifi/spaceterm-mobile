@@ -178,7 +178,10 @@ final class TerminalView: ExpoView {
       scroller.trailingAnchor.constraint(equalTo: canvas.trailingAnchor),
     ])
     scroll.rowHeight = canvas.rowHeight
-    scroll.onTop = { [weak self] top in self?.canvas.scroll(to: top) }
+    scroll.onTop = { [weak self] top in
+      self?.canvas.scroll(to: top)
+      self?.selection.follow()
+    }
     scroll.onLine = { [weak self] line, serial in self?.terminal?.scroll(line: line, serial: serial) }
     scroll.attach(to: self)
     // In the scroll view's content, so a Selection moves with the lines.
@@ -186,10 +189,14 @@ final class TerminalView: ExpoView {
     scroll.onContent = { [weak self] base in self?.placeText(base: base) }
     scroll.onRest = { [weak self] in self?.selection.rest() }
     // Moving the lines takes down the keyboard Find's query has, as in a find on a page.
-    scroll.onDrag = { [weak self] in _ = self?.findBar.field.resignFirstResponder() }
+    scroll.onDrag = { [weak self] in
+      _ = self?.findBar.field.resignFirstResponder()
+      self?.selection.moving()
+    }
     selection.select = { [weak self] line, column, clicks in
       self?.terminal?.select(line: line, column: column, clicks: clicks)
     }
+    selection.keep = { [weak self] selected in self?.terminal?.keep(selection: selected) }
     selection.link = { [weak self] line, column in self?.terminal?.link(line: line, column: column) }
     selection.onOpenLink = { [weak self] address in self?.onOpenLink(["url": address]) }
     selection.onAutoscroll = { [weak self] points in self?.scroll.nudge(by: points) }

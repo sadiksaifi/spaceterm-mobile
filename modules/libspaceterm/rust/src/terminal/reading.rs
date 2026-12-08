@@ -25,6 +25,7 @@ use spaceterm_terminal_client::snapshot::{
     CellSnapshot, CursorSnapshot, HistorySnapshot, PresentationGeneration, RowSnapshot,
     ScreenSizeSnapshot, ScreenSnapshot, ScreenState,
 };
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -119,6 +120,8 @@ pub struct TerminalSelection {
 #[derive(Clone)]
 pub(crate) struct Window {
     epoch: u64,
+    /// The lines a Selection may cover: back as far as a copy reads, through the screen's last.
+    reach: Range<u64>,
     first: u64,
     columns: u16,
     rows: Arc<[RowSnapshot<Hyperlink>]>,
@@ -141,6 +144,70 @@ impl Window {
             .get(usize::try_from(line.checked_sub(self.first)?).ok()?)?;
         let link = row.get(usize::from(column))?.hyperlink.as_deref()?;
         links::address(link).map(str::to_owned)
+    }
+
+    /// `selection` as it stands on these rows, from `previous`, the rows it last stood on. As on
+    /// Desktop, it goes once its last line is out of reach or the lines are numbered anew, and it
+    /// starts no further back than a copy reads. It goes too once text it covered changed, as when
+    /// `clear` erases it: rows that held no text there, as rows yet to come, change nothing.
+    pub(crate) fn keep(
+        &self,
+        previous: Option<&Window>,
+        selection: TerminalSelection,
+    ) -> Option<TerminalSelection> {
+        if selection.epoch != self.epoch
+            || !self.reach.contains(&selection.end_line)
+            || selection.start_column >= self.columns
+            || selection.end_column >= self.columns
+        {
+            return None;
+        }
+        if previous.is_some_and(|previous| self.rewritten(previous, &selection)) {
+            return None;
+        }
+        if selection.start_line < self.reach.start {
+            return Some(TerminalSelection {
+                start_line: self.reach.start,
+                start_column: 0,
+                ..selection
+            });
+        }
+        Some(selection)
+    }
+
+    /// Whether text `selection` covered in `previous`'s rows is not what these rows hold.
+    fn rewritten(&self, previous: &Window, selection: &TerminalSelection) -> bool {
+        if previous.epoch != self.epoch {
+            return false;
+        }
+        let carried = |window: &Window| window.first..window.first + window.rows.len() as u64;
+        let (before, after) = (carried(previous), carried(self));
+        let first = selection.start_line.max(before.start).max(after.start);
+        let end = (selection.end_line + 1).min(before.end).min(after.end);
+        (first..end).any(|line| {
+            let held = previous.text(line, selection);
+            held.iter().any(|text| !text.trim().is_empty()) && held != self.text(line, selection)
+        })
+    }
+
+    /// The text of each cell `selection` covers on line `line`, which these rows carry.
+    fn text(&self, line: u64, selection: &TerminalSelection) -> Vec<&str> {
+        let row = &self.rows[usize::try_from(line - self.first).unwrap_or(0)];
+        let from = if line == selection.start_line {
+            usize::from(selection.start_column)
+        } else {
+            0
+        };
+        let to = if line == selection.end_line {
+            usize::from(selection.end_column) + 1
+        } else {
+            row.len()
+        };
+        row.get(from.min(row.len())..to.min(row.len()))
+            .unwrap_or_default()
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect()
     }
 
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
@@ -902,6 +969,7 @@ impl Reading {
         self.scrollback.scroll_to(top - oldest);
         let window = Window {
             epoch: history.epoch,
+            reach: floor..history.total + height,
             first,
             columns,
             wrapped: rows.iter().map(|(_, wrapped)| *wrapped).collect(),
@@ -1387,6 +1455,75 @@ mod tests {
 
         let copy = reading.copy(selection((5000, 0), (5001, 6))).unwrap();
         assert_eq!(&*copy.plain_text, "ls ~/a.txt -l x/y");
+    }
+
+    #[test]
+    fn a_selection_goes_once_its_text_is_erased_or_its_lines_go() {
+        let rows = || vec![row(0, "keep me", false), row(1, "and me", false)];
+        let mut reading = reading_with(Modes::default(), rows());
+        let (_, shown) = reading.present(&theme()).unwrap();
+        let word = TerminalSelection {
+            epoch: 1,
+            start_line: 5000,
+            start_column: 0,
+            end_line: 5000,
+            end_column: 3,
+        };
+        assert_eq!(shown.keep(Some(&shown), word), Some(word));
+
+        // Another line's text changing leaves it.
+        frame(
+            &mut reading,
+            1,
+            Modes::default(),
+            vec![row(0, "keep me", false), row(1, "or not", false)],
+        );
+        let (_, changed) = reading.present(&theme()).unwrap();
+        assert_eq!(changed.keep(Some(&shown), word), Some(word));
+
+        // Erased, as `clear` erases the screen, it goes.
+        frame(&mut reading, 1, Modes::default(), Vec::new());
+        let (_, cleared) = reading.present(&theme()).unwrap();
+        assert_eq!(cleared.keep(Some(&changed), word), None);
+        // Cells that held no text, as rows yet to come, change nothing.
+        assert_eq!(changed.keep(Some(&cleared), word), Some(word));
+
+        // Lines numbered anew, or past the screen's last, are not its own.
+        let renumbered = TerminalSelection { epoch: 2, ..word };
+        assert_eq!(changed.keep(None, renumbered), None);
+        let below = TerminalSelection {
+            start_line: 5004,
+            end_line: 5004,
+            ..word
+        };
+        assert_eq!(changed.keep(None, below), None);
+
+        // History it covered that went takes its start with it.
+        let history = History {
+            epoch: 1,
+            oldest: 4990,
+            total: 5000,
+        };
+        frame_at(
+            &mut reading,
+            history,
+            4,
+            Modes::default(),
+            rows(),
+            Cursor::default(),
+        );
+        let (_, trimmed) = reading.present(&theme()).unwrap();
+        let long = TerminalSelection {
+            start_line: 4980,
+            start_column: 4,
+            ..word
+        };
+        let start = TerminalSelection {
+            start_line: 4990,
+            start_column: 0,
+            ..word
+        };
+        assert_eq!(trimmed.keep(None, long), Some(start));
     }
 
     /// A line of history's text, and whether it wraps onto the next.

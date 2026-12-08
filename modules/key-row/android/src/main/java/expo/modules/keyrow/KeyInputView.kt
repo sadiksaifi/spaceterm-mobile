@@ -481,8 +481,8 @@ class KeyInputView(context: Context) : View(context), RowActions {
   }
 
   /**
-   * Types what is on the clipboard, as Meta-V does, also while the keyboard is down, as from the
-   * terminal's toolbar or the More menu.
+   * Types what is on the clipboard, as Control-Alt-V does, also while the keyboard is down, as from
+   * the terminal's toolbar or the More menu.
    */
   fun paste() {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -777,13 +777,13 @@ class KeyInputView(context: Context) : View(context), RowActions {
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
     if (!active || !hasFocus()) return super.onKeyDown(keyCode, event)
-    // Meta-V pastes, as Command-V does on iOS, where the system leaves it to apps; Control-V is
-    // the terminal's. Meta keeps the system's other shortcuts.
-    if (keyCode == KeyEvent.KEYCODE_PASTE || event.isMetaPressed && keyCode == KeyEvent.KEYCODE_V) {
+    // Control-Alt-V pastes, as in Termux: the system keeps every Meta combination, so Meta-V never
+    // comes, and Control-V and Control-Shift-V are the program's.
+    val pastes = keyCode == KeyEvent.KEYCODE_V && event.isCtrlPressed && event.isAltPressed && !event.isShiftPressed
+    if (keyCode == KeyEvent.KEYCODE_PASTE || pastes) {
       paste()
       return true
     }
-    if (event.isMetaPressed) return super.onKeyDown(keyCode, event)
     val held = Modifiers(control = event.isCtrlPressed, option = event.isAltPressed, shift = event.isShiftPressed)
     // A keyboard's Delete takes back text still being composed before it reaches the terminal.
     if (keyCode == KeyEvent.KEYCODE_DEL && held == Modifiers(false, false, false) && connections.any { it.deleteComposing() }) {

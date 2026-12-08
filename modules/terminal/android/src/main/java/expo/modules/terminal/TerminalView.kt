@@ -571,11 +571,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 
   /**
-   * Pastes the clipboard's text as Meta-V does, asking first for a paste that could run commands,
-   * also while the keyboard is down. One asked for from another window, as the More menu, waits
-   * for the terminal's window to have the focus again, as the menu goes: until then the Pane has
-   * none to paste in. Only for that long, though: the clipboard may hold something else by the
-   * time the window has the focus again from anywhere else.
+   * Pastes the clipboard's text as Control-Alt-V does, asking first for a paste that could run
+   * commands, also while the keyboard is down. One asked for from another window, as the More
+   * menu, waits for the terminal's window to have the focus again, as the menu goes: until then
+   * the Pane has none to paste in. Only for that long, though: the clipboard may hold something
+   * else by the time the window has the focus again from anywhere else.
    */
   fun paste() {
     if (hasWindowFocus()) return input.paste()

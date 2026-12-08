@@ -816,6 +816,14 @@ impl Reading {
             page.and_then(|page| scrollback::decode_page(request, page, columns, links::resolve));
         self.scrollback.page(request, decoded);
         self.pages += 1;
+        // A page that starts later than asked moves the oldest line on before a frame tells it,
+        // and lines are read from the oldest the Scrollback keeps.
+        let cached = self.scrollback.accessibility_view().history;
+        if let (Some(frame), Some(cached)) = (self.frame.as_mut(), cached)
+            && cached.epoch == frame.history.epoch
+        {
+            frame.history.oldest = frame.history.oldest.max(cached.oldest);
+        }
     }
 
     /// The lines to draw in `theme`: the view's, and a screen's worth above and below it, with
@@ -1043,6 +1051,10 @@ impl Reading {
         let mut joined = None;
         'read: while start > floor {
             let (from, shown) = self.rows_from(start.saturating_sub(self.height()).max(floor))?;
+            // Rows that start no higher would read nothing new.
+            if from >= start {
+                break;
+            }
             for line in (from..start).rev() {
                 let index = usize::try_from(line - from).ok()?;
                 let state = &shown.screen.state;
@@ -1814,6 +1826,37 @@ mod tests {
             copy = reading.copied();
         }
         assert_eq!(copied(copy).map(|copy| copy.len()), Some(18_000 * 10 + 4));
+    }
+
+    #[test]
+    fn a_page_that_starts_later_than_asked_moves_the_oldest_line_before_the_next_frame() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
+            assert!(reading.scroll(4000, 1));
+            let mut requests = reading.requests();
+            let request = requests.remove(0);
+            // The Machine discarded the rows before its answer's start meanwhile.
+            let start = request.start + 50;
+            let page = Page {
+                epoch: request.epoch,
+                start,
+                rows: (0..request.rows - 50)
+                    .map(|index| row(index, "aaaaaaaaaa", true))
+                    .collect(),
+                styles: Vec::new(),
+                links: Vec::new(),
+            };
+            reading.page(request, Some(page));
+            let (screen, _) = reading.present(&theme()).unwrap();
+            done.send((screen.place.oldest, screen.place.top, start))
+                .unwrap();
+        });
+        let (oldest, top, start) = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("presenting stopped making progress");
+        assert_eq!(oldest, start);
+        assert!(top >= oldest);
     }
 
     #[test]

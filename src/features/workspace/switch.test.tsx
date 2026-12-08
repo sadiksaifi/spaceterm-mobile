@@ -523,13 +523,25 @@ it("keeps a closed Pane's screen on its way out, never the canvas in its place",
   const machine = fakeClient();
   await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
   mockDrawn.length = 0;
-  await act(async () => machine.publish("connected", [tab("ta", "a2", "a3")]));
+  await act(async () => machine.publish("connected", [tab("ta", "a2")]));
 
   expect(mockDrawn.filter((each) => each.startsWith("canvas"))).toEqual([]);
   expect(mockDrawn.at(-1)).toBe("pane a1 under undefined");
 
   await nextFrame();
   expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+});
+
+it("puts the next Pane's screen in place of a closed Pane's, never the canvas", async () => {
+  const machine = fakeClient();
+  await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+  await act(async () => machine.publish("connected", [tab("ta", "a1", "a2", "a3")]));
+  mockDrawn.length = 0;
+  await act(async () => machine.publish("connected", [tab("ta", "a2", "a3")]));
+
+  expect(mockDrawn.filter((each) => each.startsWith("canvas"))).toEqual([]);
+  await nextFrame();
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/a2`);
 });
 
 describe("a Workspace left zoomed into a Pane", () => {

@@ -33,7 +33,7 @@ import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
 import { workspaceView, type WorkspaceView } from "./model";
-import { settledView, shownView } from "./saved-view";
+import { followedView, settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
 import { readAhead, usePanePreviews, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
@@ -488,8 +488,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const showingNow = useRef<ShownPane | null | undefined>(undefined);
   // Whether the Workspace route is on top: not under Settings, a New Worktree, or another screen.
   const focused = useIsFocused();
+  // The Tabs last listed while the Workspace was on top and connected, and the list before them. A
+  // Tab or zoomed Pane that has gone from it, as by a close, gives way to the one after it in that
+  // list, else the one before it.
+  const [seenTabs, setSeenTabs] = useState<{
+    key: string;
+    tabs: readonly Tab[];
+    before: readonly Tab[];
+  } | null>(null);
+  const tabsBefore =
+    seenTabs?.key !== key
+      ? workspace.tabs
+      : seenTabs.tabs !== workspace.tabs
+        ? seenTabs.tabs
+        : seenTabs.before;
+  if (connected && focused && (seenTabs?.key !== key || seenTabs.tabs !== workspace.tabs)) {
+    setSeenTabs({ key, tabs: workspace.tabs, before: tabsBefore });
+  }
+  const followed = (view: typeof saved) => followedView(view, tabsBefore, workspace.tabs);
   // What the Workspace shows. The commands below read the same view of the Tabs.
-  const shown = shownView(saved, workspace.tabs);
+  const shown = shownView(followed(saved), workspace.tabs);
   const tab = shown.tab;
   // A pending split ends once its canvas is gone: its Tab closed, was left, or has one Pane, or the
   // Machine is no longer connected.
@@ -502,7 +520,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // this render may have changed.
   const shownNow = () => {
     const saved = views.get(machineId, workspaceId);
-    return shownView(saved, workspace.tabs);
+    return shownView(followed(saved), workspace.tabs);
   };
   // What the Workspace shows at this moment: the Tab saved as selected now, and the Pane screen
   // on top now. `null` under a sheet, until it has gone all the way down, or a screen, or the
@@ -580,7 +598,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!connected || !focused) return;
     views.update(machineId, workspaceId, (current) =>
-      settledView(current, shownNow(), workspace.tabs),
+      settledView(followed(current), shownNow(), workspace.tabs),
     );
   });
 

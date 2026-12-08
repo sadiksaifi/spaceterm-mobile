@@ -27,6 +27,42 @@ export function shownView(saved: SavedView, visible: readonly Tab[]): ShownView 
 }
 
 /**
+ * `saved` with a Tab or zoomed Pane that was listed `before` and has gone `after` replaced by its
+ * neighbor in the order `before` listed: the first after it that is still listed, else the last
+ * before it. A closed Tab or Pane so gives way to the one beside it rather than to the first Tab or
+ * to the canvas. Returns `saved` itself when nothing changes.
+ */
+export function followedView(
+  saved: SavedView,
+  before: readonly Tab[],
+  after: readonly Tab[],
+): SavedView {
+  const tab = saved.tab === null ? null : neighbor(saved.tab, before, after);
+  let zoom = saved.zoom;
+  for (const [tabId, paneId] of Object.entries(saved.zoom)) {
+    const was = before.find((each) => each.id === tabId)?.panes;
+    const now = after.find((each) => each.id === tabId)?.panes;
+    if (was === undefined || now === undefined) continue;
+    const next = neighbor(paneId, was, now);
+    if (next !== paneId) zoom = { ...zoom, [tabId]: next };
+  }
+  return tab === saved.tab && zoom === saved.zoom ? saved : { tab: tab ?? saved.tab, zoom };
+}
+
+/**
+ * `id` while `after` lists it, else its neighbor among `after` in the order of `before`, or `id`
+ * itself when `before` did not list it or nothing beside it is left.
+ */
+function neighbor(id: string, before: readonly { id: string }[], after: readonly { id: string }[]) {
+  const listed = (each: { id: string }) => after.some((other) => other.id === each.id);
+  if (after.some((each) => each.id === id)) return id;
+  const at = before.findIndex((each) => each.id === id);
+  if (at === -1) return id;
+  const next = before.slice(at + 1).find(listed) ?? before.slice(0, at).findLast(listed);
+  return next?.id ?? id;
+}
+
+/**
  * `saved` with what the Workspace showed, `shown`, and without what no longer exists among all of
  * its `tabs`: a Tab that has gone, or a zoom into a Tab or Pane that has gone. A Tab left with one
  * Pane loses its zoom too, so a later split shows its canvas. Returns `saved` itself when nothing

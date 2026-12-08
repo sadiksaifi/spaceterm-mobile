@@ -635,14 +635,24 @@ describe("a split from a Tab of one Pane", () => {
   });
 });
 
-describe("the zoomed Pane closing", () => {
+describe("the shown Tab closing", () => {
   it.each([
-    ["two", ["p1", "p2"]],
-    ["three", ["p1", "p2", "p3"]],
-  ])("leaves its Pane screen once for the canvas in a Tab of %s", async (_count, panes) => {
-    const zoomed = panes.at(-1)!;
-    const machine = await open([tab("t", ...panes)], { tab: "t", zoom: { t: zoomed } });
-    await act(async () => machine.publish([tab("t", ...panes.slice(0, -1))]));
+    ["after it", "t2", "t3"],
+    ["before it, when it was the last", "t3", "t2"],
+  ])("shows the Tab %s", async (_where, closed, next) => {
+    const tabs = [tab("t1", "a1"), tab("t2", "b1"), tab("t3", "c1")];
+    const machine = await open(tabs, { tab: closed, zoom: {} });
+    await act(async () => machine.publish(tabs.filter((each) => each.id !== closed)));
+    await settle();
+
+    expect(session.tab?.id).toBe(next);
+  });
+});
+
+describe("the zoomed Pane closing", () => {
+  it("leaves its Pane screen once for the Tab's last Pane on its own", async () => {
+    const machine = await open([tab("t", "p1", "p2")], { tab: "t", zoom: { t: "p2" } });
+    await act(async () => machine.publish([tab("t", "p1")]));
     await settle();
 
     expect(mockNavigation.dispatch).toHaveBeenCalledTimes(1);
@@ -654,6 +664,18 @@ describe("the zoomed Pane closing", () => {
     });
     expect(mockNavigation.goBack).not.toHaveBeenCalled();
     expect(session.tab?.id).toBe("t");
+  });
+
+  it.each([
+    ["after it", "p2", "p3"],
+    ["before it, when it was the last", "p3", "p2"],
+  ])("zooms into the Pane %s", async (_where, closed, next) => {
+    const panes = ["p1", "p2", "p3"];
+    const machine = await open([tab("t", ...panes)], { tab: "t", zoom: { t: closed } });
+    await act(async () => machine.publish([tab("t", ...panes.filter((each) => each !== closed))]));
+    await settle();
+
+    expect(session.zoomed?.id).toBe(next);
   });
 
   it("takes away a Pane screen whose Pane closed before it came on top", async () => {

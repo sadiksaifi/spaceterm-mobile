@@ -31,6 +31,12 @@ use std::time::Instant;
 /// The most wheel steps one message carries: the Machine refuses more.
 const MAX_WHEEL_STEPS: i32 = 100;
 
+/// The characters a word stops at, as Desktop's double click stops at them.
+const WORD_BOUNDARIES: [char; 20] = [
+    '\0', ' ', '\t', '\'', '"', '│', '`', '|', ':', ';', ',', '(', ')', '[', ']', '{', '}', '<',
+    '>', '$',
+];
+
 /// The lines to draw, `columns` wide, from line `first`: a window around the view. Lines count
 /// within one history epoch, oldest first, and the screen's rows follow its history.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -122,6 +128,9 @@ pub(crate) struct Window {
     /// the last below the last row of the one that runs on past that, in rows this device holds.
     above: Option<(u64, u16)>,
     below: Option<(u64, u16)>,
+    /// The same for the word that runs on past the first cell and the one past the last.
+    word_above: Option<(u64, u16)>,
+    word_below: Option<(u64, u16)>,
 }
 
 impl Window {
@@ -136,7 +145,7 @@ impl Window {
 
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
     /// double or triple click selects them on Desktop: by Desktop's own rules, over these rows. A
-    /// line runs on past them as far as this device holds its rows, as on Desktop.
+    /// word or a line runs on past them as far as this device holds its rows, as on Desktop.
     pub(crate) fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
         let row = usize::try_from(line.checked_sub(self.first)?).ok()?;
         if row >= self.rows.len() || column >= self.columns {
@@ -193,6 +202,22 @@ impl Window {
             {
                 end = below;
             }
+        } else {
+            let last = self.first + u64::from(rows) - 1;
+            let ends = |column: u16| {
+                self.rows.last().is_some_and(|cells| {
+                    cells
+                        .iter()
+                        .skip(usize::from(column) + 1)
+                        .all(|cell| cell.spacer_tail)
+                })
+            };
+            if let Some(above) = self.word_above.filter(|_| start == (self.first, 0)) {
+                start = above;
+            }
+            if let Some(below) = self.word_below.filter(|_| end.0 == last && ends(end.1)) {
+                end = below;
+            }
         }
         Some(TerminalSelection {
             epoch: selected.epoch,
@@ -204,14 +229,62 @@ impl Window {
     }
 }
 
-/// Rows `start` up to `end` of one logical line, each wrapped onto the next, with the first cell
-/// of text among them, or the last when the run goes down, as found under `stamp`.
+/// Rows `start` up to `end` that `reach` runs through, each wrapped onto the next, with the first
+/// cell of text among them, or the last when the run goes down, as found under `stamp`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Run {
+    reach: Reach,
     stamp: Stamp,
     start: u64,
     end: u64,
     text: Option<(u64, u16)>,
+}
+
+/// What runs on past the rows a screen carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// A logical line.
+    Line,
+    /// A word: cells of text that are all word boundaries, or none of them.
+    Word { boundary: bool },
+}
+
+impl Reach {
+    /// The word that cell `cell` is in, `None` without text.
+    fn word(cell: &CellSnapshot<Hyperlink>) -> Option<Self> {
+        let text = cell.text.as_str();
+        (!cell.spacer_tail && text != " ").then(|| Self::Word {
+            boundary: text
+                .chars()
+                .next()
+                .is_some_and(|first| WORD_BOUNDARIES.contains(&first)),
+        })
+    }
+
+    /// Where this runs in `row`, entered from its end or, going `down`, from its start: the first
+    /// or the last cell of text it takes there, and whether it takes the whole row, so it may run
+    /// on into the next.
+    fn within(self, row: &RowSnapshot<Hyperlink>, down: bool) -> (Option<u16>, bool) {
+        if self == Self::Line {
+            return (text_column(row, down), true);
+        }
+        let mut cells = row.iter().enumerate().filter(|(_, cell)| !cell.spacer_tail);
+        let take = |cells: &mut dyn Iterator<Item = (usize, &CellSnapshot<Hyperlink>)>| {
+            let mut taken = None;
+            for (column, cell) in cells {
+                if Self::word(cell) != Some(self) {
+                    return (taken, false);
+                }
+                taken = u16::try_from(column).ok();
+            }
+            (taken, true)
+        };
+        if down {
+            take(&mut cells)
+        } else {
+            take(&mut cells.rev())
+        }
+    }
 }
 
 /// What the rows a run went through were read from: a run found under another may have changed.
@@ -348,10 +421,12 @@ pub(crate) struct Reading {
     /// The frames and pages taken, each of which may change the rows a `Run` went through.
     frames: u64,
     pages: u64,
-    /// The runs last found above a screen's lines and below them, which the next screen's lines
-    /// mostly share as the view moves through a long line.
+    /// The runs of a line and of a word last found above a screen's lines and below them, which
+    /// the next screen's lines mostly share as the view moves through a long line.
     up: Option<Run>,
     down: Option<Run>,
+    word_up: Option<Run>,
+    word_down: Option<Run>,
 }
 
 /// A screen with predictions drawn over it, and what it was drawn from.
@@ -807,12 +882,22 @@ impl Reading {
             frames: self.frames,
         };
         // The rows above the screen's lines are history, which a frame changes only as it moves.
-        let above = self.above(first, floor, Stamp { frames: 0, ..stamp });
+        let history_stamp = Stamp { frames: 0, ..stamp };
+        let above = self.above(first, floor, history_stamp, Reach::Line);
         let below = rows
             .last()
             .is_some_and(|(_, wrapped)| *wrapped)
-            .then(|| self.below(end - 1, end, stamp))
+            .then(|| self.below(end - 1, end, stamp, Reach::Line))
             .flatten();
+        // A word runs on past the screen's lines only where its line does.
+        let word_above = above
+            .and(rows.first())
+            .and_then(|(row, _)| Reach::word(row.first()?))
+            .and_then(|reach| self.above(first, floor, history_stamp, reach));
+        let word_below = below
+            .and(rows.last())
+            .and_then(|(row, _)| Reach::word(row.iter().rfind(|cell| !cell.spacer_tail)?))
+            .and_then(|reach| self.below(end - 1, end, stamp, reach));
         // Back to the view.
         self.scrollback.scroll_to(top - oldest);
         let window = Window {
@@ -824,6 +909,8 @@ impl Reading {
             cursor: screen.cursor,
             above,
             below,
+            word_above,
+            word_below,
         };
         let screen = TerminalScreen {
             columns,
@@ -848,11 +935,14 @@ impl Reading {
         Some((screen, window))
     }
 
-    /// The first cell of text of the logical line that runs on above line `first`, back to line
-    /// `floor`, among the rows this device holds. Rows it does not hold end the line, as on
-    /// Desktop. A line's rows above the screen take one read, wherever in it the view goes next.
-    fn above(&mut self, first: u64, floor: u64, stamp: Stamp) -> Option<(u64, u16)> {
-        let known = self.up.filter(|run| run.stamp == stamp);
+    /// The first cell of text of the logical line or word, as `reach` tells, that runs on above
+    /// line `first`, back to line `floor`, among the rows this device holds. Rows it does not hold
+    /// end it, as on Desktop. Its rows above the screen take one read, wherever in it the view
+    /// goes next.
+    fn above(&mut self, first: u64, floor: u64, stamp: Stamp, reach: Reach) -> Option<(u64, u16)> {
+        let known = self
+            .runs(reach, false)
+            .filter(|run| run.stamp == stamp && run.reach == reach);
         if let Some(run) = known.filter(|run| run.start <= first && first <= run.end) {
             return run.text.filter(|(line, _)| *line < first);
         }
@@ -867,8 +957,13 @@ impl Reading {
                 if !state.row_soft_wrapped.get(index).copied().unwrap_or(false) {
                     break 'read;
                 }
-                if let Some(column) = text_column(state.rows.get(index)?, false) {
+                let (column, whole) = reach.within(state.rows.get(index)?, false);
+                if let Some(column) = column {
                     text = Some((line, column));
+                }
+                // Only rows a word fills join its run: another may run on above one it starts in.
+                if !whole {
+                    break 'read;
                 }
                 start = line;
                 joined = known.filter(|run| run.start <= line && line < run.end);
@@ -884,24 +979,27 @@ impl Reading {
                 ..run
             },
             None => Run {
+                reach,
                 stamp,
                 start,
                 end: first,
                 text,
             },
         };
-        self.up = Some(run);
+        *self.runs(reach, false) = Some(run);
         run.text.filter(|(line, _)| *line < first)
     }
 
-    /// The last cell of text of the logical line that runs on below line `last`, which wraps,
-    /// before line `end`, among the rows this device holds, as `above` finds it above a line.
-    fn below(&mut self, last: u64, end: u64, stamp: Stamp) -> Option<(u64, u16)> {
+    /// The last cell of text of the logical line or word that runs on below line `last`, which
+    /// wraps, before line `end`, among the rows this device holds, as `above` finds it above.
+    fn below(&mut self, last: u64, end: u64, stamp: Stamp, reach: Reach) -> Option<(u64, u16)> {
         let screen_end = self
             .frame
             .as_ref()
             .map(|frame| frame.history.total + u64::from(frame.geometry.rows))?;
-        let known = self.down.filter(|run| run.stamp == stamp);
+        let known = self
+            .runs(reach, true)
+            .filter(|run| run.stamp == stamp && run.reach == reach);
         if let Some(run) = known.filter(|run| run.start <= last && last < run.end) {
             return run.text.filter(|(line, _)| *line > last);
         }
@@ -918,13 +1016,14 @@ impl Reading {
             }
             for line in next..(from + rows).min(screen_end) {
                 let index = usize::try_from(line - from).ok()?;
-                if let Some(column) = text_column(state.rows.get(index)?, true) {
+                let (column, whole) = reach.within(state.rows.get(index)?, true);
+                if let Some(column) = column {
                     text = Some((line, column));
                 }
                 finish = line;
                 joined = known.filter(|run| run.start <= line && line <= run.end);
-                if joined.is_some() || !state.row_soft_wrapped.get(index).copied().unwrap_or(false)
-                {
+                let wrapped = state.row_soft_wrapped.get(index).copied().unwrap_or(false);
+                if joined.is_some() || !whole || !wrapped {
                     break 'read;
                 }
             }
@@ -940,14 +1039,25 @@ impl Reading {
                 ..run
             },
             None => Run {
+                reach,
                 stamp,
                 start: last,
                 end: finish,
                 text,
             },
         };
-        self.down = Some(run);
+        *self.runs(reach, true) = Some(run);
         run.text.filter(|(line, _)| *line > last)
+    }
+
+    /// The run of `reach` last found above a screen's lines or, `down`, below them.
+    fn runs(&mut self, reach: Reach, down: bool) -> &mut Option<Run> {
+        match (reach, down) {
+            (Reach::Line, false) => &mut self.up,
+            (Reach::Line, true) => &mut self.down,
+            (Reach::Word { .. }, false) => &mut self.word_up,
+            (Reach::Word { .. }, true) => &mut self.word_down,
+        }
     }
 
     /// The rows the view shows from line `line` or, from a line on the screen, the screen's own,
@@ -1328,11 +1438,6 @@ mod tests {
         answer(&mut reading, Some(history));
         let (_, window) = reading.present(&theme()).unwrap();
         assert_eq!(window.select(5000, 1, 3), Some(line));
-        // A word stays within the screen's lines.
-        assert_eq!(
-            window.select(4997, 1, 2).map(|word| word.start_line),
-            Some(4996)
-        );
         let copy = reading.copy(line).unwrap();
         assert_eq!(copy.plain_text.len(), 8 + 100 * 10 + 3);
 
@@ -1355,6 +1460,78 @@ mod tests {
                 start_line: 5000,
                 start_column: 0,
                 ..line
+            })
+        );
+    }
+
+    #[test]
+    fn two_taps_take_a_long_word_past_the_screens_lines_as_far_as_its_rows_are_held() {
+        // One word from column 2 of history line 4900 to column 2 of the screen's second row,
+        // wrapped on every row between.
+        let history = |line: u64| match line {
+            4900 => ("x aaaaaaaa", true),
+            4901.. => ("aaaaaaaaaa", true),
+            _ => ("x", false),
+        };
+        let rows = || vec![row(0, "aaaaaaaaaa", true), row(1, "aaa b", false)];
+        let word = TerminalSelection {
+            epoch: 1,
+            start_line: 4900,
+            start_column: 2,
+            end_line: 5001,
+            end_column: 2,
+        };
+        let mut reading = reading_with(Modes::default(), rows());
+        answer(&mut reading, Some(history));
+        let (_, window) = reading.present(&theme()).unwrap();
+        assert_eq!(window.select(4997, 1, 2), Some(word));
+        let copy = reading.copy(word).unwrap();
+        assert_eq!(copy.plain_text.len(), 8 + 100 * 10 + 3);
+        // An ordinary word is the same as ever, as is the one a long line starts with.
+        let single = |line: u64, start: u16, end: u16| TerminalSelection {
+            epoch: 1,
+            start_line: line,
+            start_column: start,
+            end_line: line,
+            end_column: end,
+        };
+        assert_eq!(window.select(5001, 4, 2), Some(single(5001, 4, 4)));
+
+        // From within the word, it runs on below the screen's lines too, wherever the view goes.
+        for top in [4950, 4960, 4940] {
+            assert!(reading.scroll(top, 1));
+            answer(&mut reading, Some(history));
+            let (_, window) = reading.present(&theme()).unwrap();
+            assert_eq!(window.select(top, 5, 2), Some(word));
+        }
+        assert!(reading.scroll(4896, 2));
+        answer(&mut reading, Some(history));
+        let (_, window) = reading.present(&theme()).unwrap();
+        assert_eq!(window.select(4900, 0, 2), Some(single(4900, 0, 0)));
+        assert_eq!(window.select(4900, 5, 2), Some(word));
+
+        // A word stops where another starts, past the screen's lines as within them.
+        let spaced = |line: u64| match line {
+            4990 => ("aaaaa bbbb", true),
+            4991.. => ("bbbbbbbbbb", true),
+            _ => ("x", false),
+        };
+        let mut reading = reading_with(Modes::default(), rows());
+        answer(&mut reading, Some(spaced));
+        let (_, window) = reading.present(&theme()).unwrap();
+        let selected = window.select(4996, 3, 2).unwrap();
+        assert_eq!((selected.start_line, selected.start_column), (4990, 6));
+
+        // Rows this device does not hold end the word, as on Desktop.
+        let mut reading = reading_with(Modes::default(), rows());
+        answer(&mut reading, None);
+        let (_, window) = reading.present(&theme()).unwrap();
+        assert_eq!(
+            window.select(5000, 1, 2),
+            Some(TerminalSelection {
+                start_line: 5000,
+                start_column: 0,
+                ..word
             })
         );
     }

@@ -33,6 +33,7 @@ class TerminalModule : Module() {
       Prop("pasteText") { view: TerminalView, text: PasteText -> view.pasteText = text }
       Prop("pasteTooLargeText") { view: TerminalView, text: PasteTooLargeText -> view.pasteTooLargeText = text }
       Prop("copyTooLargeText") { view: TerminalView, text: CopyTooLargeText -> view.copyTooLargeText = text }
+      Prop("copyFailedText") { view: TerminalView, text: CopyFailedText -> view.copyFailedText = text }
       Prop("openLinkTitle") { view: TerminalView, title: String -> view.openLinkTitle = title }
 
       Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onFind", "onTakesBack")
@@ -94,6 +95,13 @@ data class PasteTooLargeText(
 
 /** The words of the dialog that tells a copy was too large for the clipboard. */
 data class CopyTooLargeText(
+  @Field val title: String = "",
+  @Field val message: String = "",
+  @Field val ok: String = ""
+) : Record
+
+/** The words of the dialog that tells a copy could not read all of its lines. */
+data class CopyFailedText(
   @Field val title: String = "",
   @Field val message: String = "",
   @Field val ok: String = ""

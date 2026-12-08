@@ -22,7 +22,7 @@ pub use requests::ClipboardAccess;
 
 use graphics::{ChunkRequest, Graphics, Library, TerminalPicture};
 use reading::{
-    FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
+    Copied, FindStep, PointerPhase, Reading, SwipePhase, TerminalScreen, TerminalSelection, Window,
 };
 use requests::{Action, Effects, Facts};
 use semantics::{Document, Semantics};
@@ -81,6 +81,10 @@ pub trait TerminalListener: Send + Sync {
     fn paste_requested(&self);
     /// Text for the pasteboard: what `PaneTerminal::copy` copied, as plain text and as HTML.
     fn copied(&self, text: String, html: Option<String>);
+    /// `PaneTerminal::copy` copied nothing: some of its lines could not be read, as the Machine
+    /// no longer keeps them or the connection ended first. The person selects them again to copy
+    /// what can be read now.
+    fn copy_failed(&self);
     /// A program copies text to the pasteboard: take it with `PaneTerminal::clipboard_write_text`,
     /// then answer `PaneTerminal::clipboard_written` with `id`.
     fn clipboard_write(&self, id: u64);
@@ -394,12 +398,21 @@ impl PaneTerminal {
 
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
     /// double or triple click selects them on Desktop. `None` where the screen carries no text.
+    /// The platform's every new Selection starts here, which ends a copy still waiting for rows
+    /// of the one before: it copies nothing, as on Desktop.
     pub fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
+        self.shared.inbox.push(Event::Selected);
         let mut view = self.shared.lock();
         let window = view.window.clone()?;
         view.kept = Some(window.clone());
         drop(view);
         window.select(line, column, clicks)
+    }
+
+    /// The person starts moving an end of the platform's Selection, as by its handle: a copy still
+    /// waiting for rows of it copies nothing, as on Desktop.
+    pub fn selection_changed(&self) {
+        self.shared.inbox.push(Event::Selected);
     }
 
     /// `selection`, which the platform holds, as it stands on the latest screen: `None` once its
@@ -422,7 +435,8 @@ impl PaneTerminal {
     }
 
     /// Copies `selection` as Desktop does. What it copied comes to `TerminalListener::copied`,
-    /// once the Machine sent any rows of it this device had not cached.
+    /// once the Machine sent any rows of it this device had not cached, or to
+    /// `TerminalListener::copy_failed` when some could not be read.
     pub fn copy(&self, selection: TerminalSelection) {
         self.shared.lock().copy = Some(selection);
         self.shared.inbox.push(Event::Copy);
@@ -1064,12 +1078,20 @@ impl Shared {
     }
 }
 
+/// What the Machine answered to a page of history.
+enum Answer {
+    Page(Page),
+    Refused,
+    /// The connection ended before the answer came.
+    Lost,
+}
+
 /// Events for the worker: its channel's, the platform's, a change to the connections, or the end.
 enum Event {
     /// An event of the channel of claim `claim`.
     Channel(u64, ChannelEvent),
     /// The answer to a page of history claim `claim` asked for.
-    Page(u64, PageRequest, Option<Page>),
+    Page(u64, PageRequest, Answer),
     /// The answer to a chunk of an image claim `claim` asked for.
     Chunk(
         u64,
@@ -1083,6 +1105,8 @@ enum Event {
     Scroll,
     /// The platform copies: see `View::copy`.
     Copy,
+    /// The person changed the platform's Selection: see `PaneTerminal::selection_changed`.
+    Selected,
     /// Terminal Find's query changed: see `View::find`.
     Find,
     FindStep(FindStep),
@@ -1239,6 +1263,7 @@ fn claim_until_done(shared: &Arc<Shared>) {
                 // A channel that ended releases its binding before the next claim takes one, and
                 // its predictions go with it: the screen left shows only what the Machine sent.
                 shared.retire();
+                copied(shared, reading.disconnect());
                 if reading.predict(None) {
                     show(shared, &mut reading, &graphics);
                 }
@@ -1512,14 +1537,20 @@ fn live(
                 }
                 continue;
             }
-            Some(Event::Page(number, request, page)) => {
+            Some(Event::Page(number, request, answer)) => {
                 if number == claim {
-                    reading.page(request, page);
+                    // A page the connection lost is no refusal: the next connection asks again.
+                    if let Answer::Lost = answer {
+                        copied(shared, reading.disconnect());
+                    }
+                    let page = match answer {
+                        Answer::Page(page) => Some(page),
+                        Answer::Refused | Answer::Lost => None,
+                    };
+                    let copy = reading.page(request, page);
                     show(shared, reading, graphics);
                     ask_pages(shared, &channel, claim, reading);
-                    if let Some(copy) = reading.copied() {
-                        copied(shared, &copy);
-                    }
+                    copied(shared, copy);
                 }
                 continue;
             }
@@ -1558,11 +1589,16 @@ fn live(
             Some(Event::Copy) => {
                 let selection = shared.lock().copy.take();
                 if let Some(selection) = selection {
-                    match reading.copy(selection) {
-                        Some(copy) => copied(shared, &copy),
-                        None => ask_pages(shared, &channel, claim, reading),
+                    let copy = reading.copy(selection);
+                    if copy.is_none() {
+                        ask_pages(shared, &channel, claim, reading);
                     }
+                    copied(shared, copy);
                 }
+                continue;
+            }
+            Some(Event::Selected) => {
+                reading.selected();
                 continue;
             }
             Some(Event::Touched) => {
@@ -1646,9 +1682,13 @@ fn live(
                     view.predictor.overlay()
                 };
                 reading.predict(overlay);
+                // A frame may take rows a copy waits for out of the history. The copy settles
+                // before the next pages are asked for, which then follow where it stands.
+                let copy = reading.copied();
                 show(shared, reading, graphics);
                 ask_pages(shared, &channel, claim, reading);
                 ask_chunks(shared, link, &channel, claim, graphics);
+                copied(shared, copy);
                 // Typing waits for the channel's own screen: the last one may be of a Session the
                 // Machine has since replaced, as after it restarted.
                 shared.set_state(TerminalState::Live);
@@ -1806,11 +1846,18 @@ fn show(shared: &Shared, reading: &mut Reading, graphics: &Graphics) {
     }
 }
 
-/// Gives the platform what a copy copied.
-fn copied(shared: &Shared, copy: &spaceterm_terminal_client::selection::SelectionCopy) {
-    if !shared.stopped() {
-        let html = copy.html.as_deref().map(str::to_owned);
-        shared.listener.copied(copy.plain_text.to_string(), html);
+/// Gives the platform what a copy came to, if it came to anything.
+fn copied(shared: &Shared, copy: Option<Copied>) {
+    if shared.stopped() {
+        return;
+    }
+    match copy {
+        Some(Copied::Text(copy)) => {
+            let html = copy.html.as_deref().map(str::to_owned);
+            shared.listener.copied(copy.plain_text.to_string(), html);
+        }
+        Some(Copied::Failed) => shared.listener.copy_failed(),
+        None => {}
     }
 }
 
@@ -1840,12 +1887,13 @@ fn ask_pages(shared: &Arc<Shared>, channel: &ChannelHandle, claim: u64, reading:
         let waited = std::thread::Builder::new()
             .name("libspaceterm page".to_owned())
             .spawn(move || {
-                let page = match reply.wait() {
-                    Ok(ReplyBody::Page(page)) => Some(page),
-                    _ => None,
+                let answer = match reply.wait() {
+                    Ok(ReplyBody::Page(page)) => Answer::Page(page),
+                    Err(RequestError::Link(_)) => Answer::Lost,
+                    _ => Answer::Refused,
                 };
                 if let Some(shared) = shared.upgrade() {
-                    shared.inbox.push(Event::Page(claim, request, page));
+                    shared.inbox.push(Event::Page(claim, request, answer));
                 }
             });
         if waited.is_err() {

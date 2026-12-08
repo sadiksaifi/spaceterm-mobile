@@ -75,6 +75,7 @@ export function LiveTerminal({
         cursorLabel={copy.cursor}
         pasteText={copy.pasteAlert}
         pasteTooLargeText={copy.pasteTooLargeAlert}
+        copyFailedText={copy.copyFailedAlert}
         clipboardReadText={copy.clipboardReadAlert}
         clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
         openLinkTitle={copy.openLink}

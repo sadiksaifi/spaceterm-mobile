@@ -77,6 +77,15 @@ export const text = {
     message: "The selection is too large for the clipboard.",
     ok: "OK",
   },
+  /**
+   * A copy that could not read every selected line, as the Machine no longer keeps some or the
+   * connection ended first, which copies nothing. Selecting again copies what can be read now.
+   */
+  copyFailedAlert: {
+    title: cased("Can’t Copy Text", "Can’t copy text"),
+    message: "SpaceTerm couldn’t read all of the selected text. Select the text again to copy it.",
+    ok: "OK",
+  },
   /** Once programs' reads of the clipboard are refused, as the system asks before each one. */
   clipboardReadAlert: {
     title: cased("Clipboard Not Shared", "Clipboard not shared"),

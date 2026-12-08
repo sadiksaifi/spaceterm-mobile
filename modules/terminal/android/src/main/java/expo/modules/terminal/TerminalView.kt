@@ -112,6 +112,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   var pasteText: PasteText? = null
   var pasteTooLargeText: PasteTooLargeText? = null
   var copyTooLargeText: CopyTooLargeText? = null
+  var copyFailedText: CopyFailedText? = null
 
   /** What the toolbar calls Open Link. */
   var openLinkTitle: String
@@ -194,6 +195,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private val pasteDialog = TerminalDialog(this)
   private var pasteAsked: ULong? = null
   private val tooLargeDialog = TerminalDialog(this)
+  /** Tells a copy could not read all of its lines. */
+  private val copyFailedDialog = TerminalDialog(this)
   /** Read from the thread that reads its screens too. */
   @Volatile internal var terminal: PaneTerminal? = null
     private set
@@ -236,6 +239,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       Lifecycle.Event.ON_STOP -> {
         terminal?.setVisible(false)
         pasteWaits = null
+        // The person may have moved on by their return.
+        copyFailedDialog.dismiss()
       }
       else -> Unit
     }
@@ -287,6 +292,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     selection.select = { line, column, clicks -> terminal?.select(line, column, clicks) }
     selection.keep = { selected -> terminal?.keep(selected) }
     selection.link = { line, column -> terminal?.link(line, column) }
+    selection.onChange = { terminal?.selectionChanged() }
     selection.onOpenLink = { address -> onOpenLink(mapOf("url" to address)) }
     selection.onCopy = { copied -> terminal?.copy(copied) }
     selection.onPaste = { paste() }
@@ -474,6 +480,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    * little room left, is refused rather than taken.
    */
   private fun put(clip: ClipData): Boolean {
+    // A clip holds at least a byte for each of its characters, so one with more than the room is
+    // refused before it is written out whole.
+    val characters = (0 until clip.itemCount).sumOf { index ->
+      val item = clip.getItemAt(index)
+      (item.text?.length ?: 0).toLong() + (item.htmlText?.length ?: 0)
+    }
+    if (characters > CLIP_LIMIT) return false
     val parcel = Parcel.obtain()
     val size = try {
       clip.writeToParcel(parcel, 0)
@@ -691,9 +704,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     canvas.show(null)
     scroll.reset()
     selection.show(null)
-    // Its paste went with its channel, and what a size limit dialog told was of its Pane.
+    // Its paste went with its channel, and what a size limit dialog told and a copy that failed
+    // were of its Pane.
     pasteDialog.dismiss()
     tooLargeDialog.dismiss()
+    copyFailedDialog.dismiss()
     pasteAsked = null
     pasteWaits = null
   }
@@ -822,6 +837,16 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     tooLargeDialog.show(text.title, text.message, text.ok, null) {}
   }
 
+  /**
+   * Tells the person a copy copied nothing, as some of its lines could not be read, while the
+   * terminal shows in front.
+   */
+  internal fun tellCopyFailed() {
+    val text = copyFailedText ?: return
+    if (!isAttachedToWindow || lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == false) return
+    copyFailedDialog.show(text.title, text.message, text.ok, null) {}
+  }
+
   /** Tells the person a paste held more than `limit` bytes, so nothing was sent. */
   private fun tellTooLarge(limit: UInt) {
     val text = pasteTooLargeText ?: return
@@ -938,6 +963,10 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
 
   override fun copied(text: String, html: String?) {
     main.post { view.get()?.copy(text, html) }
+  }
+
+  override fun copyFailed() {
+    main.post { view.get()?.tellCopyFailed() }
   }
 
   override fun clipboardWrite(id: ULong) {

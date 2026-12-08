@@ -50,6 +50,7 @@ final class TerminalView: ExpoView {
   }
   var pasteText: PasteText?
   var pasteTooLargeText: PasteTooLargeText?
+  var copyFailedText: CopyFailedText?
   var clipboardReadText: ClipboardReadText?
   /** What programs may do with the pasteboard, as the person set it. */
   var clipboard = ClipboardAccess(writes: true, reads: false) {
@@ -112,6 +113,8 @@ final class TerminalView: ExpoView {
   private weak var pasteAlert: UIAlertController?
   /** The paste request `pasteAlert` asks about. */
   private var pasteAsked: UInt64?
+  /** Tells a copy could not read all of its lines. */
+  private weak var copyAlert: UIAlertController?
   /** The state `onState` last told. */
   private var told: TerminalState?
   /** What `onPasteboard` last told. */
@@ -198,6 +201,7 @@ final class TerminalView: ExpoView {
     }
     selection.keep = { [weak self] selected in self?.terminal?.keep(selection: selected) }
     selection.link = { [weak self] line, column in self?.terminal?.link(line: line, column: column) }
+    selection.onChange = { [weak self] in self?.terminal?.selectionChanged() }
     selection.onOpenLink = { [weak self] address in self?.onOpenLink(["url": address]) }
     selection.onAutoscroll = { [weak self] points in self?.scroll.nudge(by: points) }
     // Below the bars that float over the lines, where a drag scrolls near the edges.
@@ -431,9 +435,13 @@ final class TerminalView: ExpoView {
     onPasteboard(["text": text])
   }
 
-  /** The app in the background shows nothing, so the terminal takes no screens. */
+  /**
+   * The app in the background shows nothing, so the terminal takes no screens, and what a failed
+   * copy told goes, as the person may have moved on by their return.
+   */
   @objc private func appHidden() {
     terminal?.setVisible(visible: false)
+    copyAlert?.dismiss(animated: false)
   }
 
   /** Back from the background, the terminal shows again, and the Session takes its size. */
@@ -623,8 +631,9 @@ final class TerminalView: ExpoView {
     canvas.show(nil)
     scroll.reset()
     selection.show(nil)
-    // Its paste went with its channel.
+    // Its paste went with its channel, and a copy that failed was of its Pane.
     pasteAlert?.dismiss(animated: false)
+    copyAlert?.dismiss(animated: false)
   }
 
   /** Draws the terminal's latest screen. */
@@ -733,6 +742,21 @@ final class TerminalView: ExpoView {
     }
     alert.addAction(settings)
     alert.preferredAction = settings
+    presenter.present(alert, animated: true)
+  }
+
+  /**
+   * Tells the person a copy copied nothing, as some of its lines could not be read, while the
+   * terminal shows in front.
+   */
+  fileprivate func tellCopyFailed() {
+    guard let text = copyFailedText, window != nil,
+      UIApplication.shared.applicationState != .background,
+      let presenter = appContext?.utilities?.currentViewController()
+    else { return }
+    let alert = UIAlertController(title: text.title, message: text.message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: text.ok, style: .cancel))
+    copyAlert = alert
     presenter.present(alert, animated: true)
   }
 
@@ -936,6 +960,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func copied(text: String, html: String?) {
     DispatchQueue.main.async { [weak self] in self?.view?.pasteboard(text: text, html: html) }
+  }
+
+  func copyFailed() {
+    DispatchQueue.main.async { [weak self] in self?.view?.tellCopyFailed() }
   }
 
   func clipboardWrite(id: UInt64) {

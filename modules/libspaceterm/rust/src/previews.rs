@@ -203,6 +203,8 @@ fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
         // Invisible cells keep their width.
         _ if has(flags::INVISIBLE) => (" ".repeat(run.width()), Vec::new()),
         Cells::Narrow => (run.text.clone(), Vec::new()),
+        // The blank cell that ends a row the wide character after it did not fit on.
+        Cells::SpacerHead => (" ".to_owned(), Vec::new()),
         Cells::Explicit(lengths) => {
             let mut text = String::with_capacity(run.text.len());
             let mut cells = Vec::with_capacity(lengths.len());

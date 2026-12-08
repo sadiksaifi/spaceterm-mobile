@@ -29,6 +29,9 @@ public class TerminalModule: Module {
       Prop("pasteTooLargeText") { (view: TerminalView, text: PasteTooLargeText) in
         view.pasteTooLargeText = text
       }
+      Prop("copyFailedText") { (view: TerminalView, text: CopyFailedText) in
+        view.copyFailedText = text
+      }
       Prop("clipboardReadText") { (view: TerminalView, text: ClipboardReadText) in
         view.clipboardReadText = text
       }
@@ -81,6 +84,13 @@ struct PasteText: Record {
 struct PasteTooLargeText: Record {
   @Field var title = ""
   /** `{limit}` stands for the most a paste may hold. */
+  @Field var message = ""
+  @Field var ok = ""
+}
+
+/** The words of the alert that tells a copy could not read all of its lines. */
+struct CopyFailedText: Record {
+  @Field var title = ""
   @Field var message = ""
   @Field var ok = ""
 }

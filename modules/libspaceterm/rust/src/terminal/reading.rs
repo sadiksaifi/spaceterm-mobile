@@ -11,7 +11,6 @@ use super::links;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
-use spaceterm_protocol::protocol::limits::MAX_CACHED_ROWS;
 use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
 use spaceterm_terminal_client::find::{FindDirection, FindQueryGeneration};
 use spaceterm_terminal_client::prediction::Overlay;
@@ -31,6 +30,14 @@ use std::time::Instant;
 
 /// The most wheel steps one message carries: the Machine refuses more.
 const MAX_WHEEL_STEPS: i32 = 100;
+
+/// The most bytes of HTML a copy may build, and about the most a cell takes in it: a cell whose
+/// style differs from the one before takes a styled element of its own. A Selection of more cells
+/// copies its text alone, so how styled the output is never decides how much a copy holds. Its
+/// text is bounded by the history the Machine keeps, and each platform's clipboard takes what it
+/// can: Android falls back to the text alone, and refuses text past its own limit.
+const HTML_BUDGET: u64 = 4 << 20;
+const HTML_CELL_BYTES: u64 = 400;
 
 /// The characters a word stops at, as Desktop's double click stops at them.
 const WORD_BOUNDARIES: [char; 20] = [
@@ -272,12 +279,9 @@ impl Window {
         } else {
             let last = self.first + u64::from(rows) - 1;
             let ends = |column: u16| {
-                self.rows.last().is_some_and(|cells| {
-                    cells
-                        .iter()
-                        .skip(usize::from(column) + 1)
-                        .all(|cell| cell.spacer_tail)
-                })
+                self.rows
+                    .last()
+                    .is_some_and(|cells| cells.iter().skip(usize::from(column) + 1).all(spacer))
             };
             if let Some(above) = self.word_above.filter(|_| start == (self.first, 0)) {
                 start = above;
@@ -294,6 +298,15 @@ impl Window {
             end_column: end.1,
         })
     }
+}
+
+/// What a copy came to.
+#[derive(PartialEq, Eq)]
+pub(crate) enum Copied {
+    Text(SelectionCopy),
+    /// A row of the Selection could not be read: the Machine refused its page, it left the
+    /// history, or the connection ended first.
+    Failed,
 }
 
 /// Rows `start` up to `end` that `reach` runs through, each wrapped onto the next, with the first
@@ -320,7 +333,7 @@ impl Reach {
     /// The word that cell `cell` is in, `None` without text.
     fn word(cell: &CellSnapshot<Hyperlink>) -> Option<Self> {
         let text = cell.text.as_str();
-        (!cell.spacer_tail && text != " ").then(|| Self::Word {
+        (!spacer(cell) && text != " ").then(|| Self::Word {
             boundary: text
                 .chars()
                 .next()
@@ -335,7 +348,7 @@ impl Reach {
         if self == Self::Line {
             return (text_column(row, down), true);
         }
-        let mut cells = row.iter().enumerate().filter(|(_, cell)| !cell.spacer_tail);
+        let mut cells = row.iter().enumerate().filter(|(_, cell)| !spacer(cell));
         let take = |cells: &mut dyn Iterator<Item = (usize, &CellSnapshot<Hyperlink>)>| {
             let mut taken = None;
             for (column, cell) in cells {
@@ -364,10 +377,17 @@ struct Stamp {
     frames: u64,
 }
 
+/// Whether `cell` only holds a place beside a wide character: the second half of one, or the
+/// spacer head that ends a row the wide character after it did not fit on. Neither ends a word or
+/// a line, as on Desktop.
+fn spacer(cell: &CellSnapshot<Hyperlink>) -> bool {
+    cell.spacer_tail || cell.spacer_head
+}
+
 /// The first or, `last`, the last column of `row` with text.
 fn text_column(row: &RowSnapshot<Hyperlink>, last: bool) -> Option<u16> {
     let text = |cell: &CellSnapshot<Hyperlink>| {
-        !cell.spacer_tail && !matches!(cell.text.as_str(), "" | " " | "\t")
+        !spacer(cell) && !matches!(cell.text.as_str(), "" | " " | "\t")
     };
     let column = if last {
         row.iter().rposition(text)
@@ -466,7 +486,7 @@ pub(crate) struct Reading {
     presented: PresentationGeneration,
     /// The last scroll applied.
     scrolled: u64,
-    /// A copy waits for rows of its Selection.
+    /// Whether a copy waits for rows.
     copying: bool,
     /// The Terminal Find query while Find is open, numbered as the platform numbered it.
     find: Option<(FindQueryGeneration, String)>,
@@ -722,46 +742,84 @@ impl Reading {
     }
 
     /// Copies `selection` as Desktop does, wrapped rows joined. `None` while some of its rows are
-    /// not cached: they are asked for, and `copied` completes the copy once they come.
-    pub(crate) fn copy(&mut self, selection: TerminalSelection) -> Option<SelectionCopy> {
+    /// not cached: they are asked for, and `copied` tells what the copy came to once they come. A
+    /// Selection whose history went starts where history now starts, as `Window::keep` keeps it.
+    pub(crate) fn copy(&mut self, selection: TerminalSelection) -> Option<Copied> {
+        let oldest = self.frame.as_ref().map_or(0, |frame| frame.history.oldest);
+        let start = if selection.start_line < oldest {
+            (oldest, 0)
+        } else {
+            (selection.start_line, selection.start_column)
+        };
         let selected = scrollback::EpochSelection {
             epoch: selection.epoch,
-            start: (selection.start_line, selection.start_column),
+            start,
             end: (selection.end_line, selection.end_column),
         };
         self.copying = false;
         if !self.scrollback.select(Some(selected)) && !self.scrollback.selection_present() {
             return None;
         }
-        self.copied_now()
+        let columns = self
+            .frame
+            .as_ref()
+            .map_or(0, |frame| u64::from(frame.geometry.columns));
+        let cells = (selection.end_line.saturating_sub(start.0) * columns
+            + u64::from(selection.end_column)
+            + 1)
+        .saturating_sub(u64::from(start.1));
+        let options = SelectionCopyOptions {
+            include_html: cells.saturating_mul(HTML_CELL_BYTES) <= HTML_BUDGET,
+            ..SelectionCopyOptions::default()
+        };
+        let outcome = self.scrollback.copy(options);
+        self.settle(outcome)
     }
 
-    /// The copy that waited for rows, once they are all cached.
-    pub(crate) fn copied(&mut self) -> Option<SelectionCopy> {
-        if !self.copying || !self.scrollback.copy_ready() {
+    /// What the copy that waited for rows came to, once it completed or failed.
+    pub(crate) fn copied(&mut self) -> Option<Copied> {
+        if !self.copying || !self.scrollback.copy_settled() {
             return None;
         }
-        self.copied_now()
+        let outcome = self.scrollback.take_settled_copy();
+        self.settle(outcome)
     }
 
-    fn copied_now(&mut self) -> Option<SelectionCopy> {
-        match self.scrollback.copy(SelectionCopyOptions::default()) {
-            CopyOutcome::Ready(copy) => {
-                // The platform shows the Selection; this one only copies.
-                self.scrollback.select(None);
-                self.copying = false;
-                Some(copy)
-            }
-            CopyOutcome::Pending => {
-                self.copying = true;
-                None
-            }
-            CopyOutcome::Nothing => {
-                self.scrollback.select(None);
-                self.copying = false;
-                None
+    fn settle(&mut self, outcome: CopyOutcome) -> Option<Copied> {
+        self.copying = outcome == CopyOutcome::Pending;
+        if self.copying {
+            return None;
+        }
+        // The platform shows the Selection; this one only copies.
+        self.scrollback.select(None);
+        match outcome {
+            CopyOutcome::Ready(copy) => Some(Copied::Text(copy)),
+            CopyOutcome::Failed => Some(Copied::Failed),
+            CopyOutcome::Nothing | CopyOutcome::Pending => None,
+        }
+    }
+
+    /// The person made another Selection or moved an end of this one: a copy that waits for rows
+    /// of the one before copies nothing, as on Desktop, and its rows are no longer asked for.
+    pub(crate) fn selected(&mut self) {
+        if std::mem::take(&mut self.copying) {
+            self.scrollback.select(None);
+            if self.scrollback.copy_settled() {
+                self.scrollback.take_settled_copy();
             }
         }
+    }
+
+    /// The channel's connection ended. A copy that waited for rows fails with it, and the pages
+    /// still asked for settle as their answers come without counting as refused, so the next
+    /// connection asks for their rows again. Cached rows stay for a reconnect to the same Session.
+    pub(crate) fn disconnect(&mut self) -> Option<Copied> {
+        self.scrollback.disconnect();
+        if !std::mem::take(&mut self.copying) {
+            return None;
+        }
+        self.scrollback.select(None);
+        Some(Copied::Failed)
     }
 
     /// Returns the view to the screen, as typing does. Whether it moved.
@@ -779,8 +837,10 @@ impl Reading {
         self.scrollback.unsent(requests);
     }
 
-    /// Settles `request` with the Machine's page, or with none when it refused or never answered.
-    pub(crate) fn page(&mut self, request: PageRequest, page: Option<Page>) {
+    /// Settles `request` with the Machine's page, or with none when it refused or never answered,
+    /// and returns what a copy that waited for rows came to. The copy reads the rows that came
+    /// before the next pages are asked for, so they are the ones it needs next.
+    pub(crate) fn page(&mut self, request: PageRequest, page: Option<Page>) -> Option<Copied> {
         let columns = self
             .frame
             .as_ref()
@@ -789,6 +849,15 @@ impl Reading {
             page.and_then(|page| scrollback::decode_page(request, page, columns, links::resolve));
         self.scrollback.page(request, decoded);
         self.pages += 1;
+        // A page that starts later than asked moves the oldest line on before a frame tells it,
+        // and lines are read from the oldest the Scrollback keeps.
+        let cached = self.scrollback.accessibility_view().history;
+        if let (Some(frame), Some(cached)) = (self.frame.as_mut(), cached)
+            && cached.epoch == frame.history.epoch
+        {
+            frame.history.oldest = frame.history.oldest.max(cached.oldest);
+        }
+        self.copied()
     }
 
     /// The lines to draw in `theme`: the view's, and a screen's worth above and below it, with
@@ -936,11 +1005,8 @@ impl Reading {
             current_lines,
             steps: self.steps,
         });
-        // A Selection reads no further back than a copy does.
-        let floor = history
-            .total
-            .saturating_sub(MAX_CACHED_ROWS as u64)
-            .max(oldest);
+        // A Selection reads as far back as a copy does: any line of history the Machine keeps.
+        let floor = oldest;
         let stamp = Stamp {
             epoch: history.epoch,
             oldest,
@@ -963,7 +1029,7 @@ impl Reading {
             .and_then(|reach| self.above(first, floor, history_stamp, reach));
         let word_below = below
             .and(rows.last())
-            .and_then(|(row, _)| Reach::word(row.iter().rfind(|cell| !cell.spacer_tail)?))
+            .and_then(|(row, _)| Reach::word(row.iter().rfind(|cell| !spacer(cell))?))
             .and_then(|reach| self.below(end - 1, end, stamp, reach));
         // Back to the view.
         self.scrollback.scroll_to(top - oldest);
@@ -1019,6 +1085,10 @@ impl Reading {
         let mut joined = None;
         'read: while start > floor {
             let (from, shown) = self.rows_from(start.saturating_sub(self.height()).max(floor))?;
+            // Rows that start no higher would read nothing new.
+            if from >= start {
+                break;
+            }
             for line in (from..start).rev() {
                 let index = usize::try_from(line - from).ok()?;
                 let state = &shown.screen.state;
@@ -1404,6 +1474,14 @@ mod tests {
         assert_eq!(window(&mut reading), (4996..5004, 5000, 2));
     }
 
+    /// The text a copy copied, `None` when it copied nothing.
+    fn copied(copy: Option<Copied>) -> Option<String> {
+        match copy? {
+            Copied::Text(copy) => Some(copy.plain_text.to_string()),
+            Copied::Failed => None,
+        }
+    }
+
     /// Screen row `index` showing `text`, wrapped onto the next row or not.
     fn row(index: u16, text: &str, wrapped: bool) -> Row {
         Row {
@@ -1453,8 +1531,8 @@ mod tests {
         // History above the screen that has not come yet holds no word.
         assert_eq!(window.select(4999, 0, 2), None);
 
-        let copy = reading.copy(selection((5000, 0), (5001, 6))).unwrap();
-        assert_eq!(&*copy.plain_text, "ls ~/a.txt -l x/y");
+        let copy = copied(reading.copy(selection((5000, 0), (5001, 6))));
+        assert_eq!(copy.as_deref(), Some("ls ~/a.txt -l x/y"));
     }
 
     #[test]
@@ -1529,28 +1607,48 @@ mod tests {
     /// A line of history's text, and whether it wraps onto the next.
     type HistoryLine = fn(u64) -> (&'static str, bool);
 
-    /// Answers every page `reading` asks for with `line`, or refuses them all.
-    fn answer(reading: &mut Reading, line: Option<HistoryLine>) {
+    /// Answers every page `reading` asks for with `line`, or refuses them all. What a copy that
+    /// waited for rows came to, if it settled.
+    fn answer(reading: &mut Reading, line: Option<HistoryLine>) -> Option<Copied> {
+        let mut copy = None;
         loop {
             let requests = reading.requests();
             if requests.is_empty() {
-                return;
+                return copy;
             }
-            for request in requests {
-                let page = line.map(|line| Page {
-                    epoch: request.epoch,
-                    start: request.start,
-                    rows: (0..request.rows)
-                        .map(|index| {
-                            let (text, wrapped) = line(request.start + u64::from(index));
-                            row(index, text, wrapped)
-                        })
-                        .collect(),
-                    styles: Vec::new(),
-                    links: Vec::new(),
-                });
-                reading.page(request, page);
-            }
+            copy = answer_each(reading, requests, line).or(copy);
+        }
+    }
+
+    /// Answers `requests` with `line`, or refuses them. What a copy that waited for rows came to,
+    /// if it settled.
+    fn answer_each(
+        reading: &mut Reading,
+        requests: Vec<PageRequest>,
+        line: Option<HistoryLine>,
+    ) -> Option<Copied> {
+        let mut copy = None;
+        for request in requests {
+            copy = reading
+                .page(request, line.map(|line| page(request, line)))
+                .or(copy);
+        }
+        copy
+    }
+
+    /// The page of `request`, its lines `line`.
+    fn page(request: PageRequest, line: HistoryLine) -> Page {
+        Page {
+            epoch: request.epoch,
+            start: request.start,
+            rows: (0..request.rows)
+                .map(|index| {
+                    let (text, wrapped) = line(request.start + u64::from(index));
+                    row(index, text, wrapped)
+                })
+                .collect(),
+            styles: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -1575,8 +1673,8 @@ mod tests {
         answer(&mut reading, Some(history));
         let (_, window) = reading.present(&theme()).unwrap();
         assert_eq!(window.select(5000, 1, 3), Some(line));
-        let copy = reading.copy(line).unwrap();
-        assert_eq!(copy.plain_text.len(), 8 + 100 * 10 + 3);
+        let copy = copied(reading.copy(line)).unwrap();
+        assert_eq!(copy.len(), 8 + 100 * 10 + 3);
 
         // From within the line, it runs on below the screen's lines too, the same wherever the
         // view goes in it.
@@ -1622,8 +1720,8 @@ mod tests {
         answer(&mut reading, Some(history));
         let (_, window) = reading.present(&theme()).unwrap();
         assert_eq!(window.select(4997, 1, 2), Some(word));
-        let copy = reading.copy(word).unwrap();
-        assert_eq!(copy.plain_text.len(), 8 + 100 * 10 + 3);
+        let copy = copied(reading.copy(word)).unwrap();
+        assert_eq!(copy.len(), 8 + 100 * 10 + 3);
         // An ordinary word is the same as ever, as is the one a long line starts with.
         let single = |line: u64, start: u16, end: u16| TerminalSelection {
             epoch: 1,
@@ -1671,6 +1769,291 @@ mod tests {
                 ..word
             })
         );
+    }
+
+    /// A row of `wide`'s four wide characters after an `a`, which leaves the last column to the
+    /// spacer head of the wide character that went on to the next row.
+    fn headed(index: u16) -> Row {
+        Row {
+            index,
+            wrapped: true,
+            runs: vec![
+                Run {
+                    style: StyleRef::Default,
+                    link: None,
+                    text: "aあいうえ".to_owned(),
+                    cells: Cells::Explicit(vec![1, 3, 0, 3, 0, 3, 0, 3, 0]),
+                },
+                Run {
+                    style: StyleRef::Default,
+                    link: None,
+                    text: String::new(),
+                    cells: Cells::SpacerHead,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_spacer_head_draws_blank_and_neither_ends_a_word_nor_copies_as_a_space() {
+        // One word of wide characters from history line 4990 to the screen's second row.
+        let mut reading = reading_with(Modes::default(), vec![headed(0), row(1, "x y", false)]);
+        loop {
+            let requests = reading.requests();
+            if requests.is_empty() {
+                break;
+            }
+            for request in requests {
+                let rows = (0..request.rows)
+                    .map(|index| match request.start + u64::from(index) {
+                        4990.. => headed(index),
+                        _ => row(index, "z", false),
+                    })
+                    .collect();
+                let page = Page {
+                    epoch: request.epoch,
+                    start: request.start,
+                    rows,
+                    styles: Vec::new(),
+                    links: Vec::new(),
+                };
+                reading.page(request, Some(page));
+            }
+        }
+        let (screen, window) = reading.present(&theme()).unwrap();
+        assert_eq!(drawn(&screen, 5000).0, "aあいうえ");
+        let word = TerminalSelection {
+            epoch: 1,
+            start_line: 4990,
+            start_column: 0,
+            end_line: 5001,
+            end_column: 0,
+        };
+        assert_eq!(window.select(5000, 3, 2), Some(word));
+        assert_eq!(
+            window.select(5000, 3, 3).map(|line| line.start_line),
+            Some(4990)
+        );
+        let copy = copied(reading.copy(word)).unwrap();
+        assert_eq!(copy, format!("{}x", "aあいうえ".repeat(11)));
+    }
+
+    #[test]
+    fn a_selection_and_its_copy_reach_back_past_the_rows_this_device_holds() {
+        let history = History {
+            epoch: 1,
+            oldest: 0,
+            total: 20_000,
+        };
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        let rows = vec![row(0, "aaaa", false)];
+        frame_at(
+            &mut reading,
+            history,
+            4,
+            Modes::default(),
+            rows,
+            Cursor::default(),
+        );
+        let line = TerminalSelection {
+            epoch: 1,
+            start_line: 2000,
+            start_column: 0,
+            end_line: 20_000,
+            end_column: 3,
+        };
+        let (_, window) = reading.present(&theme()).unwrap();
+        assert_eq!(window.keep(None, line), Some(line));
+        assert!(reading.copy(line).is_none());
+        let wrapped: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let mut copy = None;
+        while copy.is_none() {
+            let requests = reading.requests();
+            assert!(!requests.is_empty());
+            copy = answer_each(&mut reading, requests, Some(wrapped));
+        }
+        assert_eq!(copied(copy).map(|copy| copy.len()), Some(18_000 * 10 + 4));
+    }
+
+    /// Answers `request` with `line` as the terminal's worker does: the page, then the pages the
+    /// reading needs next, which join `asked`. What the copy came to, if it settled.
+    fn settle(
+        reading: &mut Reading,
+        request: PageRequest,
+        line: HistoryLine,
+        asked: &mut Vec<PageRequest>,
+    ) -> Option<Copied> {
+        let copy = reading.page(request, Some(page(request, line)));
+        asked.extend(reading.requests());
+        copy
+    }
+
+    #[test]
+    fn a_long_copy_goes_on_once_the_page_of_its_first_rows_comes_last() {
+        let history = History {
+            epoch: 1,
+            oldest: 0,
+            total: 20_000,
+        };
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        let rows = vec![row(0, "aaaa", false)];
+        frame_at(
+            &mut reading,
+            history,
+            4,
+            Modes::default(),
+            rows,
+            Cursor::default(),
+        );
+        let line = TerminalSelection {
+            epoch: 1,
+            start_line: 2000,
+            start_column: 0,
+            end_line: 20_000,
+            end_column: 3,
+        };
+        assert!(reading.copy(line).is_none());
+        let wrapped: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let mut asked = reading.requests();
+        asked.sort_by_key(|request| request.start);
+        let first = asked.remove(0);
+        // Every other page comes first, so the rows this device holds for the copy all come
+        // before the copy can read any of them.
+        while !asked.is_empty() {
+            let request = asked.remove(0);
+            assert!(settle(&mut reading, request, wrapped, &mut asked).is_none());
+        }
+        let mut copy = settle(&mut reading, first, wrapped, &mut asked);
+        while copy.is_none() {
+            assert!(
+                !asked.is_empty(),
+                "the copy waits for rows nobody asked for"
+            );
+            let request = asked.remove(0);
+            copy = settle(&mut reading, request, wrapped, &mut asked);
+        }
+        assert_eq!(copied(copy).map(|copy| copy.len()), Some(18_000 * 10 + 4));
+    }
+
+    #[test]
+    fn a_copy_too_large_for_its_html_copies_its_text_alone() {
+        let history: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let html = |copy: Option<Copied>| match copy {
+            Some(Copied::Text(copy)) => copy.html.is_some(),
+            _ => panic!("nothing was copied"),
+        };
+        let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
+        answer(&mut reading, Some(history));
+        let mut line = TerminalSelection {
+            epoch: 1,
+            start_line: 4990,
+            start_column: 0,
+            end_line: 5000,
+            end_column: 3,
+        };
+        assert!(html(reading.copy(line)));
+        line.start_line = 3000;
+        assert!(reading.copy(line).is_none());
+        assert!(!html(answer(&mut reading, Some(history))));
+    }
+
+    #[test]
+    fn a_copy_waiting_for_rows_copies_nothing_once_the_person_selects_again() {
+        let line = TerminalSelection {
+            epoch: 1,
+            start_line: 3000,
+            start_column: 0,
+            end_line: 5000,
+            end_column: 3,
+        };
+        let history: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
+        assert!(reading.copy(line).is_none());
+        reading.selected();
+        assert!(answer(&mut reading, Some(history)).is_none());
+        // Its rows are no longer asked for.
+        assert!(reading.requests().is_empty());
+
+        // A copy made after it copies as ever.
+        assert!(reading.copy(line).is_none());
+        assert!(copied(answer(&mut reading, Some(history))).is_some());
+    }
+
+    #[test]
+    fn a_page_that_starts_later_than_asked_moves_the_oldest_line_before_the_next_frame() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
+            assert!(reading.scroll(4000, 1));
+            let mut requests = reading.requests();
+            let request = requests.remove(0);
+            // The Machine discarded the rows before its answer's start meanwhile.
+            let start = request.start + 50;
+            let page = Page {
+                epoch: request.epoch,
+                start,
+                rows: (0..request.rows - 50)
+                    .map(|index| row(index, "aaaaaaaaaa", true))
+                    .collect(),
+                styles: Vec::new(),
+                links: Vec::new(),
+            };
+            reading.page(request, Some(page));
+            let (screen, _) = reading.present(&theme()).unwrap();
+            done.send((screen.place.oldest, screen.place.top, start))
+                .unwrap();
+        });
+        let (oldest, top, start) = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("presenting stopped making progress");
+        assert_eq!(oldest, start);
+        assert!(top >= oldest);
+    }
+
+    #[test]
+    fn a_copy_the_machine_cannot_answer_fails_and_one_a_connection_lost_is_asked_again() {
+        let line = TerminalSelection {
+            epoch: 1,
+            start_line: 3000,
+            start_column: 0,
+            end_line: 5000,
+            end_column: 3,
+        };
+        let history: HistoryLine = |_| ("aaaaaaaaaa", true);
+        let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
+        answer(&mut reading, Some(history));
+        assert!(reading.copy(line).is_none());
+        assert!(matches!(answer(&mut reading, None), Some(Copied::Failed)));
+
+        // A copy waiting when the connection ends fails with it, and the pages it asked for are
+        // no refusal: once the Pane is claimed again, the view's rows among them come.
+        let mut reading = reading_with(Modes::default(), vec![row(0, "aaaa", false)]);
+        answer(&mut reading, Some(history));
+        assert!(reading.copy(line).is_none());
+        let asked = reading.requests();
+        let first = asked.iter().map(|request| request.start).min().unwrap();
+        assert!(matches!(reading.disconnect(), Some(Copied::Failed)));
+        assert!(reading.disconnect().is_none());
+        answer_each(&mut reading, asked, None);
+        reading.attach([1; 32]);
+        frame(
+            &mut reading,
+            1,
+            Modes::default(),
+            vec![row(0, "aaaa", false)],
+        );
+        assert!(reading.scroll(first, 1));
+        let held = |request: &PageRequest| {
+            (request.start..request.start + u64::from(request.rows)).contains(&first)
+        };
+        let again = reading.requests();
+        assert!(again.iter().any(held));
+        answer_each(&mut reading, again, Some(history));
+        assert!(reading.copy(line).is_none());
+        let copy = copied(answer(&mut reading, Some(history))).unwrap();
+        assert_eq!(copy.len(), 2000 * 10 + 4);
     }
 
     /// Answers every page `reading` asks for, line `found` of history reading `foo 42` and every
@@ -2104,10 +2487,7 @@ mod tests {
             end_line: 5000,
             end_column: 9,
         });
-        assert_eq!(
-            copy.map(|copy| copy.plain_text.to_string()),
-            Some("$ ab".to_owned())
-        );
+        assert_eq!(copied(copy), Some("$ ab".to_owned()));
 
         // Output on another row comes with the predictions still out: both show.
         let rows = vec![row(0, "$ ab", false), row(1, "done", false)];

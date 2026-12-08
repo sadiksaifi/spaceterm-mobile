@@ -51,6 +51,8 @@ class TextSelection(private val canvas: TerminalCanvas) {
   var keep: ((TerminalSelection) -> TerminalSelection?)? = null
   /** The web address a cell links to, if any. */
   var link: ((ULong, UShort) -> String?)? = null
+  /** The person starts moving an end of the Selection. */
+  var onChange: (() -> Unit)? = null
   /** Open Link, with what the toolbar calls it. */
   var onOpenLink: ((String) -> Unit)? = null
   var openLinkTitle = ""
@@ -364,6 +366,7 @@ class TextSelection(private val canvas: TerminalCanvas) {
     dismissToolbar()
     // The Selection is the person's own now, not what the touch was on.
     touched = null
+    onChange?.invoke()
     lastAt = spot
     land(x, y)
     magnify(x - gripX, spot)

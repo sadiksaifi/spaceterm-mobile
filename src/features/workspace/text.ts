@@ -29,10 +29,28 @@ export const text = {
   cancelSplit: cased("Cancel Split", "Cancel split"),
   zoomOut: cased("Zoom Out", "Zoom out"),
   showKeyboard: "Show keyboard",
-  /** What VoiceOver says of the terminal's line with the cursor on it. */
+  /** What VoiceOver and TalkBack say of the terminal's line with the cursor on it. */
   cursor: "Cursor",
+  /** What TalkBack calls a Pane's terminal. */
+  terminal: "Terminal",
   paste: "Paste",
   find: "Find",
+  /** Terminal Find's field and buttons, in the top app bar on Android, as iOS's bar names them. */
+  closeFind: cased("Close Find", "Close find"),
+  findPrevious: cased("Find Previous", "Find previous"),
+  findNext: cased("Find Next", "Find next"),
+  /**
+   * What Terminal Find found: the current match's place among them once a step selected one, as
+   * iOS and Desktop say it.
+   */
+  findResults: (matches: number, current: number | undefined) =>
+    matches === 0
+      ? "No matches"
+      : current !== undefined
+        ? `${current} of ${matches}`
+        : matches === 1
+          ? "1 match"
+          : `${matches} matches`,
   openLink: cased("Open Link", "Open link"),
   /** What VoiceOver says of the work a Tab's program reports, in SpaceTerm Desktop's words. */
   progress: (progress: PaneProgress) =>
@@ -51,6 +69,12 @@ export const text = {
   pasteTooLargeAlert: {
     title: cased("Can’t Paste Text", "Can’t paste text"),
     message: "Paste up to {limit} at a time.",
+    ok: "OK",
+  },
+  /** A copy too large for the clipboard, which copies nothing. Android only: iOS takes any. */
+  copyTooLargeAlert: {
+    title: cased("Can’t Copy Text", "Can’t copy text"),
+    message: "The selection is too large for the clipboard.",
     ok: "OK",
   },
   /** Once programs' reads of the clipboard are refused, as the system asks before each one. */
@@ -102,12 +126,12 @@ export function coverText(
       return missing === "worktree"
         ? {
             title: cased("Worktree Missing", "Worktree missing"),
-            body: "Restore it with Git and choose Try Again.",
+            body: `Restore it with Git and choose ${text.tryAgain}.`,
             action: text.tryAgain,
           }
         : {
             title: cased("Directory Unavailable", "Directory unavailable"),
-            body: "Restore access and choose Try Again.",
+            body: `Restore access and choose ${text.tryAgain}.`,
             action: text.tryAgain,
           };
     case "connecting":

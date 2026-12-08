@@ -53,12 +53,10 @@ const app = ({ config }: ConfigContext): ExpoConfig => ({
       "expo-font",
       {
         // The font SpaceTerm Desktop draws its terminal in, for the terminal and its snapshots.
-        // Android keeps the system's monospaced font.
-        ios: {
-          fonts: ["Regular", "Bold", "Italic", "BoldItalic"].map(
-            (face) => `./assets/fonts/jetbrains-mono/JetBrainsMonoNerdFont-${face}.ttf`,
-          ),
-        },
+        // Android's terminal reads the files from its assets by name.
+        fonts: ["Regular", "Bold", "Italic", "BoldItalic"].map(
+          (face) => `./assets/fonts/jetbrains-mono/JetBrainsMonoNerdFont-${face}.ttf`,
+        ),
       },
     ],
     [

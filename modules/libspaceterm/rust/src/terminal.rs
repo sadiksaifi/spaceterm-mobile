@@ -16,6 +16,7 @@ mod links;
 mod reading;
 mod requests;
 mod semantics;
+mod symbols;
 
 pub use requests::ClipboardAccess;
 
@@ -78,9 +79,11 @@ pub trait TerminalListener: Send + Sync {
     /// A paste waits for the person to confirm it, or the one that waited went: read
     /// `PaneTerminal::paste_request`, then call `PaneTerminal::resolve_paste`.
     fn paste_requested(&self);
-    /// Text for the pasteboard: what `PaneTerminal::copy` copied, as plain text and as HTML, or
-    /// what a program copied, as plain text.
+    /// Text for the pasteboard: what `PaneTerminal::copy` copied, as plain text and as HTML.
     fn copied(&self, text: String, html: Option<String>);
+    /// A program copies text to the pasteboard: take it with `PaneTerminal::clipboard_write_text`,
+    /// then answer `PaneTerminal::clipboard_written` with `id`.
+    fn clipboard_write(&self, id: u64);
     /// A program asks for the pasteboard's text: answer `PaneTerminal::clipboard_text` with `id`.
     /// An answer after the second the Machine gives it goes nowhere.
     fn clipboard_read(&self, id: u64);
@@ -277,10 +280,13 @@ impl PaneTerminal {
     }
 
     /// Sends a key, typed text or paste while the terminal is live, and says what became of it.
-    /// What is not sent goes nowhere, and is never sent later.
-    pub fn send(&self, typed: Arc<Typed>) -> Delivery {
+    /// What is not sent goes nowhere, and is never sent later. `claim` is the
+    /// `TerminalScreen::claim` of the screen shown as it was typed, `None` with none shown: as
+    /// with a touch, it goes nowhere unless the terminal is live in that claim, as the platform
+    /// may not yet show the first screen of a claim that replaced it.
+    pub fn send(&self, claim: Option<u64>, typed: Arc<Typed>) -> Delivery {
         let mut view = self.shared.lock();
-        if view.state != TerminalState::Live {
+        if view.state != TerminalState::Live || claim != Some(view.claim) {
             return Delivery::Unsent;
         }
         let Some(channel) = view.channel.clone() else {
@@ -364,21 +370,26 @@ impl PaneTerminal {
     }
 
     /// A swipe of `rows` for the program that asked for the wheel, positive toward older rows,
-    /// with the finger at `column` and `row`, in cells from the grid's top-left. Like a touch,
-    /// it goes nowhere unless the terminal is live, and the platform sends neither while it shows
-    /// a screen from before.
-    pub fn swipe(&self, rows: i32, phase: SwipePhase, column: f32, row: f32) {
+    /// with the finger at `column` and `row`, in cells from the grid's top-left, of a touch that
+    /// came down on a screen of `claim`, rows that coast on after it included. Like a touch, it
+    /// goes nowhere unless the terminal is live in that claim.
+    pub fn swipe(&self, claim: u64, rows: i32, phase: SwipePhase, column: f32, row: f32) {
         self.shared
             .inbox
-            .push(Event::Swipe(rows, phase, (column, row)));
+            .push(Event::Swipe(claim, rows, phase, (column, row)));
     }
 
     /// A touch at `column` and `row`, in cells from the grid's top-left, for the program while it
     /// tracks the mouse: the finger coming down, moving or lifting, as the left button's press,
     /// motion and release, as Desktop's pointer is. A touch pressed while the program did not
-    /// track the mouse sends nothing, and so does one while the terminal is not live.
-    pub fn pointer(&self, phase: PointerPhase, column: f32, row: f32) {
-        self.shared.inbox.push(Event::Pointer(phase, (column, row)));
+    /// track the mouse sends nothing. `claim` is the `TerminalScreen::claim` of the screen the
+    /// touch came down on, for each of its phases: a touch goes nowhere unless the terminal is
+    /// live in that claim, as a screen left from an earlier one may not be what the Session shows
+    /// now.
+    pub fn pointer(&self, claim: u64, phase: PointerPhase, column: f32, row: f32) {
+        self.shared
+            .inbox
+            .push(Event::Pointer(claim, phase, (column, row)));
     }
 
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
@@ -453,7 +464,8 @@ impl PaneTerminal {
         let mut view = self.shared.lock();
         let shown = visible && !view.visible;
         let hidden = !visible && view.visible;
-        let focused = view.has_focus();
+        // A paste confirmation holds the channel's focus whatever the terminal's own.
+        let focused = view.has_focus() || view.paste.is_some();
         view.visible = visible;
         if shown {
             // A terminal that waited to claim while hidden claims now.
@@ -463,35 +475,41 @@ impl PaneTerminal {
             return;
         };
         // Focus leaves before the screens stop, and comes back after they start.
-        if hidden && focused {
+        let leaves = hidden && focused;
+        if leaves {
             view.focus(&channel, FocusTarget::Unfocused);
         }
         let _ = channel.view(visible, view.frame_rate);
-        if shown {
-            if view.has_focus() {
-                view.focus(&channel, FocusTarget::Terminal);
-            }
-            if let Ok(number) = channel.channel() {
-                let _ = channel.request(Operation::Activate { channel: number });
-            }
+        let returns = shown && view.has_focus();
+        if returns {
+            view.focus(&channel, FocusTarget::Terminal);
+        }
+        if shown && let Ok(number) = channel.channel() {
+            let _ = channel.request(Operation::Activate { channel: number });
         }
         // The Machine cancels a waiting paste as focus changes.
-        let asked = focused != view.has_focus() && view.paste.take().is_some();
+        let asked = (leaves || returns) && view.paste.take().is_some();
         drop(view);
         if asked && !self.shared.stopped() {
             self.shared.listener.paste_requested();
         }
     }
 
-    /// Whether the terminal, rather than a view over it such as Terminal Find's query, takes
-    /// what the person types. Programs reach the clipboard only while it shows and does, as
-    /// Clipboard Authority follows Terminal Input Focus on Desktop.
+    /// Whether the terminal, rather than a view over it such as Terminal Find's query or another
+    /// window, takes what the person types. Programs reach the clipboard only while it shows and
+    /// does, as Clipboard Authority follows Terminal Input Focus on Desktop. While a paste
+    /// confirmation holds the Pane's focus, which the dialog asking about it takes from the
+    /// terminal, the focus stays the confirmation's, and goes where this says once the paste goes.
     pub fn set_focused(&self, focused: bool) {
         let mut view = self.shared.lock();
         let before = view.has_focus();
         view.focused = focused;
         let after = view.has_focus();
-        let Some(channel) = view.channel.clone().filter(|_| before != after) else {
+        let Some(channel) = view
+            .channel
+            .clone()
+            .filter(|_| before != after && view.paste.is_none())
+        else {
             return;
         };
         let target = if after {
@@ -500,12 +518,6 @@ impl PaneTerminal {
             FocusTarget::Unfocused
         };
         view.focus(&channel, target);
-        // As in `set_visible`.
-        let asked = view.paste.take().is_some();
-        drop(view);
-        if asked && !self.shared.stopped() {
-            self.shared.listener.paste_requested();
-        }
     }
 
     /// The paste waiting for the person, if any.
@@ -565,9 +577,57 @@ impl PaneTerminal {
         self.shared.inbox.push(Event::FindStep(step));
     }
 
+    /// The text a program copies as the write `TerminalListener::clipboard_write` named `id`, to
+    /// put on the pasteboard, while the terminal still may: as long as it shows, has the focus
+    /// the program copied under and no paste confirmation holds it, within the time the Machine
+    /// gives. `None` once it may not, as the Machine has dropped the write.
+    pub fn clipboard_write_text(&self, id: u64) -> Option<String> {
+        let mut view = self.shared.lock();
+        let write = view.write.as_mut().filter(|write| write.request.id == id)?;
+        let text = write.text.take()?;
+        let request = write.request;
+        if view.current(&request) {
+            return Some(text);
+        }
+        view.write = None;
+        None
+    }
+
+    /// Answers the write `clipboard_write_text` gave the text of: `written` is whether the
+    /// pasteboard took it, as a system may refuse text too large for it. Whether the answer went
+    /// to the Machine, which it does only within the write's time.
+    pub fn clipboard_written(&self, id: u64, written: bool) -> bool {
+        let mut view = self.shared.lock();
+        let Some(Write { request, .. }) = view
+            .write
+            .take_if(|write| write.request.id == id && write.text.is_none())
+        else {
+            return false;
+        };
+        let completion = if written {
+            effects::Completion::Written
+        } else {
+            effects::Completion::Denied
+        };
+        match (view.current(&request), &view.channel) {
+            (true, Some(channel)) => channel
+                .effect_done(request.generation, request.id, completion)
+                .is_ok(),
+            _ => false,
+        }
+    }
+
     /// What programs may do with this device's clipboard, from their next request on.
     pub fn set_clipboard(&self, access: ClipboardAccess) {
         self.shared.lock().clipboard = access;
+    }
+
+    /// Whether the read `TerminalListener::clipboard_read` asked for as `id` may still be
+    /// answered, so the platform reads the pasteboard only for one that may: see `clipboard_text`.
+    pub fn clipboard_readable(&self, id: u64) -> bool {
+        let view = self.shared.lock();
+        view.read
+            .is_some_and(|read| read.id == id && view.current(&read))
     }
 
     /// Answers the read `TerminalListener::clipboard_read` asked for as `id` with the pasteboard's
@@ -579,9 +639,7 @@ impl PaneTerminal {
         let Some(read) = view.read.take_if(|read| read.id == id) else {
             return false;
         };
-        let current = view.has_focus() && view.focus == read.generation && view.paste.is_none();
-        let (true, true, Some(channel)) = (current, Instant::now() < read.deadline, &view.channel)
-        else {
+        let (true, Some(channel)) = (view.current(&read), &view.channel) else {
             return false;
         };
         channel
@@ -659,6 +717,7 @@ pub(crate) fn open(
             asks: 0,
             screen: None,
             state: TerminalState::Connecting,
+            claim: 0,
             scroll: None,
             window: None,
             copy: None,
@@ -666,6 +725,7 @@ pub(crate) fn open(
             finds: 0,
             clipboard: ClipboardAccess::default(),
             read: None,
+            write: None,
             reading: false,
             text: None,
             hidden: false,
@@ -736,6 +796,8 @@ struct View {
     asks: u64,
     screen: Option<TerminalScreen>,
     state: TerminalState,
+    /// The claim whose Session the screens show: the last one a frame came on.
+    claim: u64,
     /// The latest scroll the worker has yet to make: the line and its serial.
     scroll: Option<(u64, u64)>,
     /// The rows of `screen`'s lines.
@@ -747,7 +809,9 @@ struct View {
     finds: u64,
     clipboard: ClipboardAccess,
     /// The pasteboard read the platform has yet to answer.
-    read: Option<Read>,
+    read: Option<Pending>,
+    /// The program's copy to the pasteboard the platform has yet to answer.
+    write: Option<Write>,
     /// Whether assistive technology reads the terminal: see `PaneTerminal::set_reading`.
     reading: bool,
     /// The text the Machine sent last while it does.
@@ -756,12 +820,19 @@ struct View {
     hidden: bool,
 }
 
-/// A program's read of the pasteboard, which the Machine drops at `deadline`.
+/// A program's request of the pasteboard, raised in focus generation `generation`, which the
+/// Machine drops at `deadline`.
 #[derive(Clone, Copy)]
-struct Read {
+struct Pending {
     id: u64,
     generation: u64,
     deadline: Instant,
+}
+
+/// A program's copy to the pasteboard, with its text until the platform takes it.
+struct Write {
+    request: Pending,
+    text: Option<String>,
 }
 
 /// A paste the Machine holds for the person to confirm.
@@ -838,6 +909,15 @@ impl View {
         self.visible && self.focused
     }
 
+    /// Whether a program's request of the pasteboard may still reach it: the channel holds the
+    /// focus the request was raised in, no paste confirmation holds it, and its time is not up.
+    fn current(&self, request: &Pending) -> bool {
+        self.has_focus()
+            && self.focus == request.generation
+            && self.paste.is_none()
+            && Instant::now() < request.deadline
+    }
+
     /// Moves `channel`'s focus to `target`, in a generation of its own. Whether it was sent.
     fn focus(&mut self, channel: &ChannelHandle, target: FocusTarget) -> bool {
         self.focus += 1;
@@ -864,11 +944,15 @@ impl View {
         }
     }
 
-    /// Gives focus back to the terminal once a paste confirmation went, while it has it.
+    /// Gives focus back to the terminal once a paste confirmation went, while it has it, or to
+    /// nothing while it does not, as when another window took it meanwhile.
     fn refocus(&mut self, channel: &ChannelHandle) {
-        if self.has_focus() {
-            self.focus(channel, FocusTarget::Terminal);
-        }
+        let target = if self.has_focus() {
+            FocusTarget::Terminal
+        } else {
+            FocusTarget::Unfocused
+        };
+        self.focus(channel, target);
     }
 
     /// Drops the input the connection could not send: it is never sent later.
@@ -935,6 +1019,7 @@ impl Shared {
             view.sent = None;
             view.pastes.clear();
             view.read = None;
+            view.write = None;
             view.text = None;
             let hidden = std::mem::take(&mut view.hidden);
             (
@@ -973,8 +1058,9 @@ enum Event {
         ChunkRequest,
         Option<Result<images::Chunk, images::Error>>,
     ),
-    Swipe(i32, SwipePhase, (f32, f32)),
-    Pointer(PointerPhase, (f32, f32)),
+    /// A gesture made on a screen of the claim it names.
+    Swipe(u64, i32, SwipePhase, (f32, f32)),
+    Pointer(u64, PointerPhase, (f32, f32)),
     /// The platform moved the view: see `View::scroll`.
     Scroll,
     /// The platform copies: see `View::copy`.
@@ -1419,22 +1505,22 @@ fn live(
                 }
                 continue;
             }
-            // A gesture queued while the claim before went is for the screen it left, which this
-            // channel's Session may not show: until its own screen, gestures go nowhere, as
-            // typing does.
-            Some(Event::Swipe(..) | Event::Pointer(..))
-                if shared.lock().state != TerminalState::Live =>
+            // A gesture made on a screen of another claim, as one left while the terminal
+            // reconnected, is for a Session this channel's may not be: it goes nowhere, as typing
+            // does until the channel's own screen.
+            Some(Event::Swipe(on, ..) | Event::Pointer(on, ..))
+                if on != claim || shared.lock().state != TerminalState::Live =>
             {
                 continue;
             }
-            Some(Event::Swipe(rows, phase, at)) => {
+            Some(Event::Swipe(_, rows, phase, at)) => {
                 match reading.swipe(rows, phase, at) {
                     Some(wheel) => input(shared, &channel, InputEvent::Wheel(wheel)),
                     None => activate(),
                 }
                 continue;
             }
-            Some(Event::Pointer(phase, at)) => {
+            Some(Event::Pointer(_, phase, at)) => {
                 if let Some(pointer) = reading.pointer(phase, at) {
                     input(shared, &channel, InputEvent::Pointer(pointer));
                 }
@@ -1533,6 +1619,8 @@ fn live(
                     decoded.modes.alternate_screen,
                 );
                 let screen = reading.frame(decoded);
+                // The screens from here on show this claim's Session.
+                shared.lock().claim = claim;
                 // Each frame confirms the predictions it echoes and drops the rest it proves wrong.
                 let overlay = {
                     let mut view = shared.lock();
@@ -1691,6 +1779,7 @@ fn show(shared: &Shared, reading: &mut Reading, graphics: &Graphics) {
     screen.images = graphics.placements(screen.first, last);
     {
         let mut view = shared.lock();
+        screen.claim = view.claim;
         view.screen = Some(screen);
         view.window = Some(window);
     }
@@ -1832,13 +1921,21 @@ fn effect(
             confirming: view.paste.is_some(),
             access: view.clipboard,
         };
-        let action = policy.decide(request, facts, Instant::now());
-        if let Action::Read(deadline) = action {
-            view.read = Some(Read {
-                id: request.id,
-                generation: request.generation,
-                deadline,
-            });
+        let mut action = policy.decide(request, facts, Instant::now());
+        let pending = |deadline| Pending {
+            id: request.id,
+            generation: request.generation,
+            deadline,
+        };
+        match &mut action {
+            Action::Read(deadline) => view.read = Some(pending(*deadline)),
+            Action::Write(deadline, text) => {
+                view.write = Some(Write {
+                    request: pending(*deadline),
+                    text: Some(std::mem::take(text)),
+                });
+            }
+            _ => {}
         }
         action
     };
@@ -1848,10 +1945,7 @@ fn effect(
     match action {
         Action::Complete(completion) => done(completion),
         _ if shared.stopped() => done(effects::Completion::Denied),
-        Action::Write(text) => {
-            shared.listener.copied(text, None);
-            done(effects::Completion::Written);
-        }
+        Action::Write(..) => shared.listener.clipboard_write(request.id),
         Action::Read(_) => shared.listener.clipboard_read(request.id),
         Action::Bell => shared.listener.bell(),
         Action::Ignore => {}

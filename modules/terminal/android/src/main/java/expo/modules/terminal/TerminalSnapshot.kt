@@ -1,0 +1,149 @@
+package expo.modules.terminal
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
+import expo.modules.kotlin.records.Field
+import expo.modules.kotlin.records.Record
+import expo.modules.kotlin.views.ComposeProps
+import expo.modules.kotlin.views.FunctionalComposableScope
+import expo.modules.kotlin.views.OptimizedComposeProps
+import expo.modules.ui.ModifierList
+import expo.modules.ui.ModifierRegistry
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.roundToInt
+import uniffi.spaceterm_mobile.RunColor
+import uniffi.spaceterm_mobile.RunUnderline
+import uniffi.spaceterm_mobile.ScreenRun
+import uniffi.spaceterm_mobile.TerminalLine
+import uniffi.spaceterm_mobile.drawScreen
+
+/** What JavaScript gives a snapshot: see `TerminalSnapshotProps` in `ComposeTerminalSnapshot.tsx`. */
+@OptimizedComposeProps
+data class TerminalSnapshotProps(
+  val rows: List<List<Map<String, Any?>>> = emptyList(),
+  val columns: Int = 0,
+  val colors: TerminalColors = TerminalColors(),
+  val fontSize: Double = 13.0,
+  val gridHeight: Double = 0.0,
+  val scale: Double = 1.0,
+  val inset: SnapshotInset = SnapshotInset(),
+  val fade: String? = null,
+  val modifiers: ModifierList = emptyList()
+) : ComposeProps
+
+data class SnapshotInset(
+  @Field val top: Double = 0.0,
+  @Field val left: Double = 0.0
+) : Record
+
+/**
+ * A Pane's last screen, drawn as the live terminal draws its lines on the page, `scale` times
+ * smaller: its font, its rows stretched as its own, its colors and shapes, cut at the view's edges.
+ */
+@Composable
+fun FunctionalComposableScope.TerminalSnapshotContent(props: TerminalSnapshotProps) {
+  val context = LocalContext.current
+  val drawing = remember { SnapshotDrawing(context) }
+  val style = props.colors.style
+  val lines = remember(props.rows, style) {
+    if (props.rows.isEmpty()) emptyList() else drawScreen(props.rows.map { it.map(::screenRun) }, style).lines
+  }
+  Spacer(
+    ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
+      .clipToBounds()
+      .drawBehind { drawIntoCanvas { drawing.draw(lines, props, size.width, it.nativeCanvas) } }
+  )
+}
+
+/** Draws a snapshot's lines, in pixels, as `TerminalCanvas` draws the live terminal's. */
+private class SnapshotDrawing(context: Context) {
+  private val density = context.resources.displayMetrics.density
+  private val faces = CellMetrics.Faces.load(context.assets)
+  private val symbols = TerminalSymbols(density)
+  private var drawer: LineDrawer? = null
+  private val fadePaint = Paint()
+
+  fun draw(lines: List<TerminalLine>, props: TerminalSnapshotProps, width: Float, canvas: Canvas) {
+    if (lines.isEmpty()) return
+    val size = (props.fontSize * density).toFloat()
+    val drawer = drawer?.takeIf { it.metrics.size == size } ?: LineDrawer(CellMetrics(faces, size), symbols)
+    this.drawer = drawer
+    val metrics = drawer.metrics
+    // As the live terminal's rows stretch, from its grid's height on whole pixels.
+    val room = (props.gridHeight * density).roundToInt().toFloat()
+    val fitting = (room / metrics.height).toInt()
+    val rowHeight = if (fitting >= 1) max(metrics.height, room / fitting) else metrics.height
+    val scale = max(props.scale, 0.01).toFloat()
+    // In the page's pixels from here, where the live terminal's grid starts on whole pixels.
+    val top = (props.inset.top * density * scale).roundToInt()
+    drawer.left = (props.inset.left * density * scale).roundToInt().toFloat()
+    drawer.columns = props.columns
+    drawer.right = width * scale
+    drawer.baseline = metrics.baseline + floor((rowHeight - metrics.height) / 2)
+    val bottom = canvas.clipBounds.bottom * scale
+    canvas.save()
+    canvas.scale(1 / scale, 1 / scale)
+    for ((row, line) in lines.withIndex()) {
+      val start = (row.toDouble() * rowHeight).roundToInt()
+      val y = (top + start).toFloat()
+      if (y >= bottom) break
+      drawer.height = ((row + 1).toDouble() * rowHeight).roundToInt() - start.toFloat()
+      canvas.save()
+      canvas.translate(0f, y)
+      canvas.clipRect(0f, 0f, drawer.right, drawer.height)
+      drawer.draw(line, canvas)
+      canvas.restore()
+    }
+    canvas.restore()
+    // The live terminal's fade into the top app bar, above its grid.
+    val fade = props.fade ?: return
+    val end = top / scale
+    fadePaint.shader = fade(rgb(fade).toInt(), 0f, end)
+    canvas.drawRect(0f, 0f, width, end, fadePaint)
+  }
+}
+
+/** A run as `LibspacetermModule` gives it to JavaScript. */
+private fun screenRun(run: Map<String, Any?>): ScreenRun {
+  val flag = { key: String -> run[key] as? Boolean ?: false }
+  return ScreenRun(
+    text = run["text"] as? String ?: "",
+    cells = (run["cells"] as? List<*>)?.mapNotNull { (it as? Number)?.toInt()?.toUShort() }.orEmpty(),
+    foreground = runColor(run["foreground"]),
+    background = runColor(run["background"]),
+    inverse = flag("inverse"),
+    bold = flag("bold"),
+    faint = flag("faint"),
+    italic = flag("italic"),
+    underline = runUnderline(run["underline"] as? String),
+    underlineColor = runColor(run["underlineColor"]),
+    overline = flag("overline"),
+    strikethrough = flag("strikethrough")
+  )
+}
+
+/** `#rrggbb` as a string, a palette entry as its index, the terminal's own color as null. */
+private fun runColor(value: Any?): RunColor? = when (value) {
+  is String -> RunColor.Rgb(value)
+  is Number -> RunColor.Palette(value.toInt().toUByte())
+  else -> null
+}
+
+private fun runUnderline(name: String?): RunUnderline? = when (name) {
+  "single" -> RunUnderline.SINGLE
+  "double" -> RunUnderline.DOUBLE
+  "curly" -> RunUnderline.CURLY
+  "dotted" -> RunUnderline.DOTTED
+  "dashed" -> RunUnderline.DASHED
+  else -> null
+}

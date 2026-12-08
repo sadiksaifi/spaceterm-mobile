@@ -3,109 +3,95 @@ import {
   align,
   alpha,
   background,
-  clip,
   fillMaxSize,
   padding,
-  Shapes,
+  semantics,
 } from "@expo/ui/jetpack-compose/modifiers";
+import { use } from "react";
+import { PixelRatio } from "react-native";
 
-import { absolutePadding, hiddenFromAccessibility } from "@/modules/compose-modifiers";
+import { hiddenFromAccessibility } from "@/modules/compose-modifiers";
+import { TerminalSnapshot } from "@/modules/terminal/jetpack-compose";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
+import { useColors } from "@/shared/theme/colors";
 
-import { runColors, SNAPSHOT_TEXT, STATE_TEXT, type SnapshotText } from "../../snapshot";
+import { BarInset, PageHeight } from "../../frame-model";
+import {
+  PAGE_TEXT_GAP,
+  PAGE_TEXT_SIDE,
+  pageGridHeight,
+  paneTextScale,
+  STATE_TEXT,
+  TILE_TEXT,
+} from "../../snapshot";
+import { useTerminalFontSize } from "../../terminal";
 import { sessionText } from "../../text";
 
-/** U+200E, which starts a paragraph left to right and draws nothing. */
-const LEFT_TO_RIGHT = "‎";
-
 /**
- * A Pane's last screen from the top-left, cropped where its frame ends, `scale` times the size
- * the mockups draw a tile's. A Pane with no screen says where its Terminal Session is instead, in
+ * A Pane's last screen from the top-left, cropped where its frame ends, drawn as its live terminal
+ * draws it on the page. On the `page`, under the top app bar, its rows lie where the live
+ * terminal's grid has its rows, pixel for pixel; in a tile, it is that page made smaller, as the
+ * mockups size a tile's text. A Pane with no screen says where its Terminal Session is instead, in
  * the middle. TalkBack reads its text, unless `hidden`.
  */
 export function PaneSnapshot({
   screen,
   terminal,
-  scale = 1,
-  text = SNAPSHOT_TEXT,
+  page = false,
   hidden = false,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
-  scale?: number;
-  /** The text's metrics before `scale`: a Home card's unless given. */
-  text?: SnapshotText;
+  page?: boolean;
   /** In a tile, whose Pane name speaks for it, TalkBack skips the text. */
   hidden?: boolean;
 }) {
-  // A terminal runs left to right in every language. A right-to-left layout gives each line a
-  // right-to-left direction, so a left-to-right mark at either end of a line keeps a path or a
-  // prompt in order and the prompt's arrow unmirrored.
-  const lines =
-    screen?.rows.flatMap((row, at) => [
-      at === 0 ? LEFT_TO_RIGHT : `\n${LEFT_TO_RIGHT}`,
-      ...row.map((run, index) => {
-        const { foreground, background: fill } = runColors(run, terminal);
-        return (
-          <Text
-            key={`${at}/${index}`}
-            color={foreground}
-            style={{
-              fontWeight: run.bold ? "bold" : undefined,
-              fontStyle: run.italic ? "italic" : undefined,
-              textDecoration: run.underline
-                ? "underline"
-                : run.strikethrough
-                  ? "lineThrough"
-                  : undefined,
-              background: fill ?? undefined,
-            }}
-          >
-            {run.text}
-          </Text>
-        );
-      }),
-      LEFT_TO_RIGHT,
-    ]) ?? [];
-  const state = screen !== undefined && lines.length === 0 ? sessionText(screen.session) : null;
+  const fontSize = useTerminalFontSize();
+  const height = use(PageHeight);
+  const bar = use(BarInset);
+  // The top app bar's, which the lines fade into above the grid.
+  const { background: header } = useColors();
+  const scale = page ? 1 : paneTextScale(fontSize);
+  const rows = screen?.rows ?? [];
+  const state = screen !== undefined && rows.length === 0 ? sessionText(screen.session) : null;
   return (
     <Box
       modifiers={[
         fillMaxSize(),
-        clip(Shapes.Rectangle),
         background(terminal.background),
         ...(hidden ? [hiddenFromAccessibility()] : []),
       ]}
     >
-      {lines.length > 0 && (
-        <Text
-          softWrap={false}
-          overflow="clip"
-          color={terminal.foreground}
-          style={{
-            textAlign: "left",
-            fontFamily: "monospace",
-            fontSize: text.size * scale,
-            lineHeight: text.lineHeight * scale,
-          }}
-          // Only the top-left is inset, so the text is cut at the frame's own edges.
+      {rows.length > 0 && screen !== undefined && (
+        <TerminalSnapshot
+          rows={rows}
+          columns={screen.columns}
+          colors={terminal}
+          fontSize={fontSize}
+          // On the pixels the live terminal lays its grid on.
+          gridHeight={pageGridHeight(height, 0, bar, PixelRatio.roundToNearestPixel)}
+          scale={scale}
+          inset={
+            page
+              ? { top: PAGE_TEXT_GAP, left: PAGE_TEXT_SIDE }
+              : { top: TILE_TEXT.vertical, left: TILE_TEXT.horizontal }
+          }
+          fade={page && typeof header === "string" ? header : undefined}
           modifiers={[
             fillMaxSize(),
-            absolutePadding(text.horizontal * scale, text.vertical * scale, 0, 0),
+            ...(hidden ? [] : [semantics({ contentDescription: screenText(screen) })]),
           ]}
-        >
-          {lines}
-        </Text>
+        />
       )}
       {state !== null && (
         <Text
           color={terminal.foreground}
-          style={{ textAlign: "center", fontSize: text.size * scale * STATE_TEXT.scale }}
+          style={{ textAlign: "center", fontSize: (fontSize / scale) * STATE_TEXT.scale }}
           modifiers={[
             align("center"),
             alpha(STATE_TEXT.opacity),
-            padding(text.horizontal * scale, 0, text.horizontal * scale, 0),
+            padding(TILE_TEXT.horizontal, 0, TILE_TEXT.horizontal, 0),
           ]}
         >
           {state}
@@ -113,4 +99,17 @@ export function PaneSnapshot({
       )}
     </Box>
   );
+}
+
+/** The screen's text, a line to a row, without the blank space after it. */
+function screenText(screen: PaneScreen) {
+  return screen.rows
+    .map((row) =>
+      row
+        .map((run) => run.text)
+        .join("")
+        .trimEnd(),
+    )
+    .join("\n")
+    .trimEnd();
 }

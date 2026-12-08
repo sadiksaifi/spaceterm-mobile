@@ -30,6 +30,12 @@ export type TerminalState =
   | { state: "starting" }
   | { state: "closed" };
 
+/**
+ * Android: whether Terminal Find is open, and while it is, how many matches it found and the
+ * current one's place among them, from 1, once a step selected one.
+ */
+export type TerminalFind = { open: false } | { open: true; matches: number; current?: number };
+
 /** What the terminal does on request, through its ref. */
 export type TerminalHandle = {
   /** Starts a fresh shell in a Pane whose Session ended, or tries its directory again. */
@@ -37,12 +43,23 @@ export type TerminalHandle = {
   /** Claims the Pane again now while connecting. It never starts a shell. */
   retry(): Promise<void>;
   /**
-   * Pastes the pasteboard's text as Command-V does, asking first for a paste that could run
-   * commands. Reading the pasteboard may ask the person to allow it.
+   * Pastes the pasteboard's text as Command-V does on iOS and Meta-V on Android, asking first for
+   * a paste that could run commands. Reading the pasteboard may ask the person to allow it.
    */
   paste(): Promise<void>;
-  /** Opens Terminal Find over the terminal, with the keyboard up for its query. */
+  /**
+   * Opens Terminal Find with the keyboard up for its query: on iOS in a bar over the terminal, on
+   * Android with no query yet, for the top app bar's field, as `onFind` tells.
+   */
   find(): Promise<void>;
+  /** Android: finds `query` while Terminal Find is open, in either case. */
+  findQuery(query: string): Promise<void>;
+  /** Android: selects the next or previous match, and moves the view to show it. */
+  findStep(step: "next" | "previous"): Promise<void>;
+  /** Android: ends Terminal Find. The keyboard its query had goes back to the terminal. */
+  closeFind(): Promise<void>;
+  /** Android: does what Back does while `onTakesBack` says it takes it. */
+  back(): Promise<void>;
 };
 
 export type TerminalProps = Pick<ViewProps, "style"> & {
@@ -59,12 +76,19 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * above the grid's top.
    */
   inset: { horizontal: number; vertical: number; top: number; bottom: number; lead: number };
+  /**
+   * Android: the top app bar's color, as `#rrggbb`. The lines fade into it in the gap above the
+   * grid, from the bar's edge to the grid's top.
+   */
+  headerColor?: string;
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
   active: boolean;
-  /** What VoiceOver says for raising the keyboard. */
+  /** What VoiceOver and TalkBack say for raising the keyboard. */
   keyboardLabel: string;
-  /** What VoiceOver says of the line the cursor is on, after the line's text. */
+  /** What VoiceOver and TalkBack say of the line the cursor is on, after the line's text. */
   cursorLabel: string;
+  /** Android: what TalkBack calls the terminal, whose lines it reads. */
+  terminalLabel?: string;
   /**
    * The words of the alert before a paste that could run commands: `lines` explains a paste of
    * several lines, `risky` one that can change how the terminal behaves too.
@@ -76,6 +100,11 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    */
   pasteTooLargeText: { title: string; message: string; ok: string };
   /**
+   * Android: the words of the dialog that tells a copy was too large for the clipboard, so
+   * nothing was copied.
+   */
+  copyTooLargeText?: { title: string; message: string; ok: string };
+  /**
    * What programs may do with the pasteboard: put text there, and read it. Reading it may ask the
    * person to allow it.
    */
@@ -86,7 +115,7 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * opens the app's settings.
    */
   clipboardReadText: { title: string; message: string; settings: string; ok: string };
-  /** What the edit menu calls Open Link, which a Selection made on a link offers. */
+  /** What the edit menu or toolbar calls Open Link, which a Selection made on a link offers. */
   openLinkTitle: string;
   /** Each change of where the Pane's Terminal Session is, starting with the first. */
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
@@ -99,12 +128,20 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
   /** Open Link on a link to `url`, a web address. */
   onOpenLink?: (event: NativeSyntheticEvent<{ url: string }>) => void;
+  /** Android: each change of Terminal Find, from `find` until it ends, as by Back. */
+  onFind?: (event: NativeSyntheticEvent<TerminalFind>) => void;
+  /**
+   * Android: whether Back now clears a Selection, then closes Find, rather than leave the screen,
+   * each time that changes. Back then calls `back`.
+   */
+  onTakesBack?: (event: NativeSyntheticEvent<{ takes: boolean }>) => void;
   ref?: Ref<TerminalHandle>;
 };
 
 /**
- * iOS only. A Pane's live terminal, drawn and typed into natively: the screens, the keys and the
- * connection never pass through JavaScript. It draws nothing until the Pane's first screen
- * arrives, nor once the Pane has no Terminal Session, so what is behind it shows then.
+ * A Pane's live terminal, drawn and typed into natively: the screens, the keys and the connection
+ * never pass through JavaScript. It draws nothing until the Pane's first screen arrives, nor once
+ * the Pane has no Terminal Session, so what is behind it shows then. Lengths are iOS's points and
+ * Android's density-independent pixels.
  */
 export const Terminal = requireNativeView<TerminalProps>("SpaceTermTerminal");

@@ -1,6 +1,9 @@
 {
-  "platforms": ["apple"],
+  "platforms": ["apple", "android"],
   "apple": {
     "modules": ["TerminalModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.terminal.TerminalModule"]
   }
 }

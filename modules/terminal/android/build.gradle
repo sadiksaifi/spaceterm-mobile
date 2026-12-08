@@ -1,0 +1,55 @@
+buildscript {
+  repositories {
+    mavenCentral()
+  }
+  dependencies {
+    classpath("org.jetbrains.kotlin.plugin.compose:org.jetbrains.kotlin.plugin.compose.gradle.plugin:${kotlinVersion}")
+  }
+}
+
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+group = 'expo.modules.terminal'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.terminal"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+  buildFeatures {
+    compose true
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // The view that takes the keys, with the key row over the keyboard, and the app's theme.
+  implementation project(':key-row')
+  // The Pane's connection, its screens and what each key sends are libspaceterm's.
+  implementation project(':libspaceterm')
+  // TalkBack's nodes for the lines. The version the app resolves.
+  implementation 'androidx.customview:customview:1.1.0'
+  // The bindings' types are JNA's.
+  implementation 'net.java.dev.jna:jna:5.19.1@aar'
+  // The Selection's colors and the paste dialogs, as the key row's: the versions Expo UI
+  // compiles against. ../../compose-versions.test.ts checks.
+  implementation 'androidx.compose.foundation:foundation-android:1.12.1'
+  implementation 'androidx.compose.ui:ui-android:1.12.1'
+  implementation 'androidx.compose.material3:material3-android:1.5.0-beta01'
+  // A Pane's snapshot is an Expo UI view, drawn in its Compose tree. Its modifiers are React
+  // Native's dynamic values.
+  implementation 'com.facebook.react:react-android'
+  if (findProject(':expo-ui') != null) {
+    implementation project(':expo-ui')
+  } else {
+    implementation 'expo.modules.ui:expo.modules.ui:+'
+  }
+}

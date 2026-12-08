@@ -11,6 +11,7 @@ use super::links;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
+use spaceterm_protocol::protocol::limits::MAX_CACHED_ROWS;
 use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
 use spaceterm_terminal_client::find::{FindDirection, FindQueryGeneration};
 use spaceterm_terminal_client::prediction::Overlay;
@@ -21,8 +22,8 @@ use spaceterm_terminal_client::scrollback::{
 };
 use spaceterm_terminal_client::selection::{SelectionCopy, SelectionCopyOptions};
 use spaceterm_terminal_client::snapshot::{
-    CursorSnapshot, HistorySnapshot, PresentationGeneration, RowSnapshot, ScreenSizeSnapshot,
-    ScreenSnapshot, ScreenState,
+    CellSnapshot, CursorSnapshot, HistorySnapshot, PresentationGeneration, RowSnapshot,
+    ScreenSizeSnapshot, ScreenSnapshot, ScreenState,
 };
 use std::sync::Arc;
 use std::time::Instant;
@@ -50,6 +51,9 @@ pub struct TerminalScreen {
     /// The images on `lines`, in the order they draw within their layer. One may start above the
     /// first line or end below the last.
     pub images: Vec<TerminalImage>,
+    /// Names the claim of the Pane whose Session the screen shows. A gesture made on the screen
+    /// names it, so it reaches no other Session: see `PaneTerminal::pointer`.
+    pub claim: u64,
 }
 
 /// What Terminal Find found, as Desktop finds it: in the history this device has read and the
@@ -114,6 +118,10 @@ pub(crate) struct Window {
     rows: Arc<[RowSnapshot<Hyperlink>]>,
     wrapped: Arc<[bool]>,
     cursor: CursorSnapshot,
+    /// The first cell of text above the first row of the logical line that runs on past it, and
+    /// the last below the last row of the one that runs on past that, in rows this device holds.
+    above: Option<(u64, u16)>,
+    below: Option<(u64, u16)>,
 }
 
 impl Window {
@@ -127,7 +135,8 @@ impl Window {
     }
 
     /// The word under cell `column` of line `line`, or with `clicks` of 3 its logical line, as a
-    /// double or triple click selects them on Desktop: by Desktop's own rules, over these rows.
+    /// double or triple click selects them on Desktop: by Desktop's own rules, over these rows. A
+    /// line runs on past them as far as this device holds its rows, as on Desktop.
     pub(crate) fn select(&self, line: u64, column: u16, clicks: u8) -> Option<TerminalSelection> {
         let row = usize::try_from(line.checked_sub(self.first)?).ok()?;
         if row >= self.rows.len() || column >= self.columns {
@@ -170,14 +179,62 @@ impl Window {
             scrollback.pointer(PointerEvent::Release, grid, now);
         }
         let selected = scrollback.accessibility_view().selection?;
+        let (mut start, mut end) = (selected.start, selected.end);
+        if clicks >= 3 {
+            if let Some(above) = self
+                .above
+                .filter(|_| self.wrapped[..row].iter().all(|on| *on))
+            {
+                start = above;
+            }
+            if let Some(below) = self
+                .below
+                .filter(|_| self.wrapped[row..].iter().all(|on| *on))
+            {
+                end = below;
+            }
+        }
         Some(TerminalSelection {
             epoch: selected.epoch,
-            start_line: selected.start.0,
-            start_column: selected.start.1,
-            end_line: selected.end.0,
-            end_column: selected.end.1,
+            start_line: start.0,
+            start_column: start.1,
+            end_line: end.0,
+            end_column: end.1,
         })
     }
+}
+
+/// Rows `start` up to `end` of one logical line, each wrapped onto the next, with the first cell
+/// of text among them, or the last when the run goes down, as found under `stamp`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Run {
+    stamp: Stamp,
+    start: u64,
+    end: u64,
+    text: Option<(u64, u16)>,
+}
+
+/// What the rows a run went through were read from: a run found under another may have changed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    epoch: u64,
+    oldest: u64,
+    total: u64,
+    pages: u64,
+    frames: u64,
+}
+
+/// The first or, `last`, the last column of `row` with text.
+fn text_column(row: &RowSnapshot<Hyperlink>, last: bool) -> Option<u16> {
+    let text = |cell: &CellSnapshot<Hyperlink>| {
+        !cell.spacer_tail && !matches!(cell.text.as_str(), "" | " " | "\t")
+    };
+    let column = if last {
+        row.iter().rposition(text)
+    } else {
+        row.iter().position(text)
+    };
+    column.and_then(|column| u16::try_from(column).ok())
 }
 
 /// What a vertical swipe on the terminal moves.
@@ -288,6 +345,13 @@ pub(crate) struct Reading {
     prediction: Option<Overlay>,
     /// The last frame's screen with `prediction` drawn over it, kept until either changes.
     predicted: Option<Predicted>,
+    /// The frames and pages taken, each of which may change the rows a `Run` went through.
+    frames: u64,
+    pages: u64,
+    /// The runs last found above a screen's lines and below them, which the next screen's lines
+    /// mostly share as the view moves through a long line.
+    up: Option<Run>,
+    down: Option<Run>,
 }
 
 /// A screen with predictions drawn over it, and what it was drawn from.
@@ -372,6 +436,7 @@ impl Reading {
         decoded: &DecodedScreen<Hyperlink>,
     ) -> Arc<ScreenSnapshot<Hyperlink>> {
         self.presented = self.presented.next();
+        self.frames += 1;
         let screen = Arc::new(snapshot(decoded, self.presented));
         let epoch = self.frame.as_ref().map(|frame| frame.history.epoch);
         self.scrollback.screen(Arc::clone(&screen));
@@ -550,6 +615,7 @@ impl Reading {
         let decoded =
             page.and_then(|page| scrollback::decode_page(request, page, columns, links::resolve));
         self.scrollback.page(request, decoded);
+        self.pages += 1;
     }
 
     /// The lines to draw in `theme`: the view's, and a screen's worth above and below it, with
@@ -698,10 +764,27 @@ impl Reading {
             current_lines,
             steps: self.steps,
         });
-        if first < top || below < end {
-            // Back to the view.
-            self.scrollback.scroll_to(top - oldest);
-        }
+        // A Selection reads no further back than a copy does.
+        let floor = history
+            .total
+            .saturating_sub(MAX_CACHED_ROWS as u64)
+            .max(oldest);
+        let stamp = Stamp {
+            epoch: history.epoch,
+            oldest,
+            total: history.total,
+            pages: self.pages,
+            frames: self.frames,
+        };
+        // The rows above the screen's lines are history, which a frame changes only as it moves.
+        let above = self.above(first, floor, Stamp { frames: 0, ..stamp });
+        let below = rows
+            .last()
+            .is_some_and(|(_, wrapped)| *wrapped)
+            .then(|| self.below(end - 1, end, stamp))
+            .flatten();
+        // Back to the view.
+        self.scrollback.scroll_to(top - oldest);
         let window = Window {
             epoch: history.epoch,
             first,
@@ -709,6 +792,8 @@ impl Reading {
             wrapped: rows.iter().map(|(_, wrapped)| *wrapped).collect(),
             rows: rows.into_iter().map(|(row, _)| row).collect(),
             cursor: screen.cursor,
+            above,
+            below,
         };
         let screen = TerminalScreen {
             columns,
@@ -728,8 +813,127 @@ impl Reading {
             mouse_tracking,
             find,
             images: Vec::new(),
+            claim: 0,
         };
         Some((screen, window))
+    }
+
+    /// The first cell of text of the logical line that runs on above line `first`, back to line
+    /// `floor`, among the rows this device holds. Rows it does not hold end the line, as on
+    /// Desktop. A line's rows above the screen take one read, wherever in it the view goes next.
+    fn above(&mut self, first: u64, floor: u64, stamp: Stamp) -> Option<(u64, u16)> {
+        let known = self.up.filter(|run| run.stamp == stamp);
+        if let Some(run) = known.filter(|run| run.start <= first && first <= run.end) {
+            return run.text.filter(|(line, _)| *line < first);
+        }
+        let mut start = first;
+        let mut text = None;
+        let mut joined = None;
+        'read: while start > floor {
+            let (from, shown) = self.rows_from(start.saturating_sub(self.height()).max(floor))?;
+            for line in (from..start).rev() {
+                let index = usize::try_from(line - from).ok()?;
+                let state = &shown.screen.state;
+                if !state.row_soft_wrapped.get(index).copied().unwrap_or(false) {
+                    break 'read;
+                }
+                if let Some(column) = text_column(state.rows.get(index)?, false) {
+                    text = Some((line, column));
+                }
+                start = line;
+                joined = known.filter(|run| run.start <= line && line < run.end);
+                if joined.is_some() {
+                    break 'read;
+                }
+            }
+        }
+        let run = match joined {
+            Some(run) => Run {
+                end: run.end.max(first),
+                text: run.text.into_iter().chain(text).min(),
+                ..run
+            },
+            None => Run {
+                stamp,
+                start,
+                end: first,
+                text,
+            },
+        };
+        self.up = Some(run);
+        run.text.filter(|(line, _)| *line < first)
+    }
+
+    /// The last cell of text of the logical line that runs on below line `last`, which wraps,
+    /// before line `end`, among the rows this device holds, as `above` finds it above a line.
+    fn below(&mut self, last: u64, end: u64, stamp: Stamp) -> Option<(u64, u16)> {
+        let screen_end = self
+            .frame
+            .as_ref()
+            .map(|frame| frame.history.total + u64::from(frame.geometry.rows))?;
+        let known = self.down.filter(|run| run.stamp == stamp);
+        if let Some(run) = known.filter(|run| run.start <= last && last < run.end) {
+            return run.text.filter(|(line, _)| *line > last);
+        }
+        let mut finish = last;
+        let mut text = None;
+        let mut joined = None;
+        let mut next = end;
+        'read: while next < screen_end {
+            let (from, shown) = self.rows_from(next)?;
+            let state = &shown.screen.state;
+            let rows = u64::try_from(state.rows.len()).ok()?;
+            if from + rows <= next {
+                break;
+            }
+            for line in next..(from + rows).min(screen_end) {
+                let index = usize::try_from(line - from).ok()?;
+                if let Some(column) = text_column(state.rows.get(index)?, true) {
+                    text = Some((line, column));
+                }
+                finish = line;
+                joined = known.filter(|run| run.start <= line && line <= run.end);
+                if joined.is_some() || !state.row_soft_wrapped.get(index).copied().unwrap_or(false)
+                {
+                    break 'read;
+                }
+            }
+            next = from + rows;
+        }
+        if finish == last {
+            return None;
+        }
+        let run = match joined {
+            Some(run) => Run {
+                start: run.start.min(last),
+                text: run.text.into_iter().chain(text).max(),
+                ..run
+            },
+            None => Run {
+                stamp,
+                start: last,
+                end: finish,
+                text,
+            },
+        };
+        self.down = Some(run);
+        run.text.filter(|(line, _)| *line > last)
+    }
+
+    /// The rows the view shows from line `line` or, from a line on the screen, the screen's own,
+    /// with the line of the first of them.
+    fn rows_from(&mut self, line: u64) -> Option<(u64, Shown)> {
+        let frame = self.frame.as_ref()?;
+        let (oldest, total) = (frame.history.oldest, frame.history.total);
+        let shown = self.shown(Some(line.saturating_sub(oldest)))?;
+        Some((total.saturating_sub(shown.behind), shown))
+    }
+
+    /// The screen's rows.
+    fn height(&self) -> u64 {
+        self.frame
+            .as_ref()
+            .map_or(1, |frame| u64::from(frame.geometry.rows).max(1))
     }
 
     /// Selects again the match that was current before the epoch changed, once the history read
@@ -1010,6 +1214,86 @@ mod tests {
 
         let copy = reading.copy(selection((5000, 0), (5001, 6))).unwrap();
         assert_eq!(&*copy.plain_text, "ls ~/a.txt -l x/y");
+    }
+
+    /// A line of history's text, and whether it wraps onto the next.
+    type HistoryLine = fn(u64) -> (&'static str, bool);
+
+    /// Answers every page `reading` asks for with `line`, or refuses them all.
+    fn answer(reading: &mut Reading, line: Option<HistoryLine>) {
+        loop {
+            let requests = reading.requests();
+            if requests.is_empty() {
+                return;
+            }
+            for request in requests {
+                let page = line.map(|line| Page {
+                    epoch: request.epoch,
+                    start: request.start,
+                    rows: (0..request.rows)
+                        .map(|index| {
+                            let (text, wrapped) = line(request.start + u64::from(index));
+                            row(index, text, wrapped)
+                        })
+                        .collect(),
+                    styles: Vec::new(),
+                    links: Vec::new(),
+                });
+                reading.page(request, page);
+            }
+        }
+    }
+
+    #[test]
+    fn three_taps_take_a_long_line_past_the_screens_lines_as_far_as_its_rows_are_held() {
+        // One logical line from history line 4900, its text from column 2, to the screen's
+        // second row.
+        let history = |line: u64| match line {
+            4900 => ("  aaaaaaaa", true),
+            4901.. => ("aaaaaaaaaa", true),
+            _ => ("x", false),
+        };
+        let rows = || vec![row(0, "aaaaaaaaaa", true), row(1, "end", false)];
+        let line = TerminalSelection {
+            epoch: 1,
+            start_line: 4900,
+            start_column: 2,
+            end_line: 5001,
+            end_column: 2,
+        };
+        let mut reading = reading_with(Modes::default(), rows());
+        answer(&mut reading, Some(history));
+        let (_, window) = reading.present(&theme()).unwrap();
+        assert_eq!(window.select(5000, 1, 3), Some(line));
+        // A word stays within the screen's lines.
+        assert_eq!(
+            window.select(4997, 1, 2).map(|word| word.start_line),
+            Some(4996)
+        );
+        let copy = reading.copy(line).unwrap();
+        assert_eq!(copy.plain_text.len(), 8 + 100 * 10 + 3);
+
+        // From within the line, it runs on below the screen's lines too, the same wherever the
+        // view goes in it.
+        for top in [4950, 4960, 4940] {
+            assert!(reading.scroll(top, 1));
+            answer(&mut reading, Some(history));
+            let (_, window) = reading.present(&theme()).unwrap();
+            assert_eq!(window.select(top, 0, 3), Some(line));
+        }
+
+        // Rows this device does not hold end the line, as on Desktop.
+        let mut reading = reading_with(Modes::default(), rows());
+        answer(&mut reading, None);
+        let (_, window) = reading.present(&theme()).unwrap();
+        assert_eq!(
+            window.select(5000, 1, 3),
+            Some(TerminalSelection {
+                start_line: 5000,
+                start_column: 0,
+                ..line
+            })
+        );
     }
 
     /// Answers every page `reading` asks for, line 4990 of history reading `foo 42` and every

@@ -2,30 +2,24 @@ import { Host } from "@expo/ui";
 import { ProgressView } from "@expo/ui/swift-ui";
 import { accessibilityLabel, controlSize, padding } from "@expo/ui/swift-ui/modifiers";
 import { openBrowserAsync } from "expo-web-browser";
-import { use, useEffect, useRef, useState, type RefObject } from "react";
+import { use, useRef } from "react";
 import { StyleSheet, View } from "react-native";
 
 import { Centered, StateActions } from "@/features/home/components/ios/states/layout";
 import { text as homeText } from "@/features/home/text";
-import { Terminal, type TerminalHandle, type TerminalState } from "@/modules/terminal";
+import { Terminal, type TerminalHandle } from "@/modules/terminal";
 import type { Workspace } from "@/shared/machines/model";
 import { usePreferences } from "@/shared/preferences/provider";
 import { useColors } from "@/shared/theme/colors";
 import { secondary } from "@/shared/ui/ios/modifiers";
 import { ActionButton, StateBody, StateIcon, StateTitle } from "@/shared/ui/ios/state";
 
-import { BarInset, HeaderInset, LiveTerminals } from "../../frame-model";
+import { BarInset, HeaderInset } from "../../frame-model";
+import { useMenuControls, useTerminalCover } from "../../live-terminal-state";
 import type { WorkspaceSession } from "../../session";
 import { PAGE_TEXT_GAP, PAGE_TEXT_ROOM, PAGE_TEXT_SIDE } from "../../snapshot";
 import { useTerminalColors } from "../../terminal";
-import {
-  coverDue,
-  NO_WATCH,
-  terminalCover,
-  typedUnsent,
-  watched,
-  type TerminalCover,
-} from "../../terminal-state";
+import type { TerminalCover } from "../../terminal-state";
 import { coverText, text as copy } from "../../text";
 
 /**
@@ -108,60 +102,6 @@ export function LiveTerminal({
       )}
     </>
   );
-}
-
-/**
- * Gives the header's More menu Paste and Find on the terminal of `paneId`, `terminal`, with what
- * they need: whether its Terminal Session is live and the pasteboard has text.
- */
-function useMenuControls(paneId: string, terminal: RefObject<TerminalHandle | null>) {
-  const register = use(LiveTerminals);
-  const [live, setLive] = useState({ pane: paneId, live: false });
-  const [pasteable, setPasteable] = useState(false);
-  const isLive = live.pane === paneId && live.live;
-  useEffect(() => {
-    register(paneId, {
-      live: isLive,
-      pasteable,
-      paste: () => void terminal.current?.paste(),
-      find: () => void terminal.current?.find(),
-    });
-    return () => register(paneId, null);
-  }, [register, paneId, isLive, pasteable, terminal]);
-  return {
-    onState: ({ nativeEvent }: { nativeEvent: TerminalState }) =>
-      setLive({ pane: paneId, live: nativeEvent.state === "live" }),
-    onPasteboard: ({ nativeEvent }: { nativeEvent: { text: boolean } }) =>
-      setPasteable(nativeEvent.text),
-  };
-}
-
-/** What covers the terminal of `paneId` now, and the terminal's events that change it. */
-function useTerminalCover(paneId: string) {
-  const [watch, setWatch] = useState({ pane: paneId, watch: NO_WATCH });
-  const [now, setNow] = useState(0);
-  const current = watch.pane === paneId ? watch.watch : NO_WATCH;
-  const due = coverDue(current, now);
-  useEffect(() => {
-    if (due === null) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, due - Date.now()));
-    return () => clearTimeout(timer);
-  }, [due]);
-  return {
-    shown: terminalCover(current, now),
-    onState: ({ nativeEvent }: { nativeEvent: TerminalState }) => {
-      const at = Date.now();
-      setNow(at);
-      setWatch((last) => ({
-        pane: paneId,
-        watch: watched(last.pane === paneId ? last.watch : NO_WATCH, nativeEvent, at),
-      }));
-    },
-    onUnsent: () =>
-      setWatch((last) =>
-        last.pane === paneId ? { ...last, watch: typedUnsent(last.watch) } : last,
-      ),
-  };
 }
 
 /** The Pane's state over its terminal, in the system's colors, where the Machine's state shows. */

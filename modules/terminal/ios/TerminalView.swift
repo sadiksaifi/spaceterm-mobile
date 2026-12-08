@@ -210,7 +210,8 @@ final class TerminalView: ExpoView {
     input.onTyped = { [weak self] typed in
       guard let self, let terminal else { return }
       selection.clear()
-      switch terminal.send(typed: typed) {
+      // Bound to the claim of the screen shown: one that replaced it may not show yet.
+      switch terminal.send(claim: canvas.screen?.claim, typed: typed) {
       case .sent: break
       case .unsent:
         // The state it left, as when the connection refused it, comes first.
@@ -251,9 +252,9 @@ final class TerminalView: ExpoView {
     findBar.onClose = { [weak self] in self?.closeFind() }
     swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
-      guard let self, showsLive else { return }
+      guard let self, let claim = touchClaim else { return }
       let cell = canvas.cell(at: convert(point, to: canvas))
-      terminal?.swipe(rows: rows, phase: phase, column: cell.column, row: cell.row)
+      terminal?.swipe(claim: claim, rows: rows, phase: phase, column: cell.column, row: cell.row)
     }
     swipe.onTap = { [weak self] point in
       guard let self, !tapTaken else { return }
@@ -265,6 +266,7 @@ final class TerminalView: ExpoView {
       guard let self else { return }
       // The scroll view catches a glide itself as the touch lands.
       tapTaken = scroll.gliding || swipe.caught || selection.takesTap
+      touchClaim = shownClaim
       terminal?.touched()
     }
     swipe.attach(to: self)
@@ -340,9 +342,20 @@ final class TerminalView: ExpoView {
     syncFocus()
   }
 
-  /** Programs lose the clipboard while Find's query takes the typing, as on Desktop. */
+  /**
+   * Programs lose the clipboard, and hear focus leave, while Find's query takes the typing, or a
+   * sheet or alert presented over the terminal does, as on Desktop. The system dims what such a
+   * presentation covers, the terminal included. The paste alert covers it too, while the Machine
+   * holds the Pane's focus for the paste, which follows this once the paste goes.
+   */
   @objc private func syncFocus() {
-    terminal?.setFocused(focused: !findBar.field.isFirstResponder)
+    terminal?.setFocused(
+      focused: !findBar.field.isFirstResponder && tintAdjustmentMode != .dimmed)
+  }
+
+  override func tintColorDidChange() {
+    super.tintColorDidChange()
+    syncFocus()
   }
 
   /**
@@ -383,16 +396,24 @@ final class TerminalView: ExpoView {
   }
 
   /**
-   * Whether the screen shown is the live one. A screen left from before, as while the terminal
-   * reconnects, may not be what the Session shows next, so a gesture on it goes nowhere.
+   * The claim of the screen shown while it is live, which a gesture on it names. A screen left
+   * from before, as while the terminal reconnects, may not be what the Session shows next, so a
+   * gesture on it goes nowhere, and the terminal sends none named for a claim that went.
    */
-  private var showsLive: Bool { told == .live }
+  private var shownClaim: UInt64? { told == .live ? canvas.screen?.claim : nil }
+
+  /**
+   * The claim shown as the last touch came down, which its gestures name to their end, rows that
+   * coast on after it included: a claim that replaced it meanwhile shows none of what the finger
+   * was on.
+   */
+  private var touchClaim: UInt64?
 
   /** Sends the program a touch at `point`, in the view's coordinates, as its mouse. */
   private func pointer(_ phase: PointerPhase, at point: CGPoint) {
-    guard showsLive else { return }
+    guard let claim = touchClaim else { return }
     let cell = canvas.cell(at: convert(point, to: canvas))
-    terminal?.pointer(phase: phase, column: cell.column, row: cell.row)
+    terminal?.pointer(claim: claim, phase: phase, column: cell.column, row: cell.row)
   }
 
   /** Tells whether the pasteboard has text, without reading it, when that changed. */
@@ -589,6 +610,7 @@ final class TerminalView: ExpoView {
     terminal = nil
     opened = []
     told = nil
+    touchClaim = nil
     lineElements = [:]
     dropAnnouncement()
     canvas.show(nil)
@@ -601,6 +623,9 @@ final class TerminalView: ExpoView {
   /** Draws the terminal's latest screen. */
   fileprivate func refresh() {
     let screen = terminal?.screen()
+    // Output waiting to be read aloud from a claim that went is not read over its next, even
+    // where no screen of the reconnect between them showed.
+    if let claim = screen?.claim, claim != canvas.screen?.claim { dropAnnouncement() }
     canvas.show(screen)
     selection.show(screen)
     scroll.show(screen)
@@ -664,11 +689,23 @@ final class TerminalView: ExpoView {
   }
 
   /**
+   * Puts a program's copy on the pasteboard while the terminal may still, and tells the Machine
+   * it was written.
+   */
+  fileprivate func writePasteboard(for id: UInt64) {
+    guard let terminal, let text = terminal.clipboardWriteText(id: id) else { return }
+    UIPasteboard.general.setItems([[UTType.plainText.identifier: text]])
+    _ = terminal.clipboardWritten(id: id, written: true)
+  }
+
+  /**
    * Answers a program's read of the pasteboard: empty when it has no text, and nothing where the
    * person keeps it from this app. An answer the system asked the person for that came too late
    * refuses the reads after it, and the person learns why.
    */
   fileprivate func readPasteboard(for id: UInt64) {
+    // The system may ask the person first, which it should not for a read that went.
+    guard terminal?.clipboardReadable(id: id) == true else { return }
     let reads = PasteboardReads.shared
     reads.read { [weak self, weak terminal] text, asked in
       let answered = terminal?.clipboardText(id: id, text: text) ?? false
@@ -892,6 +929,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func copied(text: String, html: String?) {
     DispatchQueue.main.async { [weak self] in self?.view?.pasteboard(text: text, html: html) }
+  }
+
+  func clipboardWrite(id: UInt64) {
+    DispatchQueue.main.async { [weak self] in self?.view?.writePasteboard(for: id) }
   }
 
   func clipboardRead(id: UInt64) {

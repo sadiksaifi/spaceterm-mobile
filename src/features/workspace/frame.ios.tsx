@@ -2,7 +2,7 @@ import { Host } from "@expo/ui";
 import { VStack } from "@expo/ui/swift-ui";
 import { frame } from "@expo/ui/swift-ui/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Animated, Keyboard, StyleSheet, View } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -24,8 +24,8 @@ import {
   headerText,
   LiveTerminals,
   moreMenu,
-  type TerminalControls,
 } from "./frame-model";
+import { useLiveTerminals } from "./live-terminal-state";
 import { useWorkspace } from "./session";
 import { SlideStage } from "./slide-stage";
 import { useTerminalColors } from "./terminal";
@@ -260,22 +260,6 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
 }
 
 const FILL = Number.POSITIVE_INFINITY;
-
-/** The live terminals the routes show, by Pane, as they tell the header through `LiveTerminals`. */
-function useLiveTerminals() {
-  const [terminals, setTerminals] = useState<ReadonlyMap<string, TerminalControls>>(
-    () => new Map(),
-  );
-  const register = useCallback((paneId: string, controls: TerminalControls | null) => {
-    setTerminals((last) => {
-      const next = new Map(last);
-      if (controls === null) next.delete(paneId);
-      else next.set(paneId, controls);
-      return next;
-    });
-  }, []);
-  return [terminals, register] as const;
-}
 
 /** How long the bar takes to come back once the keyboard has gone. */
 const BAR_RETURNS_MS = 180;

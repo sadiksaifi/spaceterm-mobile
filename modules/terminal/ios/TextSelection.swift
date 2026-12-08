@@ -70,6 +70,12 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
   private var grip = CGPoint.zero
   private var autoscroll: CADisplayLink?
   private var lastPoint = CGPoint.zero
+  /**
+   * Where the finger of a hold landed, in the host's coordinates, until it moves as far as the hold
+   * allows before it begins. The lines may move under a finger that stays, as when the keyboard's
+   * room changes, and the Selection stays what the finger landed on until the finger itself moves.
+   */
+  private var landed: CGPoint?
   /** The cursor's cell, where a tap offers Paste while the keyboard is up. */
   private var cursor: TerminalPosition?
   /** A touch and hold on no word, which offers Paste where it lifts. */
@@ -218,9 +224,15 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
       anchor = selection
       dragging = nil
       loupe = UITextLoupeSession.begin(at: point, fromSelectionWidgetView: nil, in: text)
+      landed = hold.location(in: host)
       startAutoscroll(at: hold.location(in: host))
     case .changed:
       lastPoint = hold.location(in: host)
+      if let landed {
+        let moved = max(abs(lastPoint.x - landed.x), abs(lastPoint.y - landed.y))
+        guard moved > hold.allowableMovement else { return }
+        self.landed = nil
+      }
       extend(to: point)
     default:
       if holdingBlank {
@@ -311,6 +323,7 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
     loupe = nil
     anchor = nil
     dragging = nil
+    landed = nil
     autoscroll?.invalidate()
     autoscroll = nil
     if active { showMenu() }
@@ -333,7 +346,8 @@ final class TextSelection: NSObject, UIGestureRecognizerDelegate, UIEditMenuInte
       lastPoint.y < area.minY + edge
       ? -(area.minY + edge - lastPoint.y) : lastPoint.y > area.maxY - edge
         ? lastPoint.y - (area.maxY - edge) : 0
-    guard into != 0, let host else { return }
+    // Not for a finger that has yet to move, which may have landed near an edge.
+    guard into != 0, landed == nil, let host else { return }
     // Faster the further in, up to a screen's height a second.
     let speed = area.height * min(1, into.magnitude / edge) * (into < 0 ? -1 : 1)
     onAutoscroll?(speed * CGFloat(link.targetTimestamp - link.timestamp))

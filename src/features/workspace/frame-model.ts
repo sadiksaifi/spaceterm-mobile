@@ -11,6 +11,12 @@ import { text } from "./text";
 export const BarInset = createContext(0);
 
 /**
+ * Android: the height of the page under the top app bar, which a Pane's live terminal fills. A
+ * tile, its page made smaller, stretches its rows as the terminal's would on it.
+ */
+export const PageHeight = createContext(0);
+
+/**
  * How much of a route's top the header covers. iOS's routes run under the header, so a canvas
  * scrolls under its glass; Android's header sits above them, so this stays 0 there.
  */
@@ -35,6 +41,18 @@ export type TerminalControls = {
   pasteable: boolean;
   paste: () => void;
   find: () => void;
+  /** Terminal Find while it is open on Android, where its field is the top app bar's. */
+  finding: TerminalFinding | null;
+};
+
+/** Terminal Find, open, with what it found and what the top app bar's field and buttons do. */
+export type TerminalFinding = {
+  matches: number;
+  /** The current match's place among them, from 1, once a step selected one. */
+  current?: number;
+  query: (query: string) => void;
+  step: (step: "next" | "previous") => void;
+  close: () => void;
 };
 
 /** Tells the header of the live terminal of a Pane, `null` once it goes. */

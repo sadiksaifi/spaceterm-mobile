@@ -26,7 +26,7 @@ import {
 } from "@expo/ui/jetpack-compose/modifiers";
 import { Stack, usePreventRemove } from "expo-router";
 import { useEffect, useState, type ReactNode } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { Control } from "@/features/home/actions";
@@ -40,11 +40,21 @@ import { useColors } from "@/shared/theme/colors";
 import { ScreenHost } from "@/shared/ui/android/screen-host";
 import { SnackbarSlot, useSnackbar } from "@/shared/ui/android/snackbar";
 
+import { FindBar } from "./components/android/find-bar";
 import { RemovalDialogs } from "./components/android/removal-dialogs";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
 import type FrameContract from "./frame";
-import { BarInset, headerText, moreMenu, type HeaderText } from "./frame-model";
+import {
+  BarInset,
+  headerText,
+  LiveTerminals,
+  moreMenu,
+  PageHeight,
+  type HeaderText,
+  type TerminalControls,
+} from "./frame-model";
+import { useLiveTerminals } from "./live-terminal-state";
 import { useWorkspace, type WorkspaceSession } from "./session";
 import { SlideStage } from "./slide-stage";
 import { failureText, text } from "./text";
@@ -77,8 +87,15 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const material = useMaterialColors();
   const insets = useSafeAreaInsets();
   const bottom = insets.bottom + BAR_MARGIN;
+  // The page as laid out, and until then as it will be.
+  const window = useWindowDimensions();
+  const [laidOut, setLaidOut] = useState<number | null>(null);
+  const pageHeight = laidOut ?? window.height - insets.top - TOP_BAR_HEIGHT;
   const connected = session.view.kind === "tabs";
   const { view, sheet } = session;
+  const [terminals, register] = useLiveTerminals();
+  const page = session.zoomed ?? session.only;
+  const terminal = page === null ? null : (terminals.get(page.id) ?? null);
   const covered = view.kind === "unreachable";
   // What the cover says, kept a moment after the Machine is back, so it leaves whole.
   const [cover, setCover] = useState(covered ? { state: view.state, machine: view.machine } : null);
@@ -126,10 +143,10 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ height: insets.top + TOP_BAR_HEIGHT }}>
         <ScreenHost>
-          <Header session={session} header={headerText(session)} />
+          <Header session={session} header={headerText(session)} terminal={terminal} />
         </ScreenHost>
       </View>
-      <View style={styles.fill}>
+      <View style={styles.fill} onLayout={(event) => setLaidOut(event.nativeEvent.layout.height)}>
         {/* Under the Machine's state, the routes take no touch and are hidden from TalkBack. */}
         <SlideStage>
           <View
@@ -137,7 +154,11 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
             pointerEvents={covered ? "none" : "auto"}
             importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
           >
-            <BarInset value={bottom + BAR_HEIGHT}>{children}</BarInset>
+            <LiveTerminals value={register}>
+              <BarInset value={bottom + BAR_HEIGHT}>
+                <PageHeight value={pageHeight}>{children}</PageHeight>
+              </BarInset>
+            </LiveTerminals>
           </View>
           {/* The Machine's state covers the canvas and a Pane screen alike, which stay under it.
               It is part of what the stage moves, so a switch to another Workspace slides the
@@ -210,10 +231,24 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   );
 }
 
-function Header({ session, header }: { session: WorkspaceSession; header: HeaderText }) {
+function Header({
+  session,
+  header,
+  terminal,
+}: {
+  session: WorkspaceSession;
+  header: HeaderText;
+  /**
+   * The live terminal on the whole page, whose Paste and Find the More menu offers. The bar turns
+   * into its Find while that is open.
+   */
+  terminal: TerminalControls | null;
+}) {
   const { picking, named } = session;
   const colors = useColors();
   const material = useMaterialColors();
+  if (terminal?.finding)
+    return <FindBar finding={terminal.finding} background={colors.background} />;
   return (
     <TopAppBar colors={{ containerColor: colors.background }}>
       <TopAppBar.NavigationIcon>
@@ -273,18 +308,27 @@ function Header({ session, header }: { session: WorkspaceSession; header: Header
             <Icon source={closeIcon} contentDescription={text.cancelSplit} />
           </IconButton>
         ) : (
-          <MoreMenu session={session} />
+          <MoreMenu session={session} terminal={terminal} />
         )}
       </TopAppBar.Actions>
     </TopAppBar>
   );
 }
 
-/** Split right and Split down, then Close pane on a Pane screen, and Close Tab. No item is red. */
-function MoreMenu({ session }: { session: WorkspaceSession }) {
+/**
+ * Paste and Find on a live terminal's page, Split right and Split down, then Close pane on a Pane
+ * screen, and Close Tab. No item is red.
+ */
+function MoreMenu({
+  session,
+  terminal,
+}: {
+  session: WorkspaceSession;
+  terminal: TerminalControls | null;
+}) {
   const material = useMaterialColors();
   const [expanded, setExpanded] = useState(false);
-  const menu = moreMenu(session);
+  const menu = moreMenu(session, terminal);
   const item = (label: string, { onPress }: Control) => (
     <DropdownMenuItem
       key={label}
@@ -317,6 +361,9 @@ function MoreMenu({ session }: { session: WorkspaceSession }) {
         </IconButton>
       </DropdownMenu.Trigger>
       <DropdownMenu.Items>
+        {menu.paste !== null && item(text.paste, menu.paste)}
+        {menu.find !== null && item(text.find, menu.find)}
+        {(menu.paste !== null || menu.find !== null) && <HorizontalDivider />}
         {item(text.splitRight, menu.splitRight)}
         {item(text.splitDown, menu.splitDown)}
         <HorizontalDivider />

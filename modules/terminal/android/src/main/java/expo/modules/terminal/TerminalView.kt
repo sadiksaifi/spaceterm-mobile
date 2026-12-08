@@ -46,6 +46,7 @@ import uniffi.spaceterm_mobile.Swipes
 import uniffi.spaceterm_mobile.TerminalFind
 import uniffi.spaceterm_mobile.TerminalListener
 import uniffi.spaceterm_mobile.TerminalScreen
+import uniffi.spaceterm_mobile.TerminalSelection
 import uniffi.spaceterm_mobile.TerminalState
 import uniffi.spaceterm_mobile.TerminalStyle
 
@@ -112,6 +113,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   var pasteText: PasteText? = null
   var pasteTooLargeText: PasteTooLargeText? = null
   var copyTooLargeText: CopyTooLargeText? = null
+  var copyFailedText: CopyFailedText? = null
 
   /** What the toolbar calls Open Link. */
   var openLinkTitle: String
@@ -194,6 +196,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private val pasteDialog = TerminalDialog(this)
   private var pasteAsked: ULong? = null
   private val tooLargeDialog = TerminalDialog(this)
+  /** Offers to copy again what a copy could not read. */
+  private val copyFailedDialog = TerminalDialog(this)
   /** Read from the thread that reads its screens too. */
   @Volatile internal var terminal: PaneTerminal? = null
     private set
@@ -691,9 +695,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     canvas.show(null)
     scroll.reset()
     selection.show(null)
-    // Its paste went with its channel, and what a size limit dialog told was of its Pane.
+    // Its paste went with its channel, and what a size limit dialog told and a copy to try again
+    // were of its Pane.
     pasteDialog.dismiss()
     tooLargeDialog.dismiss()
+    copyFailedDialog.dismiss()
     pasteAsked = null
     pasteWaits = null
   }
@@ -822,6 +828,19 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     tooLargeDialog.show(text.title, text.message, text.ok, null) {}
   }
 
+  /**
+   * Tells the person a copy of `selection` copied nothing, as some of its lines could not be read,
+   * and copies it again if they ask.
+   */
+  internal fun tellCopyFailed(selection: TerminalSelection) {
+    val text = copyFailedText ?: return
+    val terminal = terminal ?: return
+    if (!isAttachedToWindow) return
+    copyFailedDialog.show(text.title, text.message, text.tryAgain, text.cancel) { again ->
+      if (again) terminal.copy(selection)
+    }
+  }
+
   /** Tells the person a paste held more than `limit` bytes, so nothing was sent. */
   private fun tellTooLarge(limit: UInt) {
     val text = pasteTooLargeText ?: return
@@ -938,6 +957,10 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
 
   override fun copied(text: String, html: String?) {
     main.post { view.get()?.copy(text, html) }
+  }
+
+  override fun copyFailed(selection: TerminalSelection) {
+    main.post { view.get()?.tellCopyFailed(selection) }
   }
 
   override fun clipboardWrite(id: ULong) {

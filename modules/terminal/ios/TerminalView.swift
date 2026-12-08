@@ -50,6 +50,7 @@ final class TerminalView: ExpoView {
   }
   var pasteText: PasteText?
   var pasteTooLargeText: PasteTooLargeText?
+  var copyFailedText: CopyFailedText?
   var clipboardReadText: ClipboardReadText?
   /** What programs may do with the pasteboard, as the person set it. */
   var clipboard = ClipboardAccess(writes: true, reads: false) {
@@ -112,6 +113,8 @@ final class TerminalView: ExpoView {
   private weak var pasteAlert: UIAlertController?
   /** The paste request `pasteAlert` asks about. */
   private var pasteAsked: UInt64?
+  /** Offers to copy again what a copy could not read. */
+  private weak var copyAlert: UIAlertController?
   /** The state `onState` last told. */
   private var told: TerminalState?
   /** What `onPasteboard` last told. */
@@ -623,8 +626,9 @@ final class TerminalView: ExpoView {
     canvas.show(nil)
     scroll.reset()
     selection.show(nil)
-    // Its paste went with its channel.
+    // Its paste went with its channel, and a copy to try again was of its Pane.
     pasteAlert?.dismiss(animated: false)
+    copyAlert?.dismiss(animated: false)
   }
 
   /** Draws the terminal's latest screen. */
@@ -733,6 +737,25 @@ final class TerminalView: ExpoView {
     }
     alert.addAction(settings)
     alert.preferredAction = settings
+    presenter.present(alert, animated: true)
+  }
+
+  /**
+   * Tells the person a copy of `selection` copied nothing, as some of its lines could not be read,
+   * and copies it again if they ask.
+   */
+  fileprivate func tellCopyFailed(_ selection: TerminalSelection) {
+    guard let text = copyFailedText, window != nil, let terminal,
+      let presenter = appContext?.utilities?.currentViewController()
+    else { return }
+    let alert = UIAlertController(title: text.title, message: text.message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: text.cancel, style: .cancel))
+    let again = UIAlertAction(title: text.tryAgain, style: .default) { [weak terminal] _ in
+      terminal?.copy(selection: selection)
+    }
+    alert.addAction(again)
+    alert.preferredAction = again
+    copyAlert = alert
     presenter.present(alert, animated: true)
   }
 
@@ -936,6 +959,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func copied(text: String, html: String?) {
     DispatchQueue.main.async { [weak self] in self?.view?.pasteboard(text: text, html: html) }
+  }
+
+  func copyFailed(selection: TerminalSelection) {
+    DispatchQueue.main.async { [weak self] in self?.view?.tellCopyFailed(selection) }
   }
 
   func clipboardWrite(id: UInt64) {

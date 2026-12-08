@@ -435,9 +435,13 @@ final class TerminalView: ExpoView {
     onPasteboard(["text": text])
   }
 
-  /** The app in the background shows nothing, so the terminal takes no screens. */
+  /**
+   * The app in the background shows nothing, so the terminal takes no screens, and what a failed
+   * copy told goes, as the person may have moved on by their return.
+   */
   @objc private func appHidden() {
     terminal?.setVisible(visible: false)
+    copyAlert?.dismiss(animated: false)
   }
 
   /** Back from the background, the terminal shows again, and the Session takes its size. */
@@ -741,9 +745,13 @@ final class TerminalView: ExpoView {
     presenter.present(alert, animated: true)
   }
 
-  /** Tells the person a copy copied nothing, as some of its lines could not be read. */
+  /**
+   * Tells the person a copy copied nothing, as some of its lines could not be read, while the
+   * terminal shows in front.
+   */
   fileprivate func tellCopyFailed() {
     guard let text = copyFailedText, window != nil,
+      UIApplication.shared.applicationState != .background,
       let presenter = appContext?.utilities?.currentViewController()
     else { return }
     let alert = UIAlertController(title: text.title, message: text.message, preferredStyle: .alert)

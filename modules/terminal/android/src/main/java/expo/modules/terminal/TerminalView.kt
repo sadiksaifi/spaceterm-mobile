@@ -239,6 +239,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       Lifecycle.Event.ON_STOP -> {
         terminal?.setVisible(false)
         pasteWaits = null
+        // The person may have moved on by their return.
+        copyFailedDialog.dismiss()
       }
       else -> Unit
     }
@@ -835,10 +837,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     tooLargeDialog.show(text.title, text.message, text.ok, null) {}
   }
 
-  /** Tells the person a copy copied nothing, as some of its lines could not be read. */
+  /**
+   * Tells the person a copy copied nothing, as some of its lines could not be read, while the
+   * terminal shows in front.
+   */
   internal fun tellCopyFailed() {
     val text = copyFailedText ?: return
-    if (!isAttachedToWindow) return
+    if (!isAttachedToWindow || lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == false) return
     copyFailedDialog.show(text.title, text.message, text.ok, null) {}
   }
 

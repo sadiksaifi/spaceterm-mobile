@@ -21,6 +21,10 @@ pub struct TerminalLine {
     pub found: Vec<CellSpan>,
     pub text: Vec<TextRun>,
     pub lines: Vec<CellLine>,
+    /// Whether every cell of the screen's width has a background, as in a program's full-width band. Only then do the
+    /// backgrounds at the row's ends color the margins beside it: a colored cell at an edge of an
+    /// otherwise plain row, such as a program's own cursor, stays in its cell.
+    pub edge_to_edge: bool,
 }
 
 /// `len` cells from column `start`, in one color.
@@ -203,12 +207,13 @@ impl Painter {
         found: &[FindHighlight],
     ) -> TerminalLine {
         let cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
-        line(&cells, &self.colors(), found)
+        line(&cells, &self.colors(), found, cells.len())
     }
 
-    /// A row of `cells`, one per column, with no Find matches.
-    pub(crate) fn cells_line(&self, cells: &[Cell<'_>]) -> TerminalLine {
-        line(cells, &self.colors(), &[])
+    /// A row of `cells`, one per column, with no Find matches, on a screen `columns` wide. The
+    /// row may end early: the columns past its cells are blank.
+    pub(crate) fn cells_line(&self, cells: &[Cell<'_>], columns: u16) -> TerminalLine {
+        line(cells, &self.colors(), &[], usize::from(columns))
     }
 
     /// The cursor of `screen`, whose top row is line `top`.
@@ -221,7 +226,12 @@ impl Painter {
     }
 }
 
-fn line(cells: &[Cell<'_>], colors: &Colors<'_>, found: &[FindHighlight]) -> TerminalLine {
+fn line(
+    cells: &[Cell<'_>],
+    colors: &Colors<'_>,
+    found: &[FindHighlight],
+    columns: usize,
+) -> TerminalLine {
     let plan = render::plan_row(cells.iter().copied(), colors, 0, found);
     let span = |start: usize, len: usize, color: Color| CellSpan {
         start: column(start),
@@ -316,11 +326,15 @@ fn line(cells: &[Cell<'_>], colors: &Colors<'_>, found: &[FindHighlight]) -> Ter
         .iter()
         .map(|background| span(background.start, background.len, background.color))
         .collect();
+    let covered = plan.backgrounds.iter().try_fold(0, |end, background| {
+        (background.start == end).then_some(background.start + background.len)
+    });
     TerminalLine {
         backgrounds,
         found,
         text,
         lines,
+        edge_to_edge: columns > 0 && covered.is_some_and(|end| end >= columns),
     }
 }
 
@@ -563,6 +577,7 @@ mod tests {
                 found: vec![],
                 text: vec![text(0, "ab", WHITE, false), text(2, "cd", RED, true)],
                 lines: vec![],
+                edge_to_edge: false,
             }
         );
         assert_eq!(
@@ -655,5 +670,48 @@ mod tests {
             .collect();
         assert_eq!(colors, [("a", WHITE), ("b", BLUE), ("c", 0x8080_80ff)]);
         assert_eq!(screen.cursor.map(|cursor| cursor.color), Some(CURSOR));
+    }
+
+    #[test]
+    fn only_a_row_with_a_background_in_every_cell_reaches_into_the_margins() {
+        let on = |background| {
+            StyleRef::Inline(Style {
+                foreground: WireColor::Default,
+                background,
+                underline_color: WireColor::Default,
+                flags: 0,
+                underline: 0,
+            })
+        };
+        let reversed = StyleRef::Inline(Style {
+            foreground: WireColor::Default,
+            background: WireColor::Default,
+            underline_color: WireColor::Default,
+            flags: spaceterm_protocol::protocol::screen::flags::INVERSE,
+            underline: 0,
+        });
+        // A band in two colors, edge to edge; and a program's own cursor, a reversed cell, at the
+        // start of an otherwise plain row.
+        let band = Row {
+            index: 0,
+            wrapped: false,
+            runs: vec![
+                run("  hi ", on(WireColor::Rgb([0, 0, 0xff])), Cells::Narrow),
+                run("     ", on(WireColor::Palette(1)), Cells::Narrow),
+            ],
+        };
+        let cursor = Row {
+            index: 1,
+            wrapped: false,
+            runs: vec![run(" ", reversed, Cells::Narrow)],
+        };
+        let screen = keyframe(vec![band, cursor], Cursor::default());
+
+        assert!(screen.lines[0].edge_to_edge);
+        assert_eq!(
+            screen.lines[1].backgrounds.first().map(|span| span.start),
+            Some(0)
+        );
+        assert!(!screen.lines[1].edge_to_edge);
     }
 }

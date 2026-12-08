@@ -55,8 +55,12 @@ fun FunctionalComposableScope.TerminalSnapshotContent(props: TerminalSnapshotPro
   val context = LocalContext.current
   val drawing = remember { SnapshotDrawing(context) }
   val style = props.colors.style
-  val lines = remember(props.rows, style) {
-    if (props.rows.isEmpty()) emptyList() else drawScreen(props.rows.map { it.map(::screenRun) }, style).lines
+  val lines = remember(props.rows, props.columns, style) {
+    if (props.rows.isEmpty()) {
+      emptyList()
+    } else {
+      drawScreen(props.rows.map { it.map(::screenRun) }, props.columns.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort(), style).lines
+    }
   }
   Spacer(
     ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)

@@ -11,7 +11,10 @@ struct LineDrawer {
   let metrics: CellMetrics
   /** Where the first column starts. */
   let left: CGFloat
-  /** The screen's columns. A background out to the last one colors the margin out to `right`. */
+  /**
+   * The screen's columns. An edge-to-edge line's background out to the last one colors the margin
+   * out to `right`.
+   */
   let columns: UInt16
   /** The line's right edge: the view's side. */
   let right: CGFloat
@@ -29,13 +32,14 @@ struct LineDrawer {
    */
   func draw(_ line: TerminalLine, in context: CGContext, images: ((ImageLayer) -> Void)? = nil) {
     images?(.belowBackground)
-    // A colored cell at either edge of the line colors the margin beside it too, out to the screen's
-    // side, as Ghostty's extended padding does: a program's full-width rows look edge to edge, and
-    // lines on the default background keep their margins.
+    // A program's full-width row colors the margins beside it too, out to the screen's sides, so
+    // it looks edge to edge. Any other line keeps its margins.
     for background in line.backgrounds {
       var rect = span(background.start, background.len)
-      if background.start == 0 { rect = rect.union(CGRect(x: 0, y: 0, width: 1, height: height)) }
-      if UInt32(background.start) + UInt32(background.len) >= UInt32(columns) {
+      if line.edgeToEdge, background.start == 0 {
+        rect = rect.union(CGRect(x: 0, y: 0, width: 1, height: height))
+      }
+      if line.edgeToEdge, UInt32(background.start) + UInt32(background.len) >= UInt32(columns) {
         rect.size.width = max(rect.width, right - rect.minX)
       }
       context.setFillColor(cgColor(background.color))

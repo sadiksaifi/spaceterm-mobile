@@ -82,10 +82,10 @@ pub struct DrawnScreen {
     pub lines: Vec<TerminalLine>,
 }
 
-/// `rows`, a `PaneScreen`'s, drawn as the live terminal draws its lines in `style`, this device's
-/// Terminal Theme: palette entries past the theme's 16 are xterm's.
+/// `rows`, a `PaneScreen`'s `columns` wide, drawn as the live terminal draws its lines in `style`,
+/// this device's Terminal Theme: palette entries past the theme's 16 are xterm's.
 #[uniffi::export]
-pub fn draw_screen(rows: Vec<Vec<ScreenRun>>, style: TerminalStyle) -> DrawnScreen {
+pub fn draw_screen(rows: Vec<Vec<ScreenRun>>, columns: u16, style: TerminalStyle) -> DrawnScreen {
     let theme = presentation(&style);
     let mut palette: Vec<[u8; 3]> = (0..=255).map(xterm).collect();
     palette[..16].copy_from_slice(&theme.palette);
@@ -118,7 +118,7 @@ pub fn draw_screen(rows: Vec<Vec<ScreenRun>>, style: TerminalStyle) -> DrawnScre
                     });
                 }
             }
-            painter.cells_line(&cells)
+            painter.cells_line(&cells, columns)
         })
         .collect();
     DrawnScreen {
@@ -599,7 +599,7 @@ mod tests {
             }]]
         );
 
-        let drawn = draw_screen(rows, style());
+        let drawn = draw_screen(rows, 80, style());
         let texts: Vec<_> = drawn.lines[0]
             .text
             .iter()
@@ -621,7 +621,7 @@ mod tests {
             style.underline = 3;
         });
         let rows = live(vec![row(0, vec![run("▐▛█", logo), run("hi", red_on_gray)])]);
-        let drawn = draw_screen(rows, style());
+        let drawn = draw_screen(rows, 80, style());
 
         assert_eq!(drawn.background, 0x0000_00ff);
         let line = &drawn.lines[0];
@@ -653,5 +653,25 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(3, 2, crate::terminal::draw::LineKind::CurlyUnderline)]
         );
+    }
+    #[test]
+    fn only_a_snapshot_row_colored_across_the_screen_reaches_into_the_margins() {
+        let blue = inline(|style| style.background = Color::Rgb([0, 0, 0xff]));
+        let reversed = inline(|style| style.flags = flags::INVERSE);
+        // A band across all 80 columns, and Pi's own cursor at the start of a row the snapshot
+        // trims to that one cell.
+        let rows = live(vec![
+            row(0, vec![run(&" ".repeat(80), blue)]),
+            row(
+                1,
+                vec![run(" ", reversed), run(&" ".repeat(79), StyleRef::Default)],
+            ),
+        ]);
+        assert_eq!(rows[1].len(), 1);
+
+        let drawn = draw_screen(rows, 80, style());
+
+        assert!(drawn.lines[0].edge_to_edge);
+        assert!(!drawn.lines[1].edge_to_edge);
     }
 }

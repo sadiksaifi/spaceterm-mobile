@@ -25,7 +25,10 @@ import uniffi.spaceterm_mobile.TerminalLine
 class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   /** Where the first column starts. */
   var left = 0f
-  /** The screen's columns. A background out to the last one colors the margin out to `right`. */
+  /**
+   * The screen's columns. An edge-to-edge line's background out to the last one colors the margin
+   * out to `right`.
+   */
   var columns = 0
   /** The line's right edge: the view's side. */
   var right = 0f
@@ -56,15 +59,14 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
    */
   fun draw(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
     images?.invoke(ImageLayer.BELOW_BACKGROUND)
-    // A colored cell at either edge of the line colors the margin beside it too, out to the screen's
-    // side, as Ghostty's extended padding does: a program's full-width rows look edge to edge, and
-    // lines on the default background keep their margins.
+    // A program's full-width row colors the margins beside it too, out to the screen's sides, so
+    // it looks edge to edge. Any other line keeps its margins.
     for (background in line.backgrounds) {
       val start = background.start.toInt()
       val length = background.len.toInt()
       span(start, length, rect)
-      if (start == 0) rect.left = 0f
-      if (start + length >= columns) rect.right = max(rect.right, right)
+      if (line.edgeToEdge && start == 0) rect.left = 0f
+      if (line.edgeToEdge && start + length >= columns) rect.right = max(rect.right, right)
       fill.color = argb(background.color)
       canvas.drawRect(rect, fill)
     }

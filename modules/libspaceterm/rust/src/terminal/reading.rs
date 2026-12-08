@@ -297,8 +297,8 @@ impl Window {
 pub(crate) enum Copied {
     Text(SelectionCopy),
     /// A row of the Selection could not be read: the Machine refused its page, it left the
-    /// history, or the connection ended first. Copying `selection` again starts over.
-    Failed(TerminalSelection),
+    /// history, or the connection ended first.
+    Failed,
 }
 
 /// Rows `start` up to `end` that `reach` runs through, each wrapped onto the next, with the first
@@ -478,8 +478,8 @@ pub(crate) struct Reading {
     presented: PresentationGeneration,
     /// The last scroll applied.
     scrolled: u64,
-    /// The Selection a copy waits for rows of.
-    copying: Option<TerminalSelection>,
+    /// Whether a copy waits for rows.
+    copying: bool,
     /// The Terminal Find query while Find is open, numbered as the platform numbered it.
     find: Option<(FindQueryGeneration, String)>,
     /// The number of the last query the platform set or ended.
@@ -748,35 +748,33 @@ impl Reading {
             start,
             end: (selection.end_line, selection.end_column),
         };
-        self.copying = None;
+        self.copying = false;
         if !self.scrollback.select(Some(selected)) && !self.scrollback.selection_present() {
             return None;
         }
         let outcome = self.scrollback.copy(SelectionCopyOptions::default());
-        self.settle(selection, outcome)
+        self.settle(outcome)
     }
 
     /// What the copy that waited for rows came to, once it completed or failed.
     pub(crate) fn copied(&mut self) -> Option<Copied> {
-        let selection = self.copying?;
-        if !self.scrollback.copy_settled() {
+        if !self.copying || !self.scrollback.copy_settled() {
             return None;
         }
         let outcome = self.scrollback.take_settled_copy();
-        self.settle(selection, outcome)
+        self.settle(outcome)
     }
 
-    fn settle(&mut self, selection: TerminalSelection, outcome: CopyOutcome) -> Option<Copied> {
-        if outcome == CopyOutcome::Pending {
-            self.copying = Some(selection);
+    fn settle(&mut self, outcome: CopyOutcome) -> Option<Copied> {
+        self.copying = outcome == CopyOutcome::Pending;
+        if self.copying {
             return None;
         }
         // The platform shows the Selection; this one only copies.
         self.scrollback.select(None);
-        self.copying = None;
         match outcome {
             CopyOutcome::Ready(copy) => Some(Copied::Text(copy)),
-            CopyOutcome::Failed => Some(Copied::Failed(selection)),
+            CopyOutcome::Failed => Some(Copied::Failed),
             CopyOutcome::Nothing | CopyOutcome::Pending => None,
         }
     }
@@ -786,9 +784,11 @@ impl Reading {
     /// connection asks for their rows again. Cached rows stay for a reconnect to the same Session.
     pub(crate) fn disconnect(&mut self) -> Option<Copied> {
         self.scrollback.disconnect();
-        let selection = self.copying.take()?;
+        if !std::mem::take(&mut self.copying) {
+            return None;
+        }
         self.scrollback.select(None);
-        Some(Copied::Failed(selection))
+        Some(Copied::Failed)
     }
 
     /// Returns the view to the screen, as typing does. Whether it moved.
@@ -1444,7 +1444,7 @@ mod tests {
     fn copied(copy: Option<Copied>) -> Option<String> {
         match copy? {
             Copied::Text(copy) => Some(copy.plain_text.to_string()),
-            Copied::Failed(_) => None,
+            Copied::Failed => None,
         }
     }
 
@@ -1873,7 +1873,7 @@ mod tests {
         answer(&mut reading, Some(history));
         assert!(reading.copy(line).is_none());
         answer(&mut reading, None);
-        assert!(matches!(reading.copied(), Some(Copied::Failed(failed)) if failed == line));
+        assert!(matches!(reading.copied(), Some(Copied::Failed)));
 
         // A copy waiting when the connection ends fails with it, and the pages it asked for are
         // no refusal: once the Pane is claimed again, the view's rows among them come.
@@ -1882,7 +1882,7 @@ mod tests {
         assert!(reading.copy(line).is_none());
         let asked = reading.requests();
         let first = asked.iter().map(|request| request.start).min().unwrap();
-        assert!(matches!(reading.disconnect(), Some(Copied::Failed(failed)) if failed == line));
+        assert!(matches!(reading.disconnect(), Some(Copied::Failed)));
         assert!(reading.disconnect().is_none());
         answer_each(&mut reading, asked, None);
         reading.attach([1; 32]);

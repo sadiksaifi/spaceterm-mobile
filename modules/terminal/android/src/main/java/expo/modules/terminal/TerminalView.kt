@@ -46,7 +46,6 @@ import uniffi.spaceterm_mobile.Swipes
 import uniffi.spaceterm_mobile.TerminalFind
 import uniffi.spaceterm_mobile.TerminalListener
 import uniffi.spaceterm_mobile.TerminalScreen
-import uniffi.spaceterm_mobile.TerminalSelection
 import uniffi.spaceterm_mobile.TerminalState
 import uniffi.spaceterm_mobile.TerminalStyle
 
@@ -196,7 +195,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   private val pasteDialog = TerminalDialog(this)
   private var pasteAsked: ULong? = null
   private val tooLargeDialog = TerminalDialog(this)
-  /** Offers to copy again what a copy could not read. */
+  /** Tells a copy could not read all of its lines. */
   private val copyFailedDialog = TerminalDialog(this)
   /** Read from the thread that reads its screens too. */
   @Volatile internal var terminal: PaneTerminal? = null
@@ -695,7 +694,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     canvas.show(null)
     scroll.reset()
     selection.show(null)
-    // Its paste went with its channel, and what a size limit dialog told and a copy to try again
+    // Its paste went with its channel, and what a size limit dialog told and a copy that failed
     // were of its Pane.
     pasteDialog.dismiss()
     tooLargeDialog.dismiss()
@@ -828,17 +827,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     tooLargeDialog.show(text.title, text.message, text.ok, null) {}
   }
 
-  /**
-   * Tells the person a copy of `selection` copied nothing, as some of its lines could not be read,
-   * and copies it again if they ask.
-   */
-  internal fun tellCopyFailed(selection: TerminalSelection) {
+  /** Tells the person a copy copied nothing, as some of its lines could not be read. */
+  internal fun tellCopyFailed() {
     val text = copyFailedText ?: return
-    val terminal = terminal ?: return
     if (!isAttachedToWindow) return
-    copyFailedDialog.show(text.title, text.message, text.tryAgain, text.cancel) { again ->
-      if (again) terminal.copy(selection)
-    }
+    copyFailedDialog.show(text.title, text.message, text.ok, null) {}
   }
 
   /** Tells the person a paste held more than `limit` bytes, so nothing was sent. */
@@ -959,8 +952,8 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
     main.post { view.get()?.copy(text, html) }
   }
 
-  override fun copyFailed(selection: TerminalSelection) {
-    main.post { view.get()?.tellCopyFailed(selection) }
+  override fun copyFailed() {
+    main.post { view.get()?.tellCopyFailed() }
   }
 
   override fun clipboardWrite(id: ULong) {

@@ -81,9 +81,10 @@ pub trait TerminalListener: Send + Sync {
     fn paste_requested(&self);
     /// Text for the pasteboard: what `PaneTerminal::copy` copied, as plain text and as HTML.
     fn copied(&self, text: String, html: Option<String>);
-    /// `PaneTerminal::copy` of `selection` copied nothing: some of its lines could not be read, as
-    /// the Machine no longer keeps them or the connection ended first. Copying it again may.
-    fn copy_failed(&self, selection: TerminalSelection);
+    /// `PaneTerminal::copy` copied nothing: some of its lines could not be read, as the Machine
+    /// no longer keeps them or the connection ended first. The person selects them again to copy
+    /// what can be read now.
+    fn copy_failed(&self);
     /// A program copies text to the pasteboard: take it with `PaneTerminal::clipboard_write_text`,
     /// then answer `PaneTerminal::clipboard_written` with `id`.
     fn clipboard_write(&self, id: u64);
@@ -1838,7 +1839,7 @@ fn copied(shared: &Shared, copy: Option<Copied>) {
             let html = copy.html.as_deref().map(str::to_owned);
             shared.listener.copied(copy.plain_text.to_string(), html);
         }
-        Some(Copied::Failed(selection)) => shared.listener.copy_failed(selection),
+        Some(Copied::Failed) => shared.listener.copy_failed(),
         None => {}
     }
 }

@@ -104,8 +104,7 @@ data class CopyTooLargeText(
 data class CopyFailedText(
   @Field val title: String = "",
   @Field val message: String = "",
-  @Field val tryAgain: String = "",
-  @Field val cancel: String = ""
+  @Field val ok: String = ""
 ) : Record
 
 /** What programs may do with the clipboard, as the person set it. */

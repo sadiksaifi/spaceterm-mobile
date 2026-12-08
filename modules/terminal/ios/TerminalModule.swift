@@ -92,8 +92,7 @@ struct PasteTooLargeText: Record {
 struct CopyFailedText: Record {
   @Field var title = ""
   @Field var message = ""
-  @Field var tryAgain = ""
-  @Field var cancel = ""
+  @Field var ok = ""
 }
 
 /** The words of the alert that tells why programs' reads of the pasteboard are refused. */

@@ -113,7 +113,7 @@ final class TerminalView: ExpoView {
   private weak var pasteAlert: UIAlertController?
   /** The paste request `pasteAlert` asks about. */
   private var pasteAsked: UInt64?
-  /** Offers to copy again what a copy could not read. */
+  /** Tells a copy could not read all of its lines. */
   private weak var copyAlert: UIAlertController?
   /** The state `onState` last told. */
   private var told: TerminalState?
@@ -626,7 +626,7 @@ final class TerminalView: ExpoView {
     canvas.show(nil)
     scroll.reset()
     selection.show(nil)
-    // Its paste went with its channel, and a copy to try again was of its Pane.
+    // Its paste went with its channel, and a copy that failed was of its Pane.
     pasteAlert?.dismiss(animated: false)
     copyAlert?.dismiss(animated: false)
   }
@@ -740,21 +740,13 @@ final class TerminalView: ExpoView {
     presenter.present(alert, animated: true)
   }
 
-  /**
-   * Tells the person a copy of `selection` copied nothing, as some of its lines could not be read,
-   * and copies it again if they ask.
-   */
-  fileprivate func tellCopyFailed(_ selection: TerminalSelection) {
-    guard let text = copyFailedText, window != nil, let terminal,
+  /** Tells the person a copy copied nothing, as some of its lines could not be read. */
+  fileprivate func tellCopyFailed() {
+    guard let text = copyFailedText, window != nil,
       let presenter = appContext?.utilities?.currentViewController()
     else { return }
     let alert = UIAlertController(title: text.title, message: text.message, preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: text.cancel, style: .cancel))
-    let again = UIAlertAction(title: text.tryAgain, style: .default) { [weak terminal] _ in
-      terminal?.copy(selection: selection)
-    }
-    alert.addAction(again)
-    alert.preferredAction = again
+    alert.addAction(UIAlertAction(title: text.ok, style: .cancel))
     copyAlert = alert
     presenter.present(alert, animated: true)
   }
@@ -961,8 +953,8 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
     DispatchQueue.main.async { [weak self] in self?.view?.pasteboard(text: text, html: html) }
   }
 
-  func copyFailed(selection: TerminalSelection) {
-    DispatchQueue.main.async { [weak self] in self?.view?.tellCopyFailed(selection) }
+  func copyFailed() {
+    DispatchQueue.main.async { [weak self] in self?.view?.tellCopyFailed() }
   }
 
   func clipboardWrite(id: UInt64) {

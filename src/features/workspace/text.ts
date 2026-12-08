@@ -79,13 +79,12 @@ export const text = {
   },
   /**
    * A copy that could not read every selected line, as the Machine no longer keeps some or the
-   * connection ended first, which copies nothing. Desktop says the same of a failed Copy Selection.
+   * connection ended first, which copies nothing. Selecting again copies what can be read now.
    */
   copyFailedAlert: {
     title: cased("Can’t Copy Text", "Can’t copy text"),
-    message: "SpaceTerm couldn’t read all of the selected text. Try again.",
-    tryAgain: cased("Try Again", "Try again"),
-    cancel: "Cancel",
+    message: "SpaceTerm couldn’t read all of the selected text. Select the text again to copy it.",
+    ok: "OK",
   },
   /** Once programs' reads of the clipboard are refused, as the system asks before each one. */
   clipboardReadAlert: {

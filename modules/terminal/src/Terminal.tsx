@@ -107,9 +107,9 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   copyTooLargeText?: { title: string; message: string; ok: string };
   /**
    * The words of the alert that tells a copy could not read all of its lines, so nothing was
-   * copied. `tryAgain` copies the same lines again.
+   * copied.
    */
-  copyFailedText: { title: string; message: string; tryAgain: string; cancel: string };
+  copyFailedText: { title: string; message: string; ok: string };
   /**
    * What programs may do with the pasteboard: put text there, and read it. Reading it may ask the
    * person to allow it.

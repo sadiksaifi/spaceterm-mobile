@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
@@ -612,7 +613,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    */
   fun closeFind(keyboard: Boolean = true) {
     if (!finding) return
-    val typing = findTyping() && imeVisible()
+    // A hardware keyboard stands in for the system's, as does a key typed into the query, which
+    // left touch mode: typing goes back to the terminal with no system keyboard up.
+    val hardware = resources.configuration.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+    val typing = findTyping() && (imeVisible() || hardware || !isInTouchMode)
     finding = false
     terminal?.find(null)
     tellFind()

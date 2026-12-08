@@ -17,13 +17,29 @@ import { fillMaxWidth, semantics, weight } from "@expo/ui/jetpack-compose/modifi
 import { useRef, useState } from "react";
 import type { ColorValue } from "react-native";
 
+import { keyShortcuts, type KeyShortcut } from "@/modules/compose-modifiers";
+
 import type { TerminalFinding } from "../../frame-model";
 import { text } from "../../text";
 
 /**
+ * Escape closes Find, as on iOS. Enter and Ctrl-G step to the next match and, with Shift, to the
+ * previous one, as in Chrome's find in page on Android, where Command-G's Meta-G never reaches
+ * the app. Ctrl-G is the field's, not the terminal's.
+ */
+const SHORTCUTS: readonly KeyShortcut<"close" | "next" | "previous">[] = [
+  { name: "close", key: "ESCAPE" },
+  { name: "next", key: "ENTER" },
+  { name: "previous", key: "ENTER", shift: true },
+  { name: "next", key: "G", ctrl: true },
+  { name: "previous", key: "G", ctrl: true, shift: true },
+];
+
+/**
  * Terminal Find in the top app bar, as a find in a page is on Android: Close Find, the query with
  * the keyboard up for it and what it found, Clear text once there is a query, then Find Previous
- * and Find Next. The keyboard's Search key finds the next match, as Return does on iOS.
+ * and Find Next. The keyboard's Search key finds the next match, as Return does on iOS, and a
+ * hardware keyboard has the shortcuts above.
  */
 export function FindBar({
   finding,
@@ -58,7 +74,14 @@ export function FindBar({
             keyboardOptions={{ autoCorrectEnabled: false, imeAction: "search" }}
             keyboardActions={{ onSearch: () => any && finding.step("next") }}
             onValueChange={changed}
-            modifiers={[weight(1), semantics({ contentDescription: text.find })]}
+            modifiers={[
+              weight(1),
+              semantics({ contentDescription: text.find }),
+              keyShortcuts(SHORTCUTS, (shortcut) => {
+                if (shortcut === "close") finding.close();
+                else if (any) finding.step(shortcut);
+              }),
+            ]}
           >
             <BasicTextField.DecorationBox>
               <Box contentAlignment="centerStart">

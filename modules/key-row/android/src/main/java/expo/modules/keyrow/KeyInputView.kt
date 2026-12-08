@@ -6,6 +6,7 @@ import android.content.res.Configuration
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
@@ -146,6 +147,8 @@ class KeyInputView(context: Context) : View(context), RowActions {
     // Focusable in touch mode only while it has the keyboard: a view that is gives focus back to
     // itself when it clears it, so the keyboard would not stay down.
     isFocusable = true
+    // The cursor shows that the terminal has the typing, so focus from a key draws no highlight.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) defaultFocusHighlightEnabled = false
     setOnClickListener { if (active && takesTap()) showKeyboard() }
     ViewCompat.setWindowInsetsAnimationCallback(this, KeyboardSlide())
   }

@@ -361,9 +361,9 @@ struct Predicted {
     drawn: Arc<ScreenSnapshot<Hyperlink>>,
 }
 
-/// The current match of a query, kept across a change of history epoch. A grid that changes
-/// height starts a new epoch, as the keyboard does, which loses the current match and the view;
-/// lines keep their numbers, so both come back where they were.
+/// The current match of a query, kept across a change of history epoch. A taller grid that takes
+/// rows back from history starts a new epoch, as the keyboard going away does, which loses the
+/// current match; the epoch numbers the same lines anew, so it comes back on its line.
 #[derive(Clone, Copy)]
 struct Current {
     generation: FindQueryGeneration,
@@ -372,8 +372,6 @@ struct Current {
     before: usize,
     /// The query's matches when it was current.
     matches: usize,
-    /// The view's top, `None` while it followed the screen.
-    top: Option<u64>,
 }
 
 impl Reading {
@@ -438,17 +436,50 @@ impl Reading {
         self.presented = self.presented.next();
         self.frames += 1;
         let screen = Arc::new(snapshot(decoded, self.presented));
-        let epoch = self.frame.as_ref().map(|frame| frame.history.epoch);
+        let previous = self
+            .frame
+            .as_ref()
+            .map(|frame| (frame.history, frame.geometry));
+        // The line at the view's top, while it is in history.
+        let view = self.scrollback.accessibility_view();
+        let top = view
+            .history
+            .filter(|_| view.scrolled > 0)
+            .map(|history| history.total - view.scrolled);
+        let before = self
+            .screen
+            .as_ref()
+            .zip(previous)
+            .map(|(screen, (history, geometry))| cursor_line(screen, history, geometry));
+        // A new epoch sends the view back to the screen and drops the current match, as the
+        // Scrollback does, unless it numbers the same lines anew: then both stay on their lines.
         self.scrollback.screen(Arc::clone(&screen));
-        // A new epoch sends the view back to the screen and drops the current match.
-        if epoch.is_some_and(|epoch| epoch != decoded.history.epoch)
-            && let Some(current) = self.current.take()
+        if let Some((history, geometry)) =
+            previous.filter(|(history, _)| history.epoch != decoded.history.epoch)
         {
-            if let Some(top) = current.top {
-                self.scrollback
-                    .scroll_to(top.saturating_sub(decoded.history.oldest));
+            // A match still waiting from an earlier epoch goes on waiting.
+            let current = self.restore.take().or(self.current.take());
+            self.current = None;
+            let after = cursor_line(&screen, decoded.history, decoded.geometry);
+            let oldest = decoded.history.oldest;
+            let rebase = before
+                .filter(|_| renumbered((history, geometry), (decoded.history, decoded.geometry)))
+                .map(|before| {
+                    move |line: u64| {
+                        (line + after)
+                            .checked_sub(before)
+                            .filter(|line| *line >= oldest)
+                    }
+                });
+            if let Some(rebase) = rebase {
+                if let Some(top) = top.and_then(rebase) {
+                    self.scrollback.scroll_to(top - oldest);
+                }
+                self.restore = current.and_then(|current| {
+                    let line = rebase(current.line)?;
+                    Some(Current { line, ..current })
+                });
             }
-            self.restore = Some(current);
         }
         self.screen = Some(Arc::clone(&screen));
         self.frame = Some(Frame {
@@ -755,7 +786,6 @@ impl Reading {
                     line: *line,
                     before,
                     matches: find.total_matches,
-                    top: (top < history.total).then_some(top),
                 })
             });
         let find = snapshot.map(|find| TerminalFind {
@@ -1011,6 +1041,25 @@ impl Reading {
     }
 }
 
+/// Whether a new epoch, going from `previous` to `next`, numbers the same lines anew: a taller
+/// screen of the same width took rows back from history, as when the keyboard goes away. Lines
+/// then keep their place from the cursor's line. Any other new epoch rewrapped history, which
+/// moves lines apart, or cleared it, as `clear` or a reset does, which leaves none of them.
+fn renumbered(previous: (History, Geometry), next: (History, Geometry)) -> bool {
+    let ((before, was), (after, now)) = (previous, next);
+    let retained = |history: History| history.total - history.oldest;
+    now.columns == was.columns && now.rows > was.rows && retained(after) < retained(before)
+}
+
+/// The cursor's line in `screen`, or without a cursor the line below the screen's last.
+fn cursor_line(screen: &ScreenSnapshot<Hyperlink>, history: History, geometry: Geometry) -> u64 {
+    history.total
+        + screen
+            .cursor
+            .position
+            .map_or(u64::from(geometry.rows), |position| u64::from(position.row))
+}
+
 /// What a swipe moves in `modes`. A program that reports the mouse takes the wheel; on the
 /// alternate screen, which has no Scrollback, one that asked for alternate scrolling takes it as
 /// arrow keys.
@@ -1072,17 +1121,31 @@ mod tests {
         rows: Vec<Row>,
         cursor: Cursor,
     ) -> Arc<ScreenSnapshot<Hyperlink>> {
+        let history = History {
+            epoch,
+            oldest: 0,
+            total: 5000,
+        };
+        frame_at(reading, history, 4, modes, rows, cursor)
+    }
+
+    /// Gives `reading` a frame of a screen `height` rows tall below `history`, as `frame_with`
+    /// describes.
+    fn frame_at(
+        reading: &mut Reading,
+        history: History,
+        height: u16,
+        modes: Modes,
+        rows: Vec<Row>,
+        cursor: Cursor,
+    ) -> Arc<ScreenSnapshot<Hyperlink>> {
         let update = ScreenUpdate {
             rows,
             cursor,
-            history: History {
-                epoch,
-                oldest: 0,
-                total: 5000,
-            },
+            history,
             geometry: Some(Geometry {
                 columns: 10,
-                rows: 4,
+                rows: height,
                 cell_pixels: Some((8, 16)),
             }),
             modes: Some(modes),
@@ -1296,9 +1359,9 @@ mod tests {
         );
     }
 
-    /// Answers every page `reading` asks for, line 4990 of history reading `foo 42` and every
+    /// Answers every page `reading` asks for, line `found` of history reading `foo 42` and every
     /// other line `.`.
-    fn read_history(reading: &mut Reading) {
+    fn read_history(reading: &mut Reading, found: u64) {
         loop {
             let requests = reading.requests();
             if requests.is_empty() {
@@ -1308,7 +1371,7 @@ mod tests {
                 let rows = (0..request.rows)
                     .map(|index| {
                         let line = request.start + u64::from(index);
-                        row(index, if line == 4990 { "foo 42" } else { "." }, false)
+                        row(index, if line == found { "foo 42" } else { "." }, false)
                     })
                     .collect();
                 let page = Page {
@@ -1341,7 +1404,7 @@ mod tests {
     fn find_counts_matches_in_history_and_on_screen_and_a_step_shows_the_current_one() {
         let mut reading = reading_with(Modes::default(), vec![row(0, "x 42 y", false)]);
         reading.find(1, Some("42".to_owned()));
-        read_history(&mut reading);
+        read_history(&mut reading, 4990);
 
         // Nothing is current before a step, and only the lines a screen carries draw matches.
         let (screen, _) = reading.present(&theme()).unwrap();
@@ -1391,33 +1454,117 @@ mod tests {
         assert!(!reading.find_step(FindStep::Next));
     }
 
+    /// Gives `reading` a frame of a shell's screen `height` rows tall, its cursor on row `cursor`,
+    /// below history of epoch, oldest line and total `history`.
+    fn shell(
+        reading: &mut Reading,
+        (epoch, oldest, total): (u64, u64, u64),
+        height: u16,
+        rows: Vec<Row>,
+        cursor: u16,
+    ) {
+        let history = History {
+            epoch,
+            oldest,
+            total,
+        };
+        let cursor = Cursor {
+            position: Some(spaceterm_protocol::protocol::screen::CursorPosition {
+                column: 0,
+                row: cursor,
+                width: 1,
+            }),
+            visible: true,
+            blinking: false,
+            shape: 0,
+        };
+        frame_at(reading, history, height, Modes::default(), rows, cursor);
+    }
+
     #[test]
-    fn a_new_history_epoch_keeps_the_current_match_and_the_view_once_history_is_read_again() {
-        let rows = || vec![row(0, "x 42 y", false)];
-        let mut reading = reading_with(Modes::default(), rows());
+    fn a_taller_screen_that_takes_rows_back_from_history_keeps_the_view_on_its_lines() {
+        let rows = || vec![row(0, "$", false)];
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        shell(&mut reading, (1, 1000, 5000), 4, rows(), 3);
+        assert!(reading.scroll(3000, 1));
+        assert_eq!(window(&mut reading).1, 3000);
+
+        // The keyboard goes away: two more rows take the two newest rows of history back onto
+        // the screen, and the new epoch counts lines from the oldest again, 1000 lines back.
+        shell(&mut reading, (2, 0, 3998), 6, rows(), 5);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!((screen.place.top, screen.place.screen), (2000, 3998));
+
+        // A view that followed the screen goes on following it.
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        shell(&mut reading, (1, 1000, 5000), 4, rows(), 3);
+        shell(&mut reading, (2, 0, 3998), 6, rows(), 5);
+        let (screen, _) = reading.present(&theme()).unwrap();
+        assert_eq!((screen.place.top, screen.place.screen), (3998, 3998));
+    }
+
+    #[test]
+    fn a_taller_screen_keeps_the_current_match_once_history_is_read_again() {
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        let rows = vec![row(0, "x 42 y", false)];
+        shell(&mut reading, (1, 1000, 5000), 4, rows, 3);
         reading.find(1, Some("42".to_owned()));
-        read_history(&mut reading);
+        read_history(&mut reading, 4990);
         assert!(reading.find_step(FindStep::Previous));
         assert!(reading.find_step(FindStep::Previous));
         assert_eq!(reading.present(&theme()).unwrap().0.place.top, 4990);
 
-        // The grid's height changed, as the keyboard changes it: the view stays meanwhile.
-        frame(&mut reading, 2, Modes::default(), rows());
+        // The grid grows, taking two rows back from history: the view stays on its lines
+        // meanwhile, which the new epoch numbers 1000 lower.
+        let rows = vec![
+            row(0, ".", false),
+            row(1, ".", false),
+            row(2, "x 42 y", false),
+        ];
+        shell(&mut reading, (2, 0, 3998), 6, rows, 5);
         let (screen, _) = reading.present(&theme()).unwrap();
-        assert_eq!(screen.place.top, 4990);
+        assert_eq!(screen.place.top, 3990);
         assert_eq!(screen.find.unwrap().current, None);
 
-        read_history(&mut reading);
+        read_history(&mut reading, 3990);
         let (screen, _) = reading.present(&theme()).unwrap();
         let find = screen.find.unwrap();
-        assert_eq!((find.current, screen.place.top), (Some(1), 4990));
+        assert_eq!((find.current, screen.place.top), (Some(1), 3990));
         assert_eq!(
             find.current_lines,
             Some(FoundLines {
-                first: 4990,
-                last: 4990
+                first: 3990,
+                last: 3990
             })
         );
+    }
+
+    #[test]
+    fn a_new_epoch_that_clears_history_sends_the_view_to_the_screen_and_drops_the_match() {
+        // As the screen stays, and as it grows in the same frame.
+        for height in [4, 6] {
+            let mut reading = Reading::default();
+            reading.attach([1; 32]);
+            let rows = vec![row(0, "x 42 y", false)];
+            shell(&mut reading, (1, 0, 5000), 4, rows, 3);
+            reading.find(1, Some("42".to_owned()));
+            read_history(&mut reading, 4990);
+            assert!(reading.find_step(FindStep::Previous));
+            assert!(reading.find_step(FindStep::Previous));
+            assert_eq!(reading.present(&theme()).unwrap().0.place.top, 4990);
+
+            // `clear` with the Scrollback, or a reset: no line of history is left.
+            let rows = vec![row(0, "x 42 y", false)];
+            shell(&mut reading, (2, 0, 0), height, rows, 1);
+            read_history(&mut reading, 4990);
+            let (screen, _) = reading.present(&theme()).unwrap();
+            assert_eq!((screen.place.top, screen.place.screen), (0, 0));
+            let find = screen.find.unwrap();
+            assert_eq!((find.matches, find.current), (1, None));
+        }
     }
 
     #[test]

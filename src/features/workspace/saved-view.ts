@@ -27,6 +27,44 @@ export function shownView(saved: SavedView, visible: readonly Tab[]): ShownView 
 }
 
 /**
+ * `saved` with its Tab, or the Pane that Tab is zoomed into, replaced by its neighbor once it was
+ * listed `before` and has gone `after`: the first after it in the order `before` listed that is
+ * still listed, else the last before it. A closed Tab or Pane so gives way to the one beside it
+ * rather than to the first Tab or to the canvas. The zooms of other Tabs are left to
+ * `listedZooms`. Returns `saved` itself when nothing changes.
+ */
+export function followedView(
+  saved: SavedView,
+  before: readonly Tab[],
+  after: readonly Tab[],
+): SavedView {
+  if (saved.tab === null) return saved;
+  const tab = neighbor(saved.tab, before, after);
+  const zoomed = saved.zoom[saved.tab];
+  const was = before.find((each) => each.id === saved.tab)?.panes;
+  const now = after.find((each) => each.id === saved.tab)?.panes;
+  const pane =
+    zoomed === undefined || was === undefined || now === undefined
+      ? null
+      : neighbor(zoomed, was, now);
+  const zoom = pane === null || pane === zoomed ? saved.zoom : { ...saved.zoom, [saved.tab]: pane };
+  return tab === saved.tab && zoom === saved.zoom ? saved : { tab, zoom };
+}
+
+/**
+ * `id` while `after` lists it, else its neighbor among `after` in the order of `before`, or `id`
+ * itself when `before` did not list it or nothing beside it is left.
+ */
+function neighbor(id: string, before: readonly { id: string }[], after: readonly { id: string }[]) {
+  const listed = (each: { id: string }) => after.some((other) => other.id === each.id);
+  if (after.some((each) => each.id === id)) return id;
+  const at = before.findIndex((each) => each.id === id);
+  if (at === -1) return id;
+  const next = before.slice(at + 1).find(listed) ?? before.slice(0, at).findLast(listed);
+  return next?.id ?? id;
+}
+
+/**
  * `saved` with what the Workspace showed, `shown`, and without what no longer exists among all of
  * its `tabs`: a Tab that has gone, or a zoom into a Tab or Pane that has gone. A Tab left with one
  * Pane loses its zoom too, so a later split shows its canvas. Returns `saved` itself when nothing

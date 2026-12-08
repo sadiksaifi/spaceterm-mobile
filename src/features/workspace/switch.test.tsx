@@ -445,6 +445,19 @@ it("forgets a zoom whose Tab had one Pane while another Workspace showed", async
   expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
 });
 
+it("shows the Tab after one that closed while another Workspace showed", async () => {
+  const machine = fakeClient();
+  const tabs = [tab("t1", "a1"), tab("t2", "a2"), tab("t3", "a3")];
+  machine.publish("connected", tabs);
+  await open(machine.client, `/workspace/${machine.id}/a`);
+  await act(async () => sessions.get("a")!.switchTab("t2"));
+  await switchTo("a", "b");
+
+  await act(async () => machine.publish("connected", [tabs[0], tabs[2]]));
+  await switchTo("b", "a");
+  expect(sessions.get("a")!.tab?.id).toBe("t3");
+});
+
 /** The native screen of each Pane route, as the native stack draws it. */
 type NativeScreen = {
   type: string;
@@ -523,13 +536,25 @@ it("keeps a closed Pane's screen on its way out, never the canvas in its place",
   const machine = fakeClient();
   await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
   mockDrawn.length = 0;
-  await act(async () => machine.publish("connected", [tab("ta", "a2", "a3")]));
+  await act(async () => machine.publish("connected", [tab("ta", "a2")]));
 
   expect(mockDrawn.filter((each) => each.startsWith("canvas"))).toEqual([]);
   expect(mockDrawn.at(-1)).toBe("pane a1 under undefined");
 
   await nextFrame();
   expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
+});
+
+it("puts the next Pane's screen in place of a closed Pane's, never the canvas", async () => {
+  const machine = fakeClient();
+  await open(machine.client, `/workspace/${machine.id}/a/pane/a1`);
+  await act(async () => machine.publish("connected", [tab("ta", "a1", "a2", "a3")]));
+  mockDrawn.length = 0;
+  await act(async () => machine.publish("connected", [tab("ta", "a2", "a3")]));
+
+  expect(mockDrawn.filter((each) => each.startsWith("canvas"))).toEqual([]);
+  await nextFrame();
+  expect(screen).toHavePathname(`/workspace/${machine.id}/a/pane/a2`);
 });
 
 describe("a Workspace left zoomed into a Pane", () => {

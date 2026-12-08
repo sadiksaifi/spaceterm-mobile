@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type { Machine, Pane, Tab } from "@/shared/machines/model";
 
-import { NO_SAVED_VIEW, settledView, shownView, stillListed, zoomed } from "./saved-view";
+import {
+  followedView,
+  NO_SAVED_VIEW,
+  settledView,
+  shownView,
+  stillListed,
+  zoomed,
+} from "./saved-view";
 
 const pane = (id: string): Pane => ({
   id,
@@ -95,6 +102,60 @@ describe("settledView", () => {
       tab: "t1",
       zoom: {},
     });
+  });
+});
+
+describe("followedView", () => {
+  const four = tab("t4", "p6");
+
+  it("shows the Tab after a closed Tab", () => {
+    const saved = { tab: "t2", zoom: {} };
+
+    expect(followedView(saved, tabs, [one, other]).tab).toBe("t3");
+  });
+
+  it("shows the Tab before a closed last Tab", () => {
+    const saved = { tab: "t3", zoom: {} };
+
+    expect(followedView(saved, tabs, [one, split]).tab).toBe("t2");
+  });
+
+  it("skips the Tabs that closed with it", () => {
+    const saved = { tab: "t2", zoom: {} };
+
+    expect(followedView(saved, [one, split, other, four], [one, four]).tab).toBe("t4");
+    expect(followedView(saved, [one, split, other], [one]).tab).toBe("t1");
+  });
+
+  it("zooms into the Pane after a closed zoomed Pane, else the one before it", () => {
+    const wide = tab("t2", "p2", "p3", "p7");
+
+    expect(
+      followedView({ tab: "t2", zoom: { t2: "p3" } }, [one, wide], [one, tab("t2", "p2", "p7")])
+        .zoom,
+    ).toEqual({ t2: "p7" });
+    expect(
+      followedView({ tab: "t2", zoom: { t2: "p7" } }, [one, wide], [one, tab("t2", "p2", "p3")])
+        .zoom,
+    ).toEqual({ t2: "p3" });
+  });
+
+  it("leaves the zooms of the Tabs not shown to be cleared", () => {
+    const saved = { tab: "t1", zoom: { t2: "p3" } };
+
+    expect(followedView(saved, tabs, [one, tab("t2", "p2", "p7"), other])).toBe(saved);
+  });
+
+  it("returns the view itself when what it shows is still listed", () => {
+    const saved = { tab: "t2", zoom: { t2: "p3" } };
+
+    expect(followedView(saved, tabs, [split])).toBe(saved);
+  });
+
+  it("leaves a Tab it never saw listed to the first Tab", () => {
+    const saved = { tab: "gone", zoom: {} };
+
+    expect(followedView(saved, tabs, [split, other])).toBe(saved);
   });
 });
 

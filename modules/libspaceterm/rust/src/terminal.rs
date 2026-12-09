@@ -1402,6 +1402,7 @@ fn claim_until_done(shared: &Arc<Shared>) {
             // A terminal released while it claimed drops the channel it got.
             Claimed::Attached(..) if shared.stopped() => return,
             Claimed::Attached(channel, lease, size, styles) => {
+                shared.uploads.found(&shared.shown, Some(lease.session));
                 reading.attach(lease.session);
                 // A move the platform made while no channel was there applies now, so the screens
                 // tell it was made: within the same Session's history, or nowhere in another's.
@@ -1445,12 +1446,14 @@ fn claim_until_done(shared: &Arc<Shared>) {
             }
             Claimed::Restored(restored) => {
                 graphics.clear();
+                shared.uploads.found(&shared.shown, None);
                 shared.set_state(shown(&restored));
                 // Another client may start the Session, which a new Inventory shows.
                 intent = wait(shared, None).intent();
             }
             Claimed::Unavailable => {
                 graphics.clear();
+                shared.uploads.found(&shared.shown, None);
                 shared.set_state(TerminalState::DirectoryUnavailable);
                 intent = wait(shared, None).intent();
             }
@@ -2051,9 +2054,12 @@ fn paste_upload(shared: &Shared, channel: &ChannelHandle) -> Option<Instant> {
         return None;
     }
     let session = view.lease.map(|lease| lease.session)?;
-    let text = shared.uploads.take_paste(&shared.shown, session)?;
-    view.sync_size();
-    match channel.paste(view.focus, &text) {
+    // Sent while the paste is held, so Cancel cannot take it back between the two.
+    let (sent, text) = shared.uploads.take_paste(&shared.shown, session, |text| {
+        view.sync_size();
+        (channel.paste(view.focus, text), text.to_owned())
+    })?;
+    match sent {
         Ok(serial) => {
             view.pastes.push((serial, now));
             view.sent(&[InputEvent::Paste { text, last: true }], serial, now);

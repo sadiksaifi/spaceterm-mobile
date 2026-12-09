@@ -21,6 +21,10 @@ pub struct TerminalLine {
     pub found: Vec<CellSpan>,
     pub text: Vec<TextRun>,
     pub lines: Vec<CellLine>,
+    /// A dashed underline under each cell a tap opens, in its text's color, drawn with the
+    /// underlines: a phone has no pointer to hover a link and show it, as Desktop does. None
+    /// shows under a cell with an underline of its own.
+    pub links: Vec<CellLine>,
     /// Whether every cell of the screen's width has a background, as in a program's full-width band. Only then do the
     /// backgrounds at the row's ends color the margins beside it: a colored cell at an edge of an
     /// otherwise plain row, such as a program's own cursor, stays in its cell.
@@ -207,7 +211,9 @@ impl Painter {
         found: &[FindHighlight],
     ) -> TerminalLine {
         let cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
-        line(&cells, &self.colors(), found, cells.len())
+        let mut line = line(&cells, &self.colors(), found, cells.len());
+        line.links = link_lines(row, &line.text, pack(self.foreground));
+        line
     }
 
     /// A row of `cells`, one per column, with no Find matches, on a screen `columns` wide. The
@@ -334,8 +340,50 @@ fn line(
         found,
         text,
         lines,
+        links: Vec::new(),
         edge_to_edge: columns > 0 && covered.is_some_and(|end| end >= columns),
     }
+}
+
+/// The dashed underline under the linked cells of `row`, whose text draws as `text`. A cell
+/// without text of its own, as a space inside a link, takes the color of the text before it in
+/// the link, or `foreground`.
+fn link_lines(row: &[CellSnapshot<Hyperlink>], text: &[TextRun], foreground: u32) -> Vec<CellLine> {
+    let color_at = |column: usize| {
+        text.iter()
+            .find(|run| {
+                (usize::from(run.column)..usize::from(run.column + run.width)).contains(&column)
+            })
+            .map(|run| run.color)
+    };
+    let mut lines: Vec<CellLine> = Vec::new();
+    let mut color = foreground;
+    for (at, cell) in row.iter().enumerate() {
+        if cell.hyperlink.is_none() {
+            color = foreground;
+            continue;
+        }
+        color = color_at(at).unwrap_or(color);
+        if cell.invisible
+            || cell.text.starts_with('\u{10eeee}')
+            || cell.underline != TerminalUnderlineSnapshot::None
+        {
+            continue;
+        }
+        match lines.last_mut() {
+            Some(last) if usize::from(last.start + last.len) == at && last.color == color => {
+                last.len += 1;
+            }
+            _ => lines.push(CellLine {
+                start: column(at),
+                len: 1,
+                color,
+                kind: LineKind::DashedUnderline,
+                blinking: false,
+            }),
+        }
+    }
+    lines
 }
 
 fn cursor(
@@ -429,12 +477,13 @@ fn column(value: usize) -> u16 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::links;
     use super::*;
     use spaceterm_protocol::pane::Color as WireColor;
     use spaceterm_protocol::pane::PresentationStyle;
     use spaceterm_protocol::protocol::screen::{
-        Cells, Colors as WireColors, Cursor, CursorPosition, Geometry, Modes, Row, Run,
-        ScreenUpdate, Style, StyleRef,
+        Cells, Colors as WireColors, Cursor, CursorPosition, Geometry, LinkDefinition, Modes, Row,
+        Run, ScreenUpdate, Style, StyleRef,
     };
     use spaceterm_terminal_client::screen::ScreenDecoder;
 
@@ -493,10 +542,15 @@ mod tests {
     }
 
     fn keyframe(rows: Vec<Row>, cursor: Cursor) -> Drawn {
-        keyframe_in(rows, cursor, session_colors())
+        keyframe_in(rows, cursor, session_colors(), Vec::new())
     }
 
-    fn keyframe_in(rows: Vec<Row>, cursor: Cursor, colors: WireColors) -> Drawn {
+    fn keyframe_in(
+        rows: Vec<Row>,
+        cursor: Cursor,
+        colors: WireColors,
+        links: Vec<LinkDefinition>,
+    ) -> Drawn {
         let update = ScreenUpdate {
             cursor,
             geometry: Some(Geometry {
@@ -506,12 +560,13 @@ mod tests {
             }),
             modes: Some(Modes::default()),
             colors: Some(colors),
+            links,
             rows,
             ..ScreenUpdate::default()
         };
         update.validate().unwrap();
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
-        let decoded = decoder.apply(1, None, update, |_| None).unwrap();
+        let decoded = decoder.apply(1, None, update, links::resolve).unwrap();
         let snapshot = super::super::reading::snapshot(decoded, Default::default());
         let painter = Painter::new(&decoded.colors, false, &theme());
         Drawn {
@@ -577,6 +632,7 @@ mod tests {
                 found: vec![],
                 text: vec![text(0, "ab", WHITE, false), text(2, "cd", RED, true)],
                 lines: vec![],
+                links: vec![],
                 edge_to_edge: false,
             }
         );
@@ -660,7 +716,7 @@ mod tests {
             blinking: false,
             shape: 0,
         };
-        let screen = keyframe_in(vec![row], cursor, colors);
+        let screen = keyframe_in(vec![row], cursor, colors, Vec::new());
 
         assert_eq!(screen.background, BLACK);
         let colors: Vec<_> = screen.lines[0]
@@ -713,5 +769,57 @@ mod tests {
             Some(0)
         );
         assert!(!screen.lines[1].edge_to_edge);
+    }
+
+    #[test]
+    fn a_web_link_is_underlined_dashed_in_its_texts_color_unless_underlined_already() {
+        let red = |underline| {
+            StyleRef::Inline(Style {
+                foreground: WireColor::Palette(1),
+                background: WireColor::Default,
+                underline_color: WireColor::Default,
+                flags: 0,
+                underline,
+            })
+        };
+        let linked = |text: &str, style, link| Run {
+            link: Some(link),
+            ..run(text, style, Cells::Narrow)
+        };
+        // "go ", then "a b" linked in red, its space too; then "cd" of the same link, underlined
+        // by the program; then a file link, which opens nothing from this device.
+        let row = Row {
+            index: 0,
+            wrapped: false,
+            runs: vec![
+                run("go ", StyleRef::Default, Cells::Narrow),
+                linked("a b", red(0), 1),
+                linked("cd", red(1), 1),
+                linked("ef", StyleRef::Default, 2),
+            ],
+        };
+        let links = vec![
+            LinkDefinition {
+                id: 1,
+                link: Hyperlink::Url("https://example.com".into()),
+            },
+            LinkDefinition {
+                id: 2,
+                link: Hyperlink::File("/etc/hosts".into()),
+            },
+        ];
+        let screen = keyframe_in(vec![row], Cursor::default(), session_colors(), links);
+
+        assert_eq!(
+            screen.lines[0].links,
+            [CellLine {
+                start: 3,
+                len: 3,
+                color: RED,
+                kind: LineKind::DashedUnderline,
+                blinking: false,
+            }]
+        );
+        assert_eq!(screen.lines[1].links, []);
     }
 }

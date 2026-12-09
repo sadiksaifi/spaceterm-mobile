@@ -87,7 +87,7 @@ class TerminalImages {
       val bitmap = bitmaps[image.image] ?: continue
       // Hardware bitmaps draw only on the screen, which is where the view draws.
       if (!canvas.isHardwareAccelerated && hardware(bitmap)) continue
-      // The Machine's cell pixels, scaled to the cell drawn, stretched rows included.
+      // The Machine's cell pixels, scaled to the cell drawn.
       val across = grid.cellWidth / max(1, image.cellWidth.toInt())
       val down = grid.rowHeight / max(1, image.cellHeight.toInt())
       val lineTop = ((line.toDouble() - grid.origin) * grid.rowHeight).roundToInt()

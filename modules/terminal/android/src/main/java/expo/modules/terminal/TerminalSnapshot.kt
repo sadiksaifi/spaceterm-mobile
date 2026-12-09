@@ -18,7 +18,6 @@ import expo.modules.kotlin.views.FunctionalComposableScope
 import expo.modules.kotlin.views.OptimizedComposeProps
 import expo.modules.ui.ModifierList
 import expo.modules.ui.ModifierRegistry
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.RunColor
@@ -34,7 +33,6 @@ data class TerminalSnapshotProps(
   val columns: Int = 0,
   val colors: TerminalColors = TerminalColors(),
   val fontSize: Double = 13.0,
-  val gridHeight: Double = 0.0,
   val scale: Double = 1.0,
   val inset: SnapshotInset = SnapshotInset(),
   val fade: String? = null,
@@ -83,17 +81,15 @@ private class SnapshotDrawing(context: Context) {
     val drawer = drawer?.takeIf { it.metrics.size == size } ?: LineDrawer(CellMetrics(faces, size), symbols)
     this.drawer = drawer
     val metrics = drawer.metrics
-    // As the live terminal's rows stretch, from its grid's height on whole pixels.
-    val room = (props.gridHeight * density).roundToInt().toFloat()
-    val fitting = (room / metrics.height).toInt()
-    val rowHeight = if (fitting >= 1) max(metrics.height, room / fitting) else metrics.height
+    // As the live terminal's rows: see `TerminalCanvas.rowHeight`.
+    val rowHeight = metrics.height
     val scale = max(props.scale, 0.01).toFloat()
     // In the page's pixels from here, where the live terminal's grid starts on whole pixels.
     val top = (props.inset.top * density * scale).roundToInt()
     drawer.left = (props.inset.left * density * scale).roundToInt().toFloat()
     drawer.columns = props.columns
     drawer.right = width * scale
-    drawer.baseline = metrics.baseline + floor((rowHeight - metrics.height) / 2)
+    drawer.baseline = metrics.baseline
     val bottom = canvas.clipBounds.bottom * scale
     canvas.save()
     canvas.scale(1 / scale, 1 / scale)

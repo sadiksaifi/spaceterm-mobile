@@ -341,7 +341,7 @@ class TerminalScroll(private val host: View) {
 
   /** The rows that fit whole between the insets. */
   private val fits: Int
-    // Rounded, as stretched rows fill the room exactly.
+    // A hair over, so a row that fits exactly still counts despite rounding.
     get() = max(1, ((host.height - inset.top - inset.bottom) / rowHeight + 0.001f).toInt())
 
   /**

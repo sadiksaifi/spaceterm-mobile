@@ -53,21 +53,6 @@ export const PAGE_TEXT_GAP =
 export const PAGE_TEXT_SIDE = 10;
 
 /**
- * The height the live terminal's rows fill, on a page `height` tall with its header ending at
- * `header` and its bar covering `bar` above the bottom: from `PAGE_TEXT_GAP` below the header to
- * `PAGE_TEXT_ROOM` above the bar. Android's terminal lays each of them on whole pixels, as
- * `pixel` rounds them.
- */
-export function pageGridHeight(
-  height: number,
-  header: number,
-  bar: number,
-  pixel: (length: number) => number = (length) => length,
-) {
-  return height - pixel(header + PAGE_TEXT_GAP) - pixel(bar) - pixel(PAGE_TEXT_ROOM);
-}
-
-/**
  * Where a snapshot on the whole page, drawn as `text` at `scale`, has its top-left corner,
  * for its text to start `PAGE_TEXT_GAP` below the header's lower edge, `header`, and
  * `PAGE_TEXT_SIDE` in from the side: under the header, and past the page's left edge.

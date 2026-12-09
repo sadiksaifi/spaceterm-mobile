@@ -7,8 +7,6 @@ import {
   padding,
   semantics,
 } from "@expo/ui/jetpack-compose/modifiers";
-import { use } from "react";
-import { PixelRatio } from "react-native";
 
 import { hiddenFromAccessibility } from "@/modules/compose-modifiers";
 import { TerminalSnapshot } from "@/modules/terminal/jetpack-compose";
@@ -16,11 +14,9 @@ import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
 
-import { BarInset, PageHeight } from "../../frame-model";
 import {
   PAGE_TEXT_GAP,
   PAGE_TEXT_SIDE,
-  pageGridHeight,
   paneTextScale,
   STATE_TEXT,
   TILE_TEXT,
@@ -48,8 +44,6 @@ export function PaneSnapshot({
   hidden?: boolean;
 }) {
   const fontSize = useTerminalFontSize();
-  const height = use(PageHeight);
-  const bar = use(BarInset);
   // The top app bar's, which the lines fade into above the grid.
   const { background: header } = useColors();
   const scale = page ? 1 : paneTextScale(fontSize);
@@ -69,8 +63,6 @@ export function PaneSnapshot({
           columns={screen.columns}
           colors={terminal}
           fontSize={fontSize}
-          // On the pixels the live terminal lays its grid on.
-          gridHeight={pageGridHeight(height, 0, bar, PixelRatio.roundToNearestPixel)}
           scale={scale}
           inset={
             page

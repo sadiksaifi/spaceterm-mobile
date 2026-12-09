@@ -10,7 +10,6 @@ final class TerminalSnapshotProps: UIBaseViewProps {
   @Field var columns: Int = 0
   @Field var colors = TerminalColors()
   @Field var fontSize: Double = 13
-  @Field var gridHeight: Double = 0
   @Field var scale: Double = 1
   @Field var inset = SnapshotInset()
 }
@@ -33,7 +32,7 @@ struct TerminalSnapshotView: ExpoSwiftUI.View {
       snapshot: Snapshot(
         rows: props.rows.map { $0.map(screenRun) }, columns: UInt16(clamping: props.columns),
         style: props.colors.style, fontSize: CGFloat(props.fontSize),
-        gridHeight: CGFloat(props.gridHeight), scale: CGFloat(max(props.scale, 0.01)),
+        scale: CGFloat(max(props.scale, 0.01)),
         top: CGFloat(props.inset.top), left: CGFloat(props.inset.left))
     )
     // What VoiceOver reads of it, JavaScript says.
@@ -48,8 +47,6 @@ struct Snapshot: Equatable {
   var style = TerminalStyle(foreground: 0, background: 0, cursor: 0, palette: [])
   /** The live terminal's font size, in the page's points. */
   var fontSize: CGFloat = 13
-  /** The height the live terminal's rows fill on the page, which stretch as its rows do. */
-  var gridHeight: CGFloat = 0
   /** How many of the page's points one of the view's is. */
   var scale: CGFloat = 1
   /** Where the first row and column start, in the view's points. */
@@ -71,7 +68,7 @@ private struct SnapshotRepresentable: UIViewRepresentable {
 
 /**
  * Draws a snapshot's lines as the live terminal on the page draws them, `scale` times smaller: its
- * font, its rows stretched as its own, its colors and shapes. Drawn once for each change, into a
+ * font and rows, its colors and shapes. Drawn once for each change, into a
  * layer as tall as the lines, cut at the view's edges.
  */
 final class SnapshotCanvas: UIView {
@@ -110,11 +107,8 @@ final class SnapshotCanvas: UIView {
   /** The page's grid: its metrics, its row height and the text's baseline in a row. */
   private var grid: (metrics: CellMetrics, rowHeight: CGFloat, baseline: CGFloat) {
     let metrics = CellMetrics.shared(size: snapshot.fontSize)
-    // As the live terminal's rows stretch: see `TerminalCanvas.rowHeight`.
-    let fitting = Int(snapshot.gridHeight / metrics.height)
-    let rowHeight =
-      fitting >= 1 ? max(metrics.height, snapshot.gridHeight / CGFloat(fitting)) : metrics.height
-    return (metrics, rowHeight, metrics.baseline + ((rowHeight - metrics.height) / 2).rounded(.down))
+    // As the live terminal's rows: see `TerminalCanvas.rowHeight`.
+    return (metrics, metrics.height, metrics.baseline)
   }
 
   override func layoutSubviews() {

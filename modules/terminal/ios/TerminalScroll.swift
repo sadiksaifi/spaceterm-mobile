@@ -195,7 +195,7 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
 
   /** The rows that fit whole between the insets. */
   private var fits: Int {
-    // Rounded, as stretched rows fill the room exactly.
+    // A hair over, so a row that fits exactly still counts despite rounding.
     max(1, Int((view.bounds.height - inset.top - inset.bottom) / rowHeight + 0.001))
   }
 

@@ -15,11 +15,6 @@ export type TerminalSnapshotProps = CommonViewModifierProps & {
   colors: TerminalColors;
   /** The live terminal's font size, in the page's points. */
   fontSize: number;
-  /**
-   * The height the live terminal's rows fill on the page, in its points. The rows stretch to fill
-   * it as the live terminal's do.
-   */
-  gridHeight: number;
   /** How many times smaller than the page the snapshot draws: 1 on the page. */
   scale: number;
   /** Where the first row and column start, in the snapshot's points. */

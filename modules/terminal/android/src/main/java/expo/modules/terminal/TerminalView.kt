@@ -386,7 +386,6 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     )
     // Lines moving through history pass through the gap above the grid up to the top app bar.
     canvas.clip = pixels(inset.top)
-    // Rows stretch to fill the grid, so it starts and ends the same distance from the bars.
     scroll.rowHeight = canvas.rowHeight
     scroll.inset = canvas.inset
     scroll.layout()

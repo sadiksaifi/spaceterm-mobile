@@ -164,13 +164,10 @@ final class TerminalCanvas: UIView {
   }
 
   /**
-   * A row's height: the font's, stretched by the fraction of a row the whole rows would leave, so
-   * the rows fill the room between the insets exactly and the grid ends where they do.
+   * A row's height: the font's, whatever room the insets leave, so the lines keep their place as
+   * the keyboard comes and goes. Room for less than a row stays under the grid.
    */
-  var rowHeight: CGFloat {
-    let height = bounds.height - inset.top - inset.bottom
-    return lines >= 1 ? max(metrics.height, height / CGFloat(lines)) : metrics.height
-  }
+  var rowHeight: CGFloat { metrics.height }
 
   /** The grid that fits, or `nil` without room for a terminal. */
   var grid: TerminalSize? {
@@ -431,7 +428,7 @@ final class TerminalCanvas: UIView {
   private func placeRows() {
     let scale = window?.screen.scale ?? traitCollection.displayScale
     let rowHeight = rowHeight
-    // A stretched row draws its backgrounds and text anew.
+    // A row of another height, as for another font size, draws its backgrounds and text anew.
     if rowHeight != drawnHeight {
       drawnHeight = rowHeight
       rows.values.forEach { $0.setNeedsDisplay() }
@@ -546,8 +543,7 @@ final class TerminalCanvas: UIView {
     LineDrawer(
       metrics: metrics, left: inset.left, columns: screen?.columns ?? 0, right: bounds.width,
       height: height,
-      // The font's, centered in the stretched row on whole points.
-      baseline: metrics.baseline + ((rowHeight - metrics.height) / 2).rounded(.down),
+      baseline: metrics.baseline,
       scale: scale, blinkVisible: blinkVisible)
   }
 
@@ -611,7 +607,7 @@ final class TerminalCanvas: UIView {
           height: Int(image.sourceHeight)))
     else { return }
     let screenColumns = CGFloat(screen?.columns ?? 0)
-    // The Machine's cell pixels, scaled to the cell drawn, stretched rows included.
+    // The Machine's cell pixels, scaled to the cell drawn.
     let row = Double(rowHeight)
     let across = metrics.width / CGFloat(max(1, image.cellWidth))
     let down = rowHeight / CGFloat(max(1, image.cellHeight))

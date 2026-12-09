@@ -256,7 +256,8 @@ private class Reads(private val pick: AttachmentPick, private val count: Int) {
 
 /**
  * A picked file, read where the upload asks. A `folder` holding a copy goes with it. Releasing it
- * closes it under a read a provider holds up, which then returns.
+ * returns at once: its copy goes, and it closes on a thread of its own, as closing waits for a read
+ * a provider holds up, which then returns.
  */
 private class UriFile(private val descriptor: ParcelFileDescriptor, private val folder: File?) : AttachmentFile {
   private val channel = FileInputStream(descriptor.fileDescriptor).channel
@@ -288,14 +289,20 @@ private class UriFile(private val descriptor: ParcelFileDescriptor, private val 
     }
   }
 
-  /** The upload is done with the file: its descriptor closes and its copy goes. */
+  /** The upload is done with the file: its copy goes and its descriptor closes. */
   override fun release() {
     if (released.getAndSet(true)) return
-    try {
-      channel.close()
-      descriptor.close()
-    } catch (_: IOException) {
-    }
     folder?.deleteRecursively()
+    closer.execute {
+      try {
+        channel.close()
+        descriptor.close()
+      } catch (_: IOException) {
+      }
+    }
+  }
+
+  private companion object {
+    val closer = Executors.newCachedThreadPool { Thread(it, "SpaceTerm attachment close") }
   }
 }

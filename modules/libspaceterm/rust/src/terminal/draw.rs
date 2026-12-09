@@ -21,9 +21,9 @@ pub struct TerminalLine {
     pub found: Vec<CellSpan>,
     pub text: Vec<TextRun>,
     pub lines: Vec<CellLine>,
-    /// A dashed underline under each cell a tap opens, in its text's color, drawn with the
-    /// underlines: a phone has no pointer to hover a link and show it, as Desktop does. None
-    /// shows under a cell with an underline of its own.
+    /// A muted underline under each cell a tap opens, its text's color at `LINK_STRENGTH`, drawn
+    /// with the underlines: a phone has no pointer to hover a link and show it, as Desktop does.
+    /// None shows under a cell with an underline of its own.
     pub links: Vec<CellLine>,
     /// Whether every cell of the screen's width has a background, as in a program's full-width band. Only then do the
     /// backgrounds at the row's ends color the margins beside it: a colored cell at an edge of an
@@ -345,7 +345,7 @@ fn line(
     }
 }
 
-/// The dashed underline under the linked cells of `row`, whose text draws as `text`. A cell
+/// The muted underline under the linked cells of `row`, whose text draws as `text`. A cell
 /// without text of its own, as a space inside a link, takes the color of the text before it in
 /// the link, or `foreground`.
 fn link_lines(row: &[CellSnapshot<Hyperlink>], text: &[TextRun], foreground: u32) -> Vec<CellLine> {
@@ -371,19 +371,31 @@ fn link_lines(row: &[CellSnapshot<Hyperlink>], text: &[TextRun], foreground: u32
             continue;
         }
         match lines.last_mut() {
-            Some(last) if usize::from(last.start + last.len) == at && last.color == color => {
+            Some(last)
+                if usize::from(last.start + last.len) == at && last.color == muted(color) =>
+            {
                 last.len += 1;
             }
             _ => lines.push(CellLine {
                 start: column(at),
                 len: 1,
-                color,
-                kind: LineKind::DashedUnderline,
+                color: muted(color),
+                kind: LineKind::Underline,
                 blinking: false,
             }),
         }
     }
     lines
+}
+
+/// How strong a link's underline is against its text, so it marks the link without reading as an
+/// underline the program drew.
+const LINK_STRENGTH: f32 = 0.4;
+
+/// `color`, packed, at `LINK_STRENGTH` of its alpha.
+fn muted(color: u32) -> u32 {
+    let alpha = (color & 0xff) as f32 * LINK_STRENGTH;
+    color & !0xff | alpha.round() as u32
 }
 
 fn cursor(
@@ -772,7 +784,7 @@ mod tests {
     }
 
     #[test]
-    fn a_web_link_is_underlined_dashed_in_its_texts_color_unless_underlined_already() {
+    fn a_web_link_is_underlined_muted_in_its_texts_color_unless_underlined_already() {
         let red = |underline| {
             StyleRef::Inline(Style {
                 foreground: WireColor::Palette(1),
@@ -815,8 +827,9 @@ mod tests {
             [CellLine {
                 start: 3,
                 len: 3,
-                color: RED,
-                kind: LineKind::DashedUnderline,
+                // ANSI red at 40%.
+                color: 0xff00_0066,
+                kind: LineKind::Underline,
                 blinking: false,
             }]
         );

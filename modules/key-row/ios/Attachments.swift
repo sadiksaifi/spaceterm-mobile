@@ -100,6 +100,8 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     let reads = Reads(pick, count: results.count)
     let group = DispatchGroup()
     for (place, result) in results.enumerated() {
+      // A failure ends the pick, so nothing more is loaded for it.
+      guard !reads.cancelled else { break }
       let provider = result.itemProvider
       guard let type = Self.storedType(of: provider) else {
         reads.fail()
@@ -119,7 +121,7 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
         guard let file = FileAttachment.copy(url, name: name) else { return reads.fail() }
         reads.put(file, at: place)
       }
-      _ = reads.add { load.cancel() }
+      guard reads.add({ load.cancel() }) else { break }
     }
     group.notify(queue: .main) { reads.deliver() }
   }

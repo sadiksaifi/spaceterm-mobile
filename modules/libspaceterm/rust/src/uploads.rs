@@ -1094,7 +1094,7 @@ fn batches(names: &[&str]) -> Vec<Vec<usize>> {
     batches.into_iter().map(|(_, batch)| batch).collect()
 }
 
-/// Paths on the Machine quoted for a POSIX shell, each followed by a space, so what is typed or
+/// Paths on the Machine quoted for a POSIX shell or fish, each followed by a space, so what is typed or
 /// attached next stays a word of its own, as pastes of at most `limit` bytes that end between
 /// words. `None` unless each is absolute and free of control characters, which a terminal's
 /// paste would change, and fits a paste of its own.
@@ -1108,7 +1108,10 @@ fn remote_paths(paths: &[&str], limit: usize) -> Option<Vec<String>> {
     }
     let mut pastes = vec![String::new()];
     for path in paths {
-        let word = format!("'{}' ", path.replace('\'', "'\"'\"'"));
+        let word = format!(
+            "'{}' ",
+            path.replace('\'', r#"'"'"'"#).replace('\\', r"'\\'")
+        );
         if word.len() > limit {
             return None;
         }
@@ -2179,6 +2182,11 @@ mod tests {
         assert_eq!(
             remote_paths(&["/u/a b.png", "/u/it's.txt"], MAX_PASTE_BYTES),
             Some(vec![r#"'/u/a b.png' '/u/it'"'"'s.txt' "#.to_owned()])
+        );
+        // Fish reads `\\` within single quotes as one backslash, so backslashes go outside them.
+        assert_eq!(
+            remote_paths(&[r"/u/a\\b.txt"], MAX_PASTE_BYTES),
+            Some(vec![r"'/u/a'\\''\\'b.txt' ".to_owned()])
         );
         assert_eq!(remote_paths(&["relative"], MAX_PASTE_BYTES), None);
         // A terminal's paste turns a carriage return into a newline, even inside quotes.

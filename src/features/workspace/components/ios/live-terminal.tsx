@@ -76,6 +76,7 @@ export function LiveTerminal({
         pasteText={copy.pasteAlert}
         pasteTooLargeText={copy.pasteTooLargeAlert}
         copyFailedText={copy.copyFailedAlert}
+        uploadText={copy.upload}
         clipboardReadText={copy.clipboardReadAlert}
         clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
         onOpenLink={({ nativeEvent }) => void openBrowserAsync(nativeEvent.url).catch(() => {})}

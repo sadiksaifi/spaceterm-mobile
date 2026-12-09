@@ -3,9 +3,10 @@ import UIKit
 import UniformTypeIdentifiers
 
 /**
- * The row over the system keyboard: a round glass button, the keys in a glass capsule that
- * scrolls, then the stick and Hide Keyboard in a capsule of their own. Each key is sent through
- * `keys`, which holds the modifiers between keys, and what it types goes to `send`.
+ * The row over the system keyboard: the round glass Attach button, the keys in a glass capsule
+ * that scrolls, then the stick and Hide Keyboard in a capsule of their own. Each key is sent
+ * through `keys`, which holds the modifiers between keys, and what it types goes to `send`.
+ * Attach opens a menu of where to pick files from, and the choice goes to `pick`.
  */
 final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   /** The capsules' height, as the pill bar's, and the space between them. */
@@ -41,9 +42,13 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   private let hideImage = UIImage(
     systemName: "keyboard.chevron.compact.down",
     withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-  // TODO: The grid button's action comes later. Until then it is drawn and does nothing.
   /** The round button at the row's start, as the pill bar's round buttons. */
-  private let grid = UIButton(configuration: .glass())
+  private let attach = UIButton(configuration: .glass())
+  private let pick: (AttachmentSource) -> Void
+  /** The words of Attach and of its menu's choices. */
+  var attachText = AttachText() {
+    didSet { attachMenu() }
+  }
   private let glass = UIVisualEffectView(effect: UIGlassEffect())
   /** The capsule's inside, which cuts the keys to the capsule and fades its ends. */
   private let pane = UIView()
@@ -66,9 +71,13 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
   /** Counts the times the row left the screen, so a paste that loaded after does not go. */
   private var shown = 0
 
-  init(keys: KeyInput, send: @escaping (Typed) -> Void, hide onHide: @escaping () -> Void) {
+  init(
+    keys: KeyInput, send: @escaping (Typed) -> Void, hide onHide: @escaping () -> Void,
+    pick: @escaping (AttachmentSource) -> Void
+  ) {
     self.keys = keys
     self.send = send
+    self.pick = pick
     super.init(frame: CGRect(x: 0, y: 0, width: 0, height: Self.height + Self.below))
     autoresizingMask = .flexibleHeight
     // The keys keep the row's height, so their names stop growing where they would not fit.
@@ -88,15 +97,18 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
     // Pressed, it lifts a lens as the stick does.
     hide.configurationUpdateHandler = { [weak self] button in self?.pressHide(button.isHighlighted) }
 
-    var gridLook = UIButton.Configuration.glass()
-    gridLook.image = UIImage(systemName: "square.grid.2x2")
-    gridLook.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
+    var attachLook = UIButton.Configuration.glass()
+    attachLook.image = UIImage(systemName: "paperclip")
+    attachLook.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
       pointSize: 20, weight: .medium, scale: .medium)
-    gridLook.cornerStyle = .capsule
-    gridLook.contentInsets = .zero
-    gridLook.baseForegroundColor = .label
-    grid.configuration = gridLook
-    grid.accessibilityLabel = "Grid"
+    attachLook.cornerStyle = .capsule
+    attachLook.contentInsets = .zero
+    attachLook.baseForegroundColor = .label
+    attach.configuration = attachLook
+    attach.showsMenuAsPrimaryAction = true
+    // The choices keep their order wherever the menu opens, as the row sits low on the screen.
+    attach.preferredMenuElementOrder = .fixed
+    attachMenu()
 
     controls.cornerConfiguration = .capsule()
     glass.cornerConfiguration = .capsule()
@@ -162,7 +174,7 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
       self.show(self.keys.latches())
     }
 
-    addSubview(grid)
+    addSubview(attach)
     addSubview(glass)
     glass.contentView.addSubview(pane)
     pane.addSubview(scroll)
@@ -199,6 +211,18 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
         self.send(self.keys.paste(text: text))
       }
     }
+  }
+
+  private func attachMenu() {
+    attach.accessibilityLabel = attachText.attach
+    attach.menu = UIMenu(children: [
+      UIAction(title: attachText.chooseFiles, image: UIImage(systemName: "folder")) {
+        [weak self] _ in self?.pick(.files)
+      },
+      UIAction(title: attachText.photoLibrary, image: UIImage(systemName: "photo.on.rectangle")) {
+        [weak self] _ in self?.pick(.photos)
+      },
+    ])
   }
 
   /** The system keyboard's clicks play for the row's keys too, as the person has them set. */
@@ -315,8 +339,8 @@ final class KeyRow: UIView, UIInputViewAudioFeedback, UIScrollViewDelegate {
       x: controls.frame.minX + hide.frame.midX - size / 2, y: 0, width: size, height: size)
     hideLift.reserve(size * (Self.hideSwell - 1) / 2, in: hideSpot)
     UIView.performWithoutAnimation { placeHideLens() }
-    grid.frame = CGRect(x: Self.side, y: 0, width: size, height: size)
-    let keysStart = grid.frame.maxX + Self.gap
+    attach.frame = CGRect(x: Self.side, y: 0, width: size, height: size)
+    let keysStart = attach.frame.maxX + Self.gap
     glass.frame = CGRect(x: keysStart, y: 0, width: max(0, controls.frame.minX - Self.gap - keysStart), height: size)
     pane.frame = glass.contentView.bounds
     scroll.frame = pane.bounds

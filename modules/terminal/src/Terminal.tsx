@@ -63,6 +63,24 @@ export type TerminalHandle = {
   back(): Promise<void>;
 };
 
+export type UploadText = {
+  attach: string;
+  chooseFiles: string;
+  photoLibrary: string;
+  preparing: string;
+  uploading: string;
+  cancel: string;
+  tryAgain: string;
+  insufficientSpace: string;
+  notPermitted: string;
+  inUse: string;
+  damaged: string;
+  unreadable: string;
+  connectionLost: string;
+  unsupported: string;
+  failed: string;
+};
+
 export type TerminalProps = Pick<ViewProps, "style"> & {
   machineId: string;
   workspaceId: string;
@@ -121,6 +139,12 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * opens the app's settings.
    */
   clipboardReadText: { title: string; message: string; settings: string; ok: string };
+  /**
+   * The words of attaching files from the key row and of the upload that sends them: the
+   * attach button and its two sources, the upload's phases with `{size}` standing for every
+   * picked file's size, its actions, and why it failed.
+   */
+  uploadText: UploadText;
   /** Each change of where the Pane's Terminal Session is, starting with the first. */
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
   /**

@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -88,6 +90,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -119,6 +122,10 @@ interface RowActions {
   fun hide()
   /** The system keyboard went down by itself, as Back takes it down. */
   fun keyboardGone()
+  /** The words of Attach and its menu. */
+  val attachText: AttachText
+  /** Attach's menu chose where to pick files to attach from. */
+  fun attach(source: AttachmentSource)
 }
 
 /** A key in the row. */
@@ -201,8 +208,9 @@ fun AppTheme(content: @Composable () -> Unit) {
 }
 
 /**
- * The row over the system keyboard: the round grid button, the keys in a capsule that scrolls,
- * then the stick and Hide Keyboard in a capsule of their own. It rides on the keyboard's top edge,
+ * The row over the system keyboard: the round Attach button, the keys in a capsule that scrolls,
+ * then the stick and Hide Keyboard in a capsule of their own. Attach opens a menu of where to pick
+ * files from. It rides on the keyboard's top edge,
  * or, while a hardware keyboard stands in for the system's, covers the pill bar in its place.
  */
 @Composable
@@ -232,17 +240,7 @@ internal fun KeyRow(actions: RowActions) {
     horizontalArrangement = Arrangement.spacedBy(GAP),
     verticalAlignment = Alignment.CenterVertically
   ) {
-    // TODO: The grid button's action comes later. Until then it is drawn and does nothing.
-    FilledIconButton(
-      onClick = {},
-      modifier = Modifier.size(HEIGHT),
-      colors = IconButtonDefaults.filledIconButtonColors(
-        containerColor = colors.surfaceContainerHigh,
-        contentColor = colors.onSurface
-      )
-    ) {
-      Icon(painterResource(R.drawable.key_row_grid), contentDescription = "Grid")
-    }
+    Attach(actions)
     Keys(
       actions,
       Modifier
@@ -250,6 +248,46 @@ internal fun KeyRow(actions: RowActions) {
         .fillMaxHeight()
     )
     Controls(actions)
+  }
+}
+
+/** The round Attach button, and its menu of where to pick files from. */
+@Composable
+private fun Attach(actions: RowActions) {
+  val colors = MaterialTheme.colorScheme
+  val text = actions.attachText
+  var open by remember { mutableStateOf(false) }
+  Box {
+    FilledIconButton(
+      onClick = { open = true },
+      modifier = Modifier.size(HEIGHT),
+      colors = IconButtonDefaults.filledIconButtonColors(
+        containerColor = colors.surfaceContainerHigh,
+        contentColor = colors.onSurface
+      )
+    ) {
+      Icon(painterResource(R.drawable.key_row_attach_file), contentDescription = text.attach)
+    }
+    // It leaves the keyboard its focus, as the row's keys do, so the keyboard stays up under it.
+    DropdownMenu(
+      expanded = open,
+      onDismissRequest = { open = false },
+      properties = PopupProperties(focusable = false)
+    ) {
+      for ((source, label, icon) in listOf(
+        Triple(AttachmentSource.FILES, text.chooseFiles, R.drawable.key_row_folder),
+        Triple(AttachmentSource.PHOTOS, text.photoLibrary, R.drawable.key_row_photo_library)
+      )) {
+        DropdownMenuItem(
+          text = { Text(label) },
+          leadingIcon = { Icon(painterResource(icon), contentDescription = null) },
+          onClick = {
+            open = false
+            actions.attach(source)
+          }
+        )
+      }
+    }
   }
 }
 

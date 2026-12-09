@@ -103,6 +103,7 @@ export function LiveTerminal({
           pasteTooLargeText={copy.pasteTooLargeAlert}
           copyTooLargeText={copy.copyTooLargeAlert}
           copyFailedText={copy.copyFailedAlert}
+          uploadText={copy.upload}
           clipboardReadText={copy.clipboardReadAlert}
           clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
           // In a Custom Tab, over the app.

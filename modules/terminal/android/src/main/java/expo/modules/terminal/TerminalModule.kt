@@ -34,6 +34,7 @@ class TerminalModule : Module() {
       Prop("pasteTooLargeText") { view: TerminalView, text: PasteTooLargeText -> view.pasteTooLargeText = text }
       Prop("copyTooLargeText") { view: TerminalView, text: CopyTooLargeText -> view.copyTooLargeText = text }
       Prop("copyFailedText") { view: TerminalView, text: CopyFailedText -> view.copyFailedText = text }
+      Prop("uploadText") { view: TerminalView, text: UploadText -> view.uploadText = text }
 
       Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onFind", "onTakesBack")
 
@@ -104,6 +105,28 @@ data class CopyFailedText(
   @Field val title: String = "",
   @Field val message: String = "",
   @Field val ok: String = ""
+) : Record
+
+/**
+ * The words of attaching files and of their upload. `{size}` in `uploading` stands for every
+ * picked file's size.
+ */
+data class UploadText(
+  @Field val attach: String = "",
+  @Field val chooseFiles: String = "",
+  @Field val photoLibrary: String = "",
+  @Field val preparing: String = "",
+  @Field val uploading: String = "",
+  @Field val cancel: String = "",
+  @Field val tryAgain: String = "",
+  @Field val insufficientSpace: String = "",
+  @Field val notPermitted: String = "",
+  @Field val inUse: String = "",
+  @Field val damaged: String = "",
+  @Field val unreadable: String = "",
+  @Field val connectionLost: String = "",
+  @Field val unsupported: String = "",
+  @Field val failed: String = ""
 ) : Record
 
 /** What programs may do with the clipboard, as the person set it. */

@@ -23,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
+import expo.modules.keyrow.AttachText
 import expo.modules.keyrow.KeyInputView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
@@ -92,6 +93,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       if (value == field) return
       field = value
       placeGrid()
+      placeUpload()
     }
 
   /** The top app bar's color, as `0xRRGGBB`, which the lines fade into above the grid. */
@@ -113,6 +115,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   var pasteTooLargeText: PasteTooLargeText? = null
   var copyTooLargeText: CopyTooLargeText? = null
   var copyFailedText: CopyFailedText? = null
+
+  var uploadText = UploadText()
+    set(value) {
+      field = value
+      upload.text = value
+      input.attachText = AttachText(value.attach, value.chooseFiles, value.photoLibrary)
+    }
 
   /** What TalkBack calls the terminal, whose lines it reads. */
   var terminalLabel: CharSequence?
@@ -163,6 +172,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   val onTakesBack by EventDispatcher()
 
   val input = KeyInputView(context)
+  /** The upload of attached files, under the top app bar. */
+  private val upload = UploadPill(context)
   private val canvas = TerminalCanvas(context)
   private val scroll = TerminalScroll(canvas)
   private val swipe = TerminalSwipe(canvas)
@@ -243,6 +254,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     addView(announcer)
     addView(canvas)
     addView(input)
+    input.activity = { appContext.currentActivity }
+    input.onAttach = { terminal?.attach(it) }
+    upload.onCancel = { terminal?.cancelUpload() }
+    upload.onRetry = { terminal?.retryUpload() }
     accessibility.text = { first, last -> terminal?.text(first, last) }
     accessibility.onShowKeyboard = { input.showKeyboard() }
     input.onTyped = typed@{ typed ->
@@ -361,6 +376,25 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     announcer.measure(MeasureSpec.makeMeasureSpec(1, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(1, MeasureSpec.EXACTLY))
     announcer.layout(0, 0, 1, 1)
     placeGrid()
+    placeUpload()
+  }
+
+  /**
+   * Lays the upload's view across the top, under the top app bar, with room for the capsule at
+   * its tallest, so it never needs laying out again as the capsule changes.
+   */
+  private fun placeUpload() {
+    val view = upload.view
+    if (view.parent == null) return
+    val top = (inset.top * density).roundToInt() + (UPLOAD_GAP * density).roundToInt()
+    val room = (UPLOAD_ROOM * density).roundToInt()
+    view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(room, MeasureSpec.EXACTLY))
+    view.layout(0, top, width, top + room)
+  }
+
+  /** Shows what the upload of attached files does now. */
+  internal fun uploadChanged() {
+    upload.show(terminal?.upload())
   }
 
   /**
@@ -407,6 +441,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     clipboardManager.addPrimaryClipChangedListener(clipChanged)
     viewTreeObserver.addOnGlobalFocusChangeListener(focusChanged)
     accessibilityManager.addTouchExplorationStateChangeListener(touchExploration)
+    // Over the lines, as the top app bar is. Compose finds its window only once on screen.
+    if (upload.view.parent == null) addView(upload.view)
+    placeUpload()
     connect()
     tellPasteboard()
     syncBlink()
@@ -420,6 +457,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     accessibilityManager.removeTouchExplorationStateChangeListener(touchExploration)
     close()
     frameRate.stop()
+    removeView(upload.view)
     super.onDetachedFromWindow()
   }
 
@@ -689,6 +727,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       it.close()
     }
     terminal = null
+    // Letting the terminal go cancelled its uploads.
+    upload.show(null)
     opened = emptyList()
     told = null
     touchClaim = null
@@ -875,6 +915,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 }
 
+/** The space between the top app bar and the upload of attached files, in dp. */
+private const val UPLOAD_GAP = 8
+/** The room under the top app bar the upload's capsule may take at its tallest, in dp. */
+private const val UPLOAD_ROOM = 160
+
 /**
  * The most a clip may take on its way to the system, in bytes: half the room a call to it has, so
  * the calls of other apps in flight leave it enough.
@@ -981,6 +1026,10 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
 
   override fun unsent() {
     main.post { view.get()?.refused() }
+  }
+
+  override fun uploadChanged() {
+    main.post { view.get()?.uploadChanged() }
   }
 
   private fun schedule() {

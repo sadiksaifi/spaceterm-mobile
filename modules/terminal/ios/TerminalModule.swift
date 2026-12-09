@@ -14,6 +14,7 @@ public class TerminalModule: Module {
       Prop("colors") { (view: TerminalView, colors: TerminalColors) in view.style = colors.style }
       Prop("fontSize") { (view: TerminalView, size: Double) in view.fontSize = CGFloat(size) }
       Prop("inset") { (view: TerminalView, inset: TerminalInset) in
+        view.header = CGFloat(inset.top)
         view.gap = CGFloat(inset.vertical)
         view.fade = CGFloat(inset.top + inset.lead)
         view.inset = UIEdgeInsets(
@@ -35,6 +36,7 @@ public class TerminalModule: Module {
       Prop("clipboardReadText") { (view: TerminalView, text: ClipboardReadText) in
         view.clipboardReadText = text
       }
+      Prop("uploadText") { (view: TerminalView, text: UploadText) in view.uploadText = text }
       Prop("clipboard") { (view: TerminalView, access: ClipboardPermissions) in
         view.clipboard = ClipboardAccess(writes: access.writes, reads: access.reads)
       }
@@ -77,6 +79,28 @@ struct PasteText: Record {
   @Field var risky = ""
   @Field var confirm = ""
   @Field var cancel = ""
+}
+
+/**
+ * The words of attaching files and of their upload. `{size}` in `uploading` stands for every
+ * picked file's size.
+ */
+struct UploadText: Record {
+  @Field var attach = ""
+  @Field var chooseFiles = ""
+  @Field var photoLibrary = ""
+  @Field var preparing = ""
+  @Field var uploading = ""
+  @Field var cancel = ""
+  @Field var tryAgain = ""
+  @Field var insufficientSpace = ""
+  @Field var notPermitted = ""
+  @Field var inUse = ""
+  @Field var damaged = ""
+  @Field var unreadable = ""
+  @Field var connectionLost = ""
+  @Field var unsupported = ""
+  @Field var failed = ""
 }
 
 /** The words of the alert that tells a paste was too large to send. */

@@ -49,6 +49,18 @@ final class TerminalView: ExpoView {
       setNeedsLayout()
     }
   }
+  /** What the header covers, which the upload of attached files shows just below. */
+  var header: CGFloat = 0 {
+    didSet { if header != oldValue { uploadTop?.constant = header + Self.uploadGap } }
+  }
+  var uploadText = UploadText() {
+    didSet {
+      upload.text = uploadText
+      input.attachText = AttachText(
+        attach: uploadText.attach, chooseFiles: uploadText.chooseFiles,
+        photoLibrary: uploadText.photoLibrary)
+    }
+  }
   var pasteText: PasteText?
   var pasteTooLargeText: PasteTooLargeText?
   var copyFailedText: CopyFailedText?
@@ -121,6 +133,11 @@ final class TerminalView: ExpoView {
   /** What `onPasteboard` last told. */
   private var toldPasteboard: Bool?
   private let findBar = TerminalFindBar()
+  /** The upload of attached files, under the header. */
+  private let upload = UploadPill()
+  private var uploadTop: NSLayoutConstraint?
+  /** The space between the header and the upload. */
+  private static let uploadGap: CGFloat = 8
   private let bellFeedback = UIImpactFeedbackGenerator(style: .light)
   /** Keeps Find's bar above the bar under the lines while the keyboard is down. */
   private var findAboveBar: NSLayoutConstraint?
@@ -235,6 +252,7 @@ final class TerminalView: ExpoView {
       }
       canvas.restartBlink()
     }
+    input.onAttach = { [weak self] files in self?.terminal?.attach(files: files) }
     input.onFocus = { [weak self] focused in
       guard let self else { return }
       if !focused { keyboardLeaves(.terminal) }
@@ -264,6 +282,19 @@ final class TerminalView: ExpoView {
     findBar.onQuery = { [weak self] query in self?.terminal?.find(query: query) }
     findBar.onStep = { [weak self] step in self?.terminal?.findStep(step: step) }
     findBar.onClose = { [weak self] in self?.closeFind() }
+    // Over the lines and the bars, as the header's controls are.
+    upload.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(upload)
+    let top = upload.topAnchor.constraint(equalTo: topAnchor, constant: header + Self.uploadGap)
+    NSLayoutConstraint.activate([
+      top,
+      upload.centerXAnchor.constraint(equalTo: centerXAnchor),
+      upload.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+      upload.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+    ])
+    uploadTop = top
+    upload.onCancel = { [weak self] in self?.terminal?.cancelUpload() }
+    upload.onRetry = { [weak self] in self?.terminal?.retryUpload() }
     swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
       guard let self, let claim = touchClaim else { return }
@@ -610,6 +641,7 @@ final class TerminalView: ExpoView {
       var elements: [Any] = lineAccessibilityElements()
       elements.append(input)
       if !findBar.isHidden { elements.append(findBar) }
+      if upload.shown { elements.append(upload) }
       return elements
     }
     set {}
@@ -674,6 +706,8 @@ final class TerminalView: ExpoView {
     swipe.stop()
     terminal?.release()
     terminal = nil
+    // Letting the terminal go cancelled its uploads.
+    upload.show(nil)
     opened = []
     told = nil
     touchClaim = nil
@@ -685,6 +719,11 @@ final class TerminalView: ExpoView {
     // Its paste went with its channel, and a copy that failed was of its Pane.
     pasteAlert?.dismiss(animated: false)
     copyAlert?.dismiss(animated: false)
+  }
+
+  /** Shows what the upload of attached files does now. */
+  fileprivate func uploadChanged() {
+    upload.show(terminal?.upload())
   }
 
   /** Draws the terminal's latest screen. */
@@ -1035,6 +1074,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func unsent() {
     DispatchQueue.main.async { [weak self] in self?.view?.refused() }
+  }
+
+  func uploadChanged() {
+    DispatchQueue.main.async { [weak self] in self?.view?.uploadChanged() }
   }
 
   private func schedule() {

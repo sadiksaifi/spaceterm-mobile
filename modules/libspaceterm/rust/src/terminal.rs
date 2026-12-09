@@ -713,6 +713,7 @@ pub(crate) fn uploads(
     pane: Id,
 ) -> Arc<Uploads> {
     let connections = connections.clone();
+    let live = connections.clone();
     Uploads::new(
         pane,
         Box::new(move |policy| {
@@ -724,6 +725,10 @@ pub(crate) fn uploads(
                 }),
                 policy,
             ))
+        }),
+        Arc::new(move || {
+            live.core(&route)
+                .is_some_and(|core| core.work().live_link().is_some())
         }),
     )
 }

@@ -254,7 +254,7 @@ impl Machines {
             if saved.durably_without(route) {
                 forgotten.forget(route);
             }
-            retire_uploads(&unpaired, |machine, _| machine == route);
+            retire_uploads(&unpaired, true, |machine, _| machine == route);
         }));
         connections.resume_retained();
         // After the Saved Connections are read, so only a durably removed pairing is swept.
@@ -1158,7 +1158,7 @@ fn inventory(
 /// Machine is not connected, as their transfers reconnect.
 fn sweep_uploads(connections: &DirectConnections, uploads: &UploadsByPane) {
     let mut inventories = HashMap::new();
-    retire_uploads(uploads, |route, pane| {
+    retire_uploads(uploads, false, |route, pane| {
         inventories
             .entry(*route)
             .or_insert_with(|| inventory(connections, route))
@@ -1180,8 +1180,13 @@ fn sweep_uploads(connections: &DirectConnections, uploads: &UploadsByPane) {
         .retain(|_, entry| Arc::strong_count(entry) > 1 || !entry.idle());
 }
 
-/// Ends and forgets the uploads of each Pane `gone` names, by Machine and Pane.
-fn retire_uploads(uploads: &UploadsByPane, mut gone: impl FnMut(&DirectRouteId, &Id) -> bool) {
+/// Ends and forgets the uploads of each Pane `gone` names, by Machine and Pane: see
+/// [`Uploads::retire`] for `unpaired`.
+fn retire_uploads(
+    uploads: &UploadsByPane,
+    unpaired: bool,
+    mut gone: impl FnMut(&DirectRouteId, &Id) -> bool,
+) {
     let mut retired = Vec::new();
     uploads
         .lock()
@@ -1194,7 +1199,7 @@ fn retire_uploads(uploads: &UploadsByPane, mut gone: impl FnMut(&DirectRouteId, 
             !ends
         });
     for entry in retired {
-        entry.retire();
+        entry.retire(unpaired);
     }
 }
 

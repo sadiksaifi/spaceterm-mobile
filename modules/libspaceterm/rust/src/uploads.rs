@@ -41,6 +41,10 @@ pub(crate) const SHOW_AFTER: Duration = Duration::from_millis(500);
 /// How long an upload keeps reconnecting after its connection ends, as while the phone is
 /// locked or changes networks, as a drop on Desktop does.
 const RECONNECT_FOR: Duration = Duration::from_secs(600);
+/// How long transfers cancelled while their Machine is not connected wait for it to come back,
+/// as SpaceTerm Core hears a cancel only over a live connection and otherwise keeps what they
+/// sent until its sweep. They hold the picked files meanwhile.
+const CANCEL_FOR: Duration = Duration::from_secs(60);
 /// The longest a name may be on the Machine, in bytes.
 const MAX_NAME_BYTES: usize = 255;
 
@@ -207,6 +211,8 @@ pub(crate) struct Uploads {
     /// the Machine has then, so Disconnect and Connect keep them. `None` once the Machine is
     /// not connected.
     transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
+    /// Whether the Pane's Machine is connected now.
+    connected: Arc<dyn Fn() -> bool + Send + Sync>,
     state: Mutex<State>,
 }
 
@@ -217,15 +223,34 @@ struct State {
     next: u64,
     /// The terminal that shows the Pane now, if any.
     terminal: Option<Arc<Terminal>>,
-    /// The pastes of picks that placed, oldest first, each for the Terminal Session it goes to.
-    /// The first stays while a terminal sends it.
-    pastes: VecDeque<(Session, String)>,
+    /// The pastes of picks that placed, oldest first. The first stays while a terminal sends it.
+    pastes: VecDeque<Paste>,
     /// The terminal that took the first of `pastes` to send, until it says what became of it.
     sending: Option<Arc<Terminal>>,
     /// The Pane or its Machine's pairing is gone: nothing uploads or pastes again.
     retired: bool,
     /// The uploads of picks the platform still reads: see [`AttachmentPick::selected`].
     selected: HashSet<u64>,
+}
+
+/// One paste of a pick's staged paths.
+struct Paste {
+    /// The Terminal Session the pick was made in, the only one it goes to.
+    session: Session,
+    text: String,
+    /// The upload that shows until this, the pick's last paste, leaves the queue.
+    upload: Option<u64>,
+}
+
+impl Paste {
+    #[cfg(test)]
+    fn new(session: Session, text: &str, upload: Option<u64>) -> Self {
+        Self {
+            session,
+            text: text.to_owned(),
+            upload,
+        }
+    }
 }
 
 /// One transfer a pick started.
@@ -262,10 +287,12 @@ impl Uploads {
     pub(crate) fn new(
         pane: Id,
         transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
+        connected: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<Self> {
         Arc::new(Self {
             pane,
             transfers,
+            connected,
             state: Mutex::new(State::default()),
         })
     }
@@ -301,6 +328,7 @@ impl Uploads {
         if let Some(ready) = ready {
             (ready.ready)();
         }
+        self.changed();
     }
 
     /// The next paste for `terminal` to send into the Terminal Session `session` it is live in,
@@ -315,8 +343,16 @@ impl Uploads {
         if !shown || state.sending.is_some() {
             return None;
         }
-        state.pastes.retain(|(picked, _)| *picked == session);
-        let text = state.pastes.front()?.1.clone();
+        let now = Instant::now();
+        let state = &mut *state;
+        state.pastes.retain(|paste| {
+            let keep = paste.session == session;
+            if !keep && let Some(upload) = paste.upload {
+                state.board.finished(upload, now);
+            }
+            keep
+        });
+        let text = state.pastes.front()?.text.clone();
         state.sending = Some(Arc::clone(terminal));
         Some(text)
     }
@@ -328,11 +364,14 @@ impl Uploads {
         if let Some(ready) = ready {
             (ready.ready)();
         }
+        self.changed();
     }
 
-    /// The Pane or its Machine's pairing is gone: every transfer is cancelled, which discards
-    /// what it sent, the pastes go, and what the platform holds for the files is released.
-    pub(crate) fn retire(&self) {
+    /// The Pane or, when `unpaired`, its Machine's pairing is gone: the pastes go, and every
+    /// transfer is cancelled, which discards what it sent. Those of a Machine no longer paired
+    /// stop at once instead, as nothing reaches it to cancel, so what the platform holds for the
+    /// files is released without waiting for a connection that never comes.
+    pub(crate) fn retire(&self, unpaired: bool) {
         let cancelled = {
             let mut state = self.lock();
             state.retired = true;
@@ -342,7 +381,14 @@ impl Uploads {
             state.selected.clear();
             std::mem::take(&mut state.transfers)
         };
-        drop(cancelled);
+        if unpaired {
+            for mut running in cancelled {
+                // Dropping a transfer detaches it.
+                running.transfer.take();
+            }
+        } else {
+            self.release(cancelled);
+        }
         self.changed();
     }
 
@@ -490,16 +536,39 @@ impl Uploads {
     }
 
     /// Cancel: the upload leaves at once, and every transfer is cancelled. A finished transfer
-    /// whose pick had not finished pastes nothing.
+    /// whose pick had not finished pastes nothing, and nor do placed picks whose paths wait to
+    /// paste, but one a terminal sends now.
     pub(crate) fn cancel(&self) {
         let cancelled = {
             let mut state = self.lock();
             state.board.cancel();
             state.selected.clear();
+            let sent = usize::from(state.sending.is_some());
+            state.pastes.truncate(sent);
             std::mem::take(&mut state.transfers)
         };
-        drop(cancelled);
+        self.release(cancelled);
         self.changed();
+    }
+
+    /// Cancels `cancelled`, the transfers the upload no longer follows. While the Machine is not
+    /// connected they wait up to [`CANCEL_FOR`] for it, so SpaceTerm Core hears the cancel and
+    /// discards what they sent.
+    fn release(&self, cancelled: Vec<Running>) {
+        if (self.connected)() || cancelled.iter().all(|running| running.transfer.is_none()) {
+            drop(cancelled);
+            return;
+        }
+        let connected = Arc::clone(&self.connected);
+        let _ = std::thread::Builder::new()
+            .name("libspaceterm upload cancel".to_owned())
+            .spawn(move || {
+                let until = Instant::now() + CANCEL_FOR;
+                while !connected() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                drop(cancelled);
+            });
     }
 
     /// Dismiss: a failure Try Again cannot mend leaves, and the upload shows the rest, if any.
@@ -608,11 +677,18 @@ impl Uploads {
                         match state.take_pick(pick) {
                             Pick::Waiting => state.board.finished(id, now),
                             // Queued under the lock, so the picks paste in the order they placed.
+                            // The upload shows until the paste leaves the queue, as one that
+                            // waits for the terminal to take it has not reached the prompt.
                             Pick::Placed(session, texts) => {
-                                state.board.finished(id, now);
-                                state
-                                    .pastes
-                                    .extend(texts.into_iter().map(|text| (session, text)));
+                                state.board.sent(id);
+                                let last = texts.len().saturating_sub(1);
+                                state.pastes.extend(texts.into_iter().enumerate().map(
+                                    |(place, text)| Paste {
+                                        session,
+                                        text,
+                                        upload: (place == last).then_some(id),
+                                    },
+                                ));
                                 ready = state.terminal.clone();
                             }
                             // Placed, but with paths no shell could take: nothing to try again.
@@ -675,8 +751,13 @@ impl State {
             return None;
         }
         self.sending = None;
-        if taken {
-            self.pastes.pop_front();
+        if taken
+            && let Some(Paste {
+                upload: Some(upload),
+                ..
+            }) = self.pastes.pop_front()
+        {
+            self.board.finished(upload, Instant::now());
         }
         (!self.pastes.is_empty())
             .then(|| self.terminal.clone())
@@ -838,7 +919,9 @@ fn plain(name: &str) -> String {
 fn batches(names: &[&str]) -> Vec<Vec<usize>> {
     let mut batches: Vec<(HashSet<String>, Vec<usize>)> = Vec::new();
     for (place, name) in names.iter().enumerate() {
-        let name: String = name.to_lowercase().nfd().collect();
+        // Upper then lower case folds what the disk folds, as final and medial sigma, or ß
+        // and SS. A name folded further than the disk does only goes in a batch of its own.
+        let name: String = name.to_uppercase().to_lowercase().nfd().collect();
         match batches.iter_mut().find(|(seen, _)| !seen.contains(&name)) {
             Some((seen, batch)) => {
                 seen.insert(name);
@@ -982,6 +1065,13 @@ impl Board {
             upload.phase = Phase::Sending;
             upload.total = total;
             upload.sent = sent.min(total);
+        }
+    }
+
+    /// Every byte of `id` is on the Machine, which may not have reported the last of them.
+    fn sent(&mut self, id: u64) {
+        if let Some(upload) = self.upload(id) {
+            upload.sent = upload.total;
         }
     }
 
@@ -1462,13 +1552,13 @@ mod tests {
 
     #[test]
     fn staged_paths_wait_in_the_pane_for_the_terminal_that_shows_it() {
-        let uploads = Uploads::new([0; 32], Box::new(|_| None));
+        let uploads = Uploads::new([0; 32], Box::new(|_| None), Arc::new(|| true));
         let (a, b) = ([1; 32], [2; 32]);
         uploads.lock().pastes.extend([
-            (a, "first".to_owned()),
-            (b, "other session".to_owned()),
-            (a, "second".to_owned()),
-            (a, "third".to_owned()),
+            Paste::new(a, "first", None),
+            Paste::new(b, "other session", None),
+            Paste::new(a, "second", None),
+            Paste::new(a, "third", None),
         ]);
         let ((old, _), (new, told)) = (shown(), shown());
         uploads.show_in(Arc::clone(&old));
@@ -1504,9 +1594,61 @@ mod tests {
     }
 
     #[test]
+    fn the_upload_stays_until_its_staged_paths_leave_the_queue() {
+        let uploads = Uploads::new([0; 32], Box::new(|_| None), Arc::new(|| true));
+        let (a, b) = ([1; 32], [2; 32]);
+        let now = Instant::now();
+        {
+            let mut state = uploads.lock();
+            for id in [1, 2] {
+                state.board.begin(id, now);
+                state.board.progress(id, 10, 10);
+            }
+            // A pick's paste in two parts, then a pick made in a Session that ended.
+            state.pastes.extend([
+                Paste::new(a, "first part", None),
+                Paste::new(a, "last part", Some(1)),
+                Paste::new(b, "ended", Some(2)),
+            ]);
+        }
+        let sending = || uploads.lock().board.status().map(|status| status.phase);
+        let (terminal, _) = shown();
+        uploads.show_in(Arc::clone(&terminal));
+        assert_eq!(
+            uploads.take_paste(&terminal, a).as_deref(),
+            Some("first part")
+        );
+        assert_eq!(
+            sending(),
+            Some(UploadPhase::Uploading),
+            "nothing pasted yet"
+        );
+        uploads.pasted(&terminal, true);
+        assert_eq!(
+            uploads.take_paste(&terminal, a).as_deref(),
+            Some("last part")
+        );
+        assert_eq!(
+            sending(),
+            Some(UploadPhase::Uploading),
+            "the paste that goes nowhere left, the one sent waits"
+        );
+        uploads.pasted(&terminal, true);
+        assert_eq!(sending(), None);
+
+        // Cancel, while the upload shows, takes back the paths that have not gone.
+        uploads
+            .lock()
+            .pastes
+            .push_back(Paste::new(a, "cancelled", None));
+        uploads.cancel();
+        assert_eq!(uploads.take_paste(&terminal, a), None);
+    }
+
+    #[test]
     fn retired_uploads_take_no_picks() {
-        let uploads = Uploads::new([0; 32], Box::new(|_| None));
-        uploads.retire();
+        let uploads = Uploads::new([0; 32], Box::new(|_| None), Arc::new(|| true));
+        uploads.retire(false);
         uploads.attach(Vec::new(), true, [1; 32], None);
         assert_eq!(uploads.status(), None);
         assert!(uploads.idle());
@@ -1529,7 +1671,7 @@ mod tests {
 
     #[test]
     fn a_pick_cancelled_while_the_platform_reads_it_uploads_nothing() {
-        let uploads = Uploads::new([0; 32], Box::new(|_| None));
+        let uploads = Uploads::new([0; 32], Box::new(|_| None), Arc::new(|| true));
         let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let picked = || {
             vec![Attachment {
@@ -1557,7 +1699,7 @@ mod tests {
 
         // A Pane that is gone takes nothing.
         let pick = AttachmentPick::new(Arc::clone(&uploads), [1; 32]);
-        uploads.retire();
+        uploads.retire(false);
         pick.selected();
         assert!(pick.cancelled());
     }
@@ -1569,6 +1711,14 @@ mod tests {
         // One accent composed, and the other as a letter and a combining mark.
         let names = ["Caf\u{e9}.txt", "Cafe\u{301}.txt", "CAF\u{c9}.TXT"];
         assert_eq!(batches(&names), [vec![0], vec![1], vec![2]]);
+        // Letters whose cases fold together, as a Mac's disk folds them.
+        let names = [
+            "\u{3c3}.txt",
+            "\u{3c2}.txt",
+            "Stra\u{df}e.txt",
+            "STRASSE.txt",
+        ];
+        assert_eq!(batches(&names), [vec![0, 2], vec![1, 3]]);
         assert!(batches(&[]).is_empty());
     }
 

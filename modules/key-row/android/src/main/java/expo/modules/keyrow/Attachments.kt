@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -14,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -69,14 +71,13 @@ object AttachmentPicker {
       if (uris.isNotEmpty()) {
         // Cancel reaches it from here, however long the provider takes.
         pick.selected()
+        val reads = Reads(pick, uris.size)
         reader.execute {
-          // Once Cancel ends the pick, what is read so far goes to `attach`, which lets it go.
-          val attachments = mutableListOf<Attachment>()
           for (uri in uris) {
-            if (pick.cancelled()) break
-            open(app.contentResolver, uri, copies(app.cacheDir), pick::cancelled)?.let { attachments += it }
+            if (reads.stopped) break
+            open(app.contentResolver, uri, copies(app.cacheDir), reads)?.let { reads.add(it) }
           }
-          main.post { pick.attach(attachments, attachments.size < uris.size) }
+          main.post { reads.deliver() }
         }
       }
     }
@@ -138,12 +139,12 @@ object AttachmentPicker {
 
   /**
    * The picked file at `uri`, read in place, or from a copy in a folder of its own under `copies`
-   * where it cannot be read at an offset. A copy stops, and goes, once `cancelled`.
+   * where it cannot be read at an offset. Its reads stop, and a copy goes, once `reads` stopped.
    */
-  private fun open(resolver: ContentResolver, uri: Uri, copies: File, cancelled: () -> Boolean): Attachment? {
+  private fun open(resolver: ContentResolver, uri: Uri, copies: File, reads: Reads): Attachment? {
     var name: String? = null
     try {
-      resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+      resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null, reads.signal)?.use {
         if (it.moveToFirst()) name = it.getString(0)
       }
     } catch (_: Exception) {
@@ -151,7 +152,7 @@ object AttachmentPicker {
     val shown = name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: "File"
     // A provider that gives part of a file, or a pipe, has no descriptor to read at an offset.
     val descriptor = try {
-      resolver.openFileDescriptor(uri, "r")
+      resolver.openFileDescriptor(uri, "r", reads.signal)
     } catch (_: Exception) {
       null
     }
@@ -164,16 +165,18 @@ object AttachmentPicker {
     return try {
       folder.mkdirs()
       val copy = File(folder, "file")
-      resolver.openInputStream(uri)?.use { input ->
+      resolver.openAssetFileDescriptor(uri, "r", reads.signal)?.createInputStream()?.use { input ->
+        reads.reading(input)
         copy.outputStream().use { output ->
           val buffer = ByteArray(COPY_CHUNK)
           while (true) {
-            if (cancelled()) throw IOException("cancelled")
+            if (reads.stopped) throw IOException("cancelled")
             val read = input.read(buffer)
-            if (read < 0) break
+            if (read < 0 || reads.stopped) break
             output.write(buffer, 0, read)
           }
         }
+        if (reads.stopped) throw IOException("cancelled")
       } ?: throw IOException("unreadable")
       val copied = ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)
       Attachment(shown, copy.length().toULong(), UriFile(copied, folder))
@@ -181,6 +184,72 @@ object AttachmentPicker {
       folder.deleteRecursively()
       null
     }
+  }
+}
+
+/**
+ * The reads of one pick's `count` files. Once Cancel ends the pick, which it is asked a few times
+ * a second, they stop: the provider is told, a blocked stream is closed so its read returns, and
+ * what was read goes to `attach` at once, which lets it go. What is read after that is let go as
+ * it comes. `attach` hears once.
+ */
+private class Reads(private val pick: AttachmentPick, private val count: Int) {
+  val signal = CancellationSignal()
+  private val read = mutableListOf<Attachment>()
+  private var delivered = false
+  @Volatile private var stream: InputStream? = null
+  private val main = Handler(Looper.getMainLooper())
+
+  init {
+    main.postDelayed(::watch, WATCH_EVERY)
+  }
+
+  val stopped: Boolean get() = signal.isCanceled
+
+  /** `input` is the stream a copy reads now. */
+  fun reading(input: InputStream) {
+    stream = input
+    if (stopped) close()
+  }
+
+  fun add(attachment: Attachment) {
+    val late = synchronized(this) {
+      if (!delivered) read += attachment
+      delivered
+    }
+    if (late) attachment.file.release()
+  }
+
+  /** Hands `attach` what was read, once. Call it on the main thread. */
+  fun deliver() {
+    val files = synchronized(this) {
+      if (delivered) return
+      delivered = true
+      read.toList()
+    }
+    pick.attach(files, files.size < count)
+  }
+
+  private fun watch() {
+    if (synchronized(this) { delivered }) return
+    if (!pick.cancelled()) {
+      main.postDelayed(::watch, WATCH_EVERY)
+      return
+    }
+    signal.cancel()
+    close()
+    deliver()
+  }
+
+  private fun close() {
+    try {
+      stream?.close()
+    } catch (_: IOException) {
+    }
+  }
+
+  private companion object {
+    const val WATCH_EVERY = 250L
   }
 }
 

@@ -30,9 +30,7 @@ use semantics::{Document, Semantics};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
-use crate::uploads::{
-    Attachment as Picked, Session, Terminal as UploadsShown, UploadStatus, Uploads,
-};
+use crate::uploads::{AttachmentPick, Terminal as UploadsShown, UploadStatus, Uploads};
 use spaceterm_client::DirectConnections;
 use spaceterm_client::DirectRouteId;
 use spaceterm_client::attachments::Attachment;
@@ -42,7 +40,7 @@ use spaceterm_client::connection::link::{
 use spaceterm_client::hierarchy::Id;
 use spaceterm_client::pane::{
     AttachmentClaim, FocusTarget, InteractiveInput, Lease, PaneSize, PasteConfirmation,
-    PasteOutcome, PresentationStyle, Request, SessionEnd, effects,
+    PasteOutcome, PasteRejection, PresentationStyle, Request, SessionEnd, effects,
 };
 use spaceterm_client::protocol::{
     ClaimReply, InputEvent, InputOutcome, Operation, Page, PaneEvent, Refusal, ReplyBody, Restored,
@@ -66,6 +64,9 @@ const RETRY: Duration = Duration::from_secs(2);
 /// How long after a paste is sent its confirmation stays open. The Machine drops a paste nobody
 /// answers 30 seconds after it receives it, and says nothing; this ends the question first.
 const PASTE_ANSWERABLE: Duration = Duration::from_secs(29);
+/// How long staged paths wait to paste again after the connection could not take them, as its
+/// queue of input was full.
+const PASTE_AGAIN_AFTER: Duration = Duration::from_millis(250);
 /// How often scrolling through history, which the Machine does not see, makes this device the
 /// Active Client.
 const ACTIVATE_EVERY: Duration = Duration::from_secs(1);
@@ -298,13 +299,12 @@ impl PaneTerminal {
         self.shared.send(claim, &typed)
     }
 
-    /// Uploads `files`, picked together, to the Pane's Upload Staging on its Machine, and pastes
-    /// their paths on the Machine once they are there into the Terminal Session they were picked
-    /// in. `unreadable` says the platform could not read some of what was picked with them, so
-    /// none uploads and the upload fails. See `uploads`.
-    pub fn attach(&self, files: Vec<Picked>, unreadable: bool) {
+    /// A pick of files to attach to the Pane, as the picker opens: the files the person picks
+    /// paste into the Terminal Session live now, however long the platform takes to hand them
+    /// over, and upload even once this terminal is gone. See `uploads`.
+    pub fn pick(&self) -> Arc<AttachmentPick> {
         let session = self.shared.lock().lease.map(|lease| lease.session);
-        self.shared.uploads.attach(files, unreadable, session);
+        AttachmentPick::new(Arc::clone(&self.shared.uploads), session)
     }
 
     /// What the upload of attached files shows, `None` while it shows nothing.
@@ -315,6 +315,11 @@ impl PaneTerminal {
     /// Cancels every upload of attached files, and discards what they sent.
     pub fn cancel_upload(&self) {
         self.shared.uploads.cancel();
+    }
+
+    /// Clears a failed upload Try Again cannot start over, and shows the rest, if any.
+    pub fn dismiss_upload(&self) {
+        self.shared.uploads.dismiss();
     }
 
     /// Starts the uploads that failed over, from what the Machine already holds.
@@ -515,6 +520,7 @@ impl PaneTerminal {
         let after = view.has_focus();
         if after && !before {
             // Staged paths that waited for focus paste now.
+            view.upload_held = false;
             self.shared.inbox.push(Event::Paste);
         }
         let Some(channel) = view
@@ -570,6 +576,7 @@ impl PaneTerminal {
             }
         }
         view.refocus(&channel);
+        view.upload_held = false;
         drop(view);
         // Staged paths that waited for the person's answer paste now.
         self.shared.inbox.push(Event::Paste);
@@ -694,14 +701,15 @@ pub(crate) fn uploads(
     )
 }
 
-/// How `this` terminal shows its Pane's uploads: it pastes their paths and tells its listener.
+/// How `this` terminal shows its Pane's uploads: its worker pastes their paths, and it tells its
+/// listener.
 fn shows_uploads(this: &Weak<Shared>, listener: &Arc<dyn TerminalListener>) -> Arc<UploadsShown> {
     let paster = this.clone();
     let listener = Arc::clone(listener);
     Arc::new(UploadsShown {
-        paste: Box::new(move |session, texts| {
+        ready: Box::new(move || {
             if let Some(shared) = paster.upgrade() {
-                shared.queue_upload(session, texts);
+                shared.inbox.push(Event::Paste);
             }
         }),
         changed: Box::new(move || listener.upload_changed()),
@@ -759,8 +767,9 @@ pub(crate) fn open(
             link: None,
             sent: None,
             pastes: Vec::new(),
-            uploaded: VecDeque::new(),
             upload_paste: None,
+            upload_held: false,
+            upload_after: None,
             paste: None,
             asks: 0,
             screen: None,
@@ -844,11 +853,13 @@ struct View {
     sent: Option<PaneSize>,
     /// The pastes `channel` sent that the Machine has not answered: their serial and when.
     pastes: Vec<(u32, Instant)>,
-    /// The staged paths of attached files that wait to paste, oldest first, each with the
-    /// Terminal Session it goes to: see `paste_upload`.
-    uploaded: VecDeque<(Option<Session>, String)>,
-    /// The serial of the first of `uploaded` while `channel`'s Machine has not answered it.
+    /// The serial of the staged paths `channel` sent while its Machine has not answered: see
+    /// `paste_upload`.
     upload_paste: Option<u32>,
+    /// The Machine refused staged paths until the focus or a paste confirmation changes.
+    upload_held: bool,
+    /// The connection could not take staged paths, as its queue was full: they wait until then.
+    upload_after: Option<Instant>,
     /// The paste `channel`'s Machine holds for the person to confirm, numbered by `asks`.
     paste: Option<Asked>,
     asks: u64,
@@ -1087,20 +1098,6 @@ impl Shared {
         Delivery::Sent
     }
 
-    /// Holds the pastes of attached files' staged paths for the Terminal Session `session`, or
-    /// the next one shown when `None`, until the worker pastes them: see `paste_upload`.
-    fn queue_upload(&self, session: Option<Session>, texts: Vec<String>) {
-        {
-            let mut view = self.lock();
-            if self.stopped() {
-                return;
-            }
-            view.uploaded
-                .extend(texts.into_iter().map(|text| (session, text)));
-        }
-        self.inbox.push(Event::Paste);
-    }
-
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
@@ -1153,8 +1150,10 @@ impl Shared {
             // A paste of staged paths the Machine did not answer went with the channel, as on
             // Desktop: it may have been written, and pasting it again could double it.
             if view.upload_paste.take().is_some() {
-                view.uploaded.pop_front();
+                self.uploads.pasted(&self.shown, true);
             }
+            view.upload_held = false;
+            view.upload_after = None;
             view.read = None;
             view.write = None;
             view.text = None;
@@ -1619,7 +1618,7 @@ fn live(
         }
     };
     loop {
-        paste_upload(shared, &channel);
+        let again = paste_upload(shared, &channel);
         // A prediction whose echo is overdue goes, and a change shows without waiting for a frame.
         let (overlay, due) = {
             let mut view = shared.lock();
@@ -1629,7 +1628,10 @@ fn live(
         if reading.predict(overlay) {
             show(shared, reading, graphics);
         }
-        let expires = [expire_paste(shared), due].into_iter().flatten().min();
+        let expires = [expire_paste(shared), due, again]
+            .into_iter()
+            .flatten()
+            .min();
         let wait = expires.map_or(Duration::from_secs(3600), |expires| {
             expires.saturating_duration_since(Instant::now())
         });
@@ -1832,10 +1834,12 @@ fn live(
                 view.predictor.discarded(serial);
                 if view.upload_paste.take_if(|sent| *sent == serial).is_some() {
                     sent_paste(&mut view, serial);
-                    // Refused as the focus moved on: it waits for the next focus. Otherwise for good.
-                    if !matches!(refusal, Refusal::Failed | Refusal::Stale) {
-                        view.uploaded.pop_front();
-                    }
+                    // Refused as the focus moved on, so nothing was written: it goes again with
+                    // the new focus. `Failed` may also mean the Machine's terminal was slow to
+                    // answer and may write it yet, so it counts as written, as on Desktop.
+                    shared
+                        .uploads
+                        .pasted(&shared.shown, refusal != Refusal::Stale);
                 }
             }
             // Input the Machine refused as it restarts is lost, as Desktop never replays it. Typing
@@ -1846,6 +1850,7 @@ fn live(
                 // Staged paths it refused wait for the Machine to be back.
                 if view.upload_paste.take_if(|sent| *sent == serial).is_some() {
                     sent_paste(&mut view, serial);
+                    shared.uploads.pasted(&shared.shown, false);
                 }
                 return Release::Refused;
             }
@@ -1856,9 +1861,20 @@ fn live(
             }) => {
                 {
                     let mut view = shared.lock();
-                    // Staged paths it took, or holds for the person, are pasted.
+                    // Staged paths it took, holds for the person, or refused for good are done.
+                    // Ones it refused for now, writing nothing, wait for the focus or the
+                    // confirmation to change, or go again with the new focus, as on Desktop.
                     if view.upload_paste.take_if(|sent| *sent == serial).is_some() {
-                        view.uploaded.pop_front();
+                        let held = matches!(
+                            outcome,
+                            PasteOutcome::Rejected(
+                                PasteRejection::ConfirmationPending
+                                    | PasteRejection::TerminalUnfocused
+                            )
+                        );
+                        view.upload_held = held;
+                        let taken = !held && outcome != PasteOutcome::Stale;
+                        shared.uploads.pasted(&shared.shown, taken);
                     }
                 }
                 let PasteOutcome::ConfirmationRequired(paste) = outcome else {
@@ -1946,42 +1962,45 @@ fn published(shared: &Shared, previous: Option<&Document>, document: Arc<Documen
     }
 }
 
-/// Pastes the first staged paths that wait, once the terminal is live with focus, no paste waits
-/// for the person, and the Machine answered the last: it takes one paste at a time, so they paste
-/// in turn. Paths for a Terminal Session that ended since go nowhere, as on Desktop. Only the
-/// worker pastes them, so they keep their order.
-fn paste_upload(shared: &Shared, channel: &ChannelHandle) {
+/// Pastes the Pane's next staged paths, once the terminal is live with focus, no paste waits for
+/// the person, and the Machine answered the last: the Pane hands out one paste at a time, so they
+/// paste in turn. Returns when the connection may take them, if it could not.
+fn paste_upload(shared: &Shared, channel: &ChannelHandle) -> Option<Instant> {
     let mut view = shared.lock();
+    let now = Instant::now();
+    if let Some(after) = view.upload_after.filter(|after| now < *after) {
+        return Some(after);
+    }
+    view.upload_after = None;
     if view.state != TerminalState::Live
         || !view.has_focus()
         || view.paste.is_some()
         || view.upload_paste.is_some()
+        || view.upload_held
     {
-        return;
+        return None;
     }
-    let Some(session) = view.lease.map(|lease| lease.session) else {
-        return;
-    };
-    view.uploaded
-        .retain(|(picked, _)| picked.is_none_or(|picked| picked == session));
-    let Some((picked, text)) = view.uploaded.front_mut() else {
-        return;
-    };
-    *picked = Some(session);
-    let text = text.clone();
+    let session = view.lease.map(|lease| lease.session)?;
+    let text = shared.uploads.take_paste(&shared.shown, session)?;
     view.sync_size();
-    let at = Instant::now();
     match channel.paste(view.focus, &text) {
         Ok(serial) => {
-            view.pastes.push((serial, at));
-            view.sent(&[InputEvent::Paste { text, last: true }], serial, at);
+            view.pastes.push((serial, now));
+            view.sent(&[InputEvent::Paste { text, last: true }], serial, now);
             view.upload_paste = Some(serial);
+            drop(view);
+            shared.inbox.push(Event::Follow);
+            None
         }
-        // The connection is ending: the paths wait for the next.
-        Err(_) => view.forget_unsent(),
+        // Its queue is full, or the connection is ending, which claims again: the paths wait.
+        Err(_) => {
+            view.forget_unsent();
+            shared.uploads.pasted(&shared.shown, false);
+            let after = now + PASTE_AGAIN_AFTER;
+            view.upload_after = Some(after);
+            Some(after)
+        }
     }
-    drop(view);
-    shared.inbox.push(Event::Follow);
 }
 
 /// Sends `event` to the program in the channel's focus. One the connection refuses is lost.

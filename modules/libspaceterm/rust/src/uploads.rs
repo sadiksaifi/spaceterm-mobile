@@ -6,19 +6,24 @@
 //!   one upload.
 //! - Once every transfer of a pick placed its files, the pick pastes all its staged paths, quoted
 //!   for a POSIX shell, in the order picked, each followed by a space, into the Terminal Session
-//!   it was picked in: the terminal holds the paste until that Session can take it, and drops it
-//!   once another replaced it. While a transfer of the pick failed, nothing is pasted until Try
-//!   Again places it.
+//!   live as the picker opened: the Pane holds the paste until a terminal that shows that Session
+//!   can take it, and drops it once another replaced it. While a transfer of the pick failed,
+//!   nothing is pasted until Try Again places it.
+//! - A paste leaves the Pane's queue once SpaceTerm Core took it, or may have, as when it
+//!   answered `Failed` or the channel went before it answered: pasting it again could double it,
+//!   as on Desktop. One Core refused without writing waits for the next chance.
 //! - A pick with a file the platform could not read uploads none of its files and fails at once,
 //!   so no paste leaves a file out. Try Again cannot read it again; the person picks again.
 //! - The upload shows once work has run for [`SHOW_AFTER`], so a quick one never shows, and at
 //!   once when it fails, so Try Again is reachable. It leaves the moment every transfer
-//!   succeeds, as the paths paste, and the moment the person cancels.
+//!   succeeds, as the paths paste, and the moment the person cancels. Dismiss clears a failure
+//!   Try Again cannot mend, and the rest goes on.
 //! - Cancel cancels every transfer, which discards its partial files. Try Again starts each
 //!   failed transfer over, and SpaceTerm Core continues the files it already holds.
 //! - The uploads belong to the Pane, not to the terminal that shows it: they go on while no
 //!   terminal shows the Pane, as while the platform draws its screen again, and the next one
-//!   shows them, and pastes what placed meanwhile.
+//!   shows them, and pastes what placed meanwhile. They end once the Pane or the Machine's pairing
+//!   is gone.
 use spaceterm_client::hierarchy::Id;
 use spaceterm_client::protocol::limits::MAX_PASTE_BYTES;
 use spaceterm_client::transfer::{
@@ -26,7 +31,7 @@ use spaceterm_client::transfer::{
     SourceFile, SourceItem, Transfer, TransferError, TransferEvent, TransferPhase, TransferSummary,
     Transfers, UploadSource,
 };
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -133,11 +138,35 @@ pub enum UploadFailure {
 
 /// The terminal that shows the Pane, which pastes the staged paths and shows the upload.
 pub(crate) struct Terminal {
-    /// Pastes each text in turn into the Terminal Session named, or the next one the terminal
-    /// shows when none is, once it can take them.
-    pub(crate) paste: Box<dyn Fn(Option<Session>, Vec<String>) + Send + Sync>,
+    /// Tells the terminal a paste waits: see [`Uploads::take_paste`]. Never calls back in.
+    pub(crate) ready: Box<dyn Fn() + Send + Sync>,
     /// Tells the platform to read [`Uploads::status`] again.
     pub(crate) changed: Box<dyn Fn() + Send + Sync>,
+}
+
+/// A pick the person started, bound to the Pane and the Terminal Session live as the picker
+/// opened, so the files go there however long the platform takes to hand them over.
+#[derive(uniffi::Object)]
+pub struct AttachmentPick {
+    uploads: Arc<Uploads>,
+    session: Option<Session>,
+}
+
+impl AttachmentPick {
+    pub(crate) fn new(uploads: Arc<Uploads>, session: Option<Session>) -> Arc<Self> {
+        Arc::new(Self { uploads, session })
+    }
+}
+
+#[uniffi::export]
+impl AttachmentPick {
+    /// Uploads `files`, picked together, to the Pane's Upload Staging on its Machine, and pastes
+    /// their paths there once they are placed. `unreadable` says the platform could not read some
+    /// of what was picked with them, so none uploads and the upload fails. Files whose Pane is
+    /// gone are released at once.
+    pub fn attach(&self, files: Vec<Attachment>, unreadable: bool) {
+        self.uploads.attach(files, unreadable, self.session);
+    }
 }
 
 /// One Pane's uploads.
@@ -155,8 +184,13 @@ struct State {
     next: u64,
     /// The terminal that shows the Pane now, if any.
     terminal: Option<Arc<Terminal>>,
-    /// The pastes of picks that placed while no terminal showed the Pane, oldest first.
-    waiting: Vec<(Option<Session>, Vec<String>)>,
+    /// The pastes of picks that placed, oldest first, each for the Terminal Session it goes to,
+    /// or the next one shown when `None`. The first stays while a terminal sends it.
+    pastes: VecDeque<(Option<Session>, String)>,
+    /// The terminal that sent the first of `pastes` while SpaceTerm Core has not answered it.
+    sending: Option<Arc<Terminal>>,
+    /// The Pane or its Machine's pairing is gone: nothing uploads or pastes again.
+    retired: bool,
 }
 
 /// One transfer a pick started.
@@ -202,20 +236,22 @@ impl Uploads {
     }
 
     /// `terminal` shows the Pane from now on, in place of any other, and takes the pastes that
-    /// waited for one.
+    /// wait.
     pub(crate) fn show_in(&self, terminal: Arc<Terminal>) {
-        {
+        let waits = {
             let mut state = self.lock();
-            // Under the lock, so a paste that places meanwhile comes after these.
-            for (session, texts) in std::mem::take(&mut state.waiting) {
-                (terminal.paste)(session, texts);
-            }
             state.terminal = Some(Arc::clone(&terminal));
+            !state.pastes.is_empty()
+        };
+        if waits {
+            (terminal.ready)();
         }
         (terminal.changed)();
     }
 
-    /// `terminal` no longer shows the Pane. One that another took the place of changes nothing.
+    /// `terminal` no longer shows the Pane. One that another took the place of shows nothing
+    /// already. A paste it sent that SpaceTerm Core has not answered leaves the queue, as it may
+    /// have been written.
     pub(crate) fn leave(&self, terminal: &Arc<Terminal>) {
         let mut state = self.lock();
         if state
@@ -225,6 +261,76 @@ impl Uploads {
         {
             state.terminal = None;
         }
+        if state
+            .sending
+            .as_ref()
+            .is_some_and(|sender| Arc::ptr_eq(sender, terminal))
+        {
+            state.sending = None;
+            state.pastes.pop_front();
+        }
+    }
+
+    /// The next paste for `terminal` to send into the Terminal Session `session` it is live in,
+    /// once it shows the Pane and no other paste waits for an answer. Pastes for a Session that
+    /// ended go nowhere, as on Desktop, and one for no Session in particular goes to this one.
+    /// Answer it with [`Self::pasted`].
+    pub(crate) fn take_paste(&self, terminal: &Arc<Terminal>, session: Session) -> Option<String> {
+        let mut state = self.lock();
+        let shown = state
+            .terminal
+            .as_ref()
+            .is_some_and(|shown| Arc::ptr_eq(shown, terminal));
+        if !shown || state.sending.is_some() {
+            return None;
+        }
+        state
+            .pastes
+            .retain(|(picked, _)| picked.is_none_or(|picked| picked == session));
+        let (picked, text) = state.pastes.front_mut()?;
+        *picked = Some(session);
+        let text = text.clone();
+        state.sending = Some(Arc::clone(terminal));
+        Some(text)
+    }
+
+    /// What became of the paste `terminal` took last: `taken` once SpaceTerm Core wrote it, or
+    /// may have, so it leaves the queue; otherwise it waits for the next chance.
+    pub(crate) fn pasted(&self, terminal: &Arc<Terminal>, taken: bool) {
+        let mut state = self.lock();
+        if !state
+            .sending
+            .as_ref()
+            .is_some_and(|sender| Arc::ptr_eq(sender, terminal))
+        {
+            return;
+        }
+        state.sending = None;
+        if taken {
+            state.pastes.pop_front();
+        }
+    }
+
+    /// The Pane or its Machine's pairing is gone: every transfer is cancelled, which discards
+    /// what it sent, the pastes go, and what the platform holds for the files is released.
+    pub(crate) fn retire(&self) {
+        let cancelled = {
+            let mut state = self.lock();
+            state.retired = true;
+            state.board.cancel();
+            state.pastes.clear();
+            state.sending = None;
+            std::mem::take(&mut state.transfers)
+        };
+        drop(cancelled);
+        self.changed();
+    }
+
+    /// Whether nothing would be lost were the uploads to go: nothing runs, waits to paste, or
+    /// shows.
+    pub(crate) fn idle(&self) -> bool {
+        let state = self.lock();
+        state.transfers.is_empty() && state.pastes.is_empty() && state.board.status().is_none()
     }
 
     /// Tells the terminal that shows the Pane, if any, to read the status again.
@@ -262,6 +368,9 @@ impl Uploads {
         let now = Instant::now();
         {
             let mut state = self.lock();
+            if state.retired {
+                return;
+            }
             if unreadable {
                 let id = state.next;
                 state.next += 1;
@@ -330,6 +439,12 @@ impl Uploads {
         self.changed();
     }
 
+    /// Dismiss: a failure Try Again cannot mend leaves, and the upload shows the rest, if any.
+    pub(crate) fn dismiss(&self) {
+        self.lock().board.dismiss();
+        self.changed();
+    }
+
     /// Try Again: the failed transfers start over, and the upload stays.
     pub(crate) fn retry(self: &Arc<Self>) {
         let now = Instant::now();
@@ -390,6 +505,7 @@ impl Uploads {
 
     fn event(&self, id: u64, attempt: u64, event: TransferEvent<MachinePath>) {
         let now = Instant::now();
+        let mut ready = None;
         {
             let mut state = self.lock();
             let state = &mut *state;
@@ -423,13 +539,13 @@ impl Uploads {
                         let pick = state.transfers[index].pick;
                         match state.take_pick(pick) {
                             Pick::Waiting => state.board.finished(id, now),
-                            // Pasted under the lock, so the picks paste in the order they placed.
+                            // Queued under the lock, so the picks paste in the order they placed.
                             Pick::Placed(session, texts) => {
                                 state.board.finished(id, now);
-                                match &state.terminal {
-                                    Some(terminal) => (terminal.paste)(session, texts),
-                                    None => state.waiting.push((session, texts)),
-                                }
+                                state
+                                    .pastes
+                                    .extend(texts.into_iter().map(|text| (session, text)));
+                                ready = state.terminal.clone();
                             }
                             // Placed, but with paths no shell could take: nothing to try again.
                             Pick::Unpastable => {
@@ -444,6 +560,9 @@ impl Uploads {
                     None => drop(state.transfers.remove(index)),
                 },
             }
+        }
+        if let Some(terminal) = ready {
+            (terminal.ready)();
         }
         self.changed();
     }
@@ -597,12 +716,13 @@ impl SourceFile for PickedFile {
     }
 }
 
-/// `name` as a name the Machine takes: no `/` or NUL, not `.` or `..`, and at most
+/// `name` as a name the Machine takes and a paste keeps: no `/` or control character, as a
+/// terminal's paste turns a carriage return into a newline, not `.` or `..`, and at most
 /// [`MAX_NAME_BYTES`], cut before its extension where it can be.
 fn plain(name: &str) -> String {
     let name: String = name
         .chars()
-        .map(|c| if c == '/' || c == '\0' { '_' } else { c })
+        .map(|c| if c == '/' || c.is_control() { '_' } else { c })
         .collect();
     let name = match name.trim() {
         "" | "." | ".." => "File".to_owned(),
@@ -640,12 +760,13 @@ fn batches(names: &[&str]) -> Vec<Vec<usize>> {
 
 /// Paths on the Machine quoted for a POSIX shell, each followed by a space, so what is typed or
 /// attached next stays a word of its own, as pastes of at most `limit` bytes that end between
-/// words. `None` unless each is absolute and free of NUL, and fits a paste of its own.
+/// words. `None` unless each is absolute and free of control characters, which a terminal's
+/// paste would change, and fits a paste of its own.
 fn remote_paths(paths: &[&str], limit: usize) -> Option<Vec<String>> {
     if paths.is_empty()
         || !paths
             .iter()
-            .all(|p| p.starts_with('/') && !p.contains('\0'))
+            .all(|p| p.starts_with('/') && !p.contains(char::is_control))
     {
         return None;
     }
@@ -820,6 +941,32 @@ impl Board {
             self.work_started(now);
         }
         failed
+    }
+
+    /// The failures Try Again cannot mend leave. The upload shows what remains, and leaves once
+    /// nothing does.
+    fn dismiss(&mut self) {
+        self.uploads
+            .retain(|upload| upload.retryable || !matches!(upload.phase, Phase::Failed(_)));
+        let Some(timer) = &mut self.timer else {
+            return;
+        };
+        if self
+            .uploads
+            .iter()
+            .any(|upload| matches!(upload.phase, Phase::Failed(_)))
+        {
+            return;
+        }
+        timer.activity = if self
+            .uploads
+            .iter()
+            .any(|upload| upload.phase != Phase::Done)
+        {
+            Activity::Running
+        } else {
+            Activity::Cancelled
+        };
     }
 
     fn cancel(&mut self) {
@@ -1145,6 +1292,86 @@ mod tests {
     }
 
     #[test]
+    fn dismiss_clears_only_what_try_again_cannot_mend() {
+        let base = Instant::now();
+        let mut board = Board::default();
+        board.begin(1, base);
+        board.progress(1, 100, 1_000);
+        board.begin(2, base);
+        board.failed(2, UploadFailure::Unreadable, false, base);
+        board.dismiss();
+        let status = board.status().unwrap();
+        assert_eq!(
+            (status.phase, status.total, status.fraction),
+            (UploadPhase::Uploading, 1_000, 0.1)
+        );
+        assert_eq!(board.visibility(base), Visible);
+
+        // With nothing else outstanding, the upload leaves.
+        board.finished(1, base);
+        board.begin(3, base);
+        board.failed(3, UploadFailure::Failed, false, base);
+        board.dismiss();
+        assert_eq!(board.status(), None);
+        assert_eq!(board.visibility(base), Finished);
+    }
+
+    fn shown() -> Arc<Terminal> {
+        Arc::new(Terminal {
+            ready: Box::new(|| {}),
+            changed: Box::new(|| {}),
+        })
+    }
+
+    #[test]
+    fn staged_paths_wait_in_the_pane_for_the_terminal_that_shows_it() {
+        let uploads = Uploads::new([0; 32], Box::new(|_| None));
+        let (a, b) = ([1; 32], [2; 32]);
+        uploads.lock().pastes.extend([
+            (Some(a), "first".to_owned()),
+            (Some(b), "other session".to_owned()),
+            (None, "any session".to_owned()),
+        ]);
+        let (old, new) = (shown(), shown());
+        uploads.show_in(Arc::clone(&old));
+        assert_eq!(uploads.take_paste(&new, a), None, "not shown");
+        assert_eq!(uploads.take_paste(&old, a).as_deref(), Some("first"));
+        // One at a time.
+        assert_eq!(uploads.take_paste(&old, a), None);
+        // Refused without a write: it waits for the next chance.
+        uploads.pasted(&old, false);
+        assert_eq!(uploads.take_paste(&old, a).as_deref(), Some("first"));
+        uploads.pasted(&old, true);
+
+        // A terminal that replaces it takes over the queue; an answer to the old one's send
+        // changes nothing, and the old one leaving drops what it sent unanswered.
+        assert_eq!(
+            uploads.take_paste(&old, a).as_deref(),
+            Some("any session"),
+            "drops another Session's paste"
+        );
+        uploads.show_in(Arc::clone(&new));
+        assert_eq!(
+            uploads.take_paste(&new, a),
+            None,
+            "the old send is unanswered"
+        );
+        uploads.leave(&old);
+        uploads.pasted(&old, false);
+        assert_eq!(uploads.take_paste(&new, a), None);
+        assert!(uploads.idle());
+    }
+
+    #[test]
+    fn retired_uploads_take_no_picks() {
+        let uploads = Uploads::new([0; 32], Box::new(|_| None));
+        uploads.retire();
+        uploads.attach(Vec::new(), true, None);
+        assert_eq!(uploads.status(), None);
+        assert!(uploads.idle());
+    }
+
+    #[test]
     fn picked_files_of_one_name_go_to_separate_transfers_in_the_order_picked() {
         let names = ["notes.txt", "notes.txt", "photo.heic", "notes.txt"];
         assert_eq!(batches(&names), [vec![0, 2], vec![1], vec![3]]);
@@ -1158,6 +1385,8 @@ mod tests {
             Some(vec![r#"'/u/a b.png' '/u/it'"'"'s.txt' "#.to_owned()])
         );
         assert_eq!(remote_paths(&["relative"], MAX_PASTE_BYTES), None);
+        // A terminal's paste turns a carriage return into a newline, even inside quotes.
+        assert_eq!(remote_paths(&["/u/a\rb.txt"], MAX_PASTE_BYTES), None);
         assert_eq!(remote_paths(&[], MAX_PASTE_BYTES), None);
     }
 
@@ -1177,6 +1406,7 @@ mod tests {
     #[test]
     fn a_name_the_machine_cannot_take_becomes_one_it_can() {
         assert_eq!(plain("a/b.txt"), "a_b.txt");
+        assert_eq!(plain("report\r2026\n.txt"), "report_2026_.txt");
         assert_eq!(plain(".."), "File");
         assert_eq!(plain(""), "File");
         let long = format!("{}.jpeg", "é".repeat(200));

@@ -254,8 +254,10 @@ final class TerminalView: ExpoView {
       }
       canvas.restartBlink()
     }
-    input.onAttach = { [weak self] files, unreadable in
-      self?.terminal?.attach(files: files, unreadable: unreadable)
+    // The pick binds to the Pane and Session as the picker opens, not as the files arrive.
+    input.onPick = { [weak self] in
+      guard let pick = self?.terminal?.pick() else { return nil }
+      return { files, unreadable in pick.attach(files: files, unreadable: unreadable) }
     }
     input.onFocus = { [weak self] focused in
       guard let self else { return }
@@ -302,6 +304,7 @@ final class TerminalView: ExpoView {
     ])
     uploadTop = top
     upload.onCancel = { [weak self] in self?.terminal?.cancelUpload() }
+    upload.onDismiss = { [weak self] in self?.terminal?.dismissUpload() }
     upload.onRetry = { [weak self] in self?.terminal?.retryUpload() }
     swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in

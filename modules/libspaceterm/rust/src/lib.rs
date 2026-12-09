@@ -181,9 +181,12 @@ pub struct Machines {
     /// used, as each Machine requires.
     attachment_generation: u64,
     /// The uploads of each Pane a terminal opened on, by Machine and Pane, which outlive the
-    /// terminal: the platform may draw the Pane's screen again, with a terminal of its own.
-    uploads: Mutex<HashMap<(DirectRouteId, Id), Arc<Uploads>>>,
+    /// terminal: the platform may draw the Pane's screen again, with a terminal of its own. See
+    /// `sweep_uploads`.
+    uploads: Arc<UploadsByPane>,
 }
+
+type UploadsByPane = Mutex<HashMap<(DirectRouteId, Id), Arc<Uploads>>>;
 
 /// One listener's view of changes to the paired Machines, their Workspaces, and joins.
 #[derive(uniffi::Object)]
@@ -242,21 +245,37 @@ impl Machines {
         let edits = Arc::new(Edits::new(directory.clone()));
         let forgotten = Arc::clone(&edits);
         let saved = Arc::clone(&records);
+        let uploads: Arc<UploadsByPane> = Arc::default();
+        let unpaired = Arc::clone(&uploads);
         // libspaceterm reports a removal even when saving it failed. A pairing still saved keeps
-        // its journal, as it comes back on the next start.
+        // its journal, as it comes back on the next start. Its uploads end either way: the
+        // Machine no longer takes them.
         connections.on_route_removed(Arc::new(move |route| {
             if saved.durably_without(route) {
                 forgotten.forget(route);
             }
+            retire_uploads(&unpaired, |machine, _| machine == route);
         }));
         connections.resume_retained();
         // After the Saved Connections are read, so only a durably removed pairing is swept.
         edits.sweep(|route| records.durably_without(route));
+        let inventories = Arc::new(Inventories::new());
+        // Each new Inventory may close Panes whose uploads then end.
+        let (_, revisions) = inventories.listen();
+        let swept = (connections.clone(), Arc::clone(&uploads));
+        std::thread::Builder::new()
+            .name("libspaceterm uploads".to_owned())
+            .spawn(move || {
+                while revisions.recv_blocking().is_ok() {
+                    sweep_uploads(&swept.0, &swept.1);
+                }
+            })
+            .ok();
         Arc::new(Self {
             connections,
             records,
             device_name,
-            inventories: Arc::new(Inventories::new()),
+            inventories,
             edits,
             attachment_generation: terminal::attachment_generation(
                 &directory,
@@ -264,7 +283,7 @@ impl Machines {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)),
             ),
-            uploads: Mutex::default(),
+            uploads,
         })
     }
 
@@ -731,6 +750,7 @@ impl Machines {
         };
         self.inventories.follow(&self.connections);
         let (_, revisions) = self.inventories.listen();
+        sweep_uploads(&self.connections, &self.uploads);
         let uploads = Arc::clone(
             self.uploads
                 .lock()
@@ -981,8 +1001,7 @@ impl Machines {
 
     /// The Inventory a connected Machine sent last, `None` before its first.
     fn inventory(&self, id: &DirectRouteId) -> Option<Arc<InventoryRevision>> {
-        let link = self.connections.core(id)?.work().live_link()?;
-        Some(link.inventory()?.1)
+        inventory(&self.connections, id)
     }
 
     /// Sends `mutation` to a connected Machine and waits for its answer: whether it made the
@@ -1112,6 +1131,60 @@ fn connection_of(status: DirectRouteStatus) -> Connection {
 /// An edit the person asks for again, as Try Again does, or asks for once more.
 fn repeat(again: bool) -> Repeat {
     if again { Repeat::Same } else { Repeat::New }
+}
+
+/// The Inventory a connected Machine sent last, `None` before its first.
+fn inventory(
+    connections: &DirectConnections,
+    id: &DirectRouteId,
+) -> Option<Arc<InventoryRevision>> {
+    let link = connections.core(id)?.work().live_link()?;
+    Some(link.inventory()?.1)
+}
+
+/// Ends the uploads of the Panes a connected Machine's Inventory no longer has, and forgets the
+/// uploads of Panes no terminal shows that have nothing left to lose. Uploads stay while their
+/// Machine is not connected, as their transfers reconnect.
+fn sweep_uploads(connections: &DirectConnections, uploads: &UploadsByPane) {
+    let mut inventories = HashMap::new();
+    retire_uploads(uploads, |route, pane| {
+        inventories
+            .entry(*route)
+            .or_insert_with(|| inventory(connections, route))
+            .as_ref()
+            .is_some_and(|revision| {
+                !revision
+                    .inventory
+                    .workspaces
+                    .iter()
+                    .flat_map(|workspace| &workspace.tabs)
+                    .flat_map(|tab| &tab.panes)
+                    .any(|shown| shown.id == *pane)
+            })
+    });
+    // Held here alone, so no terminal shows it and no pick is open.
+    uploads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, entry| Arc::strong_count(entry) > 1 || !entry.idle());
+}
+
+/// Ends and forgets the uploads of each Pane `gone` names, by Machine and Pane.
+fn retire_uploads(uploads: &UploadsByPane, mut gone: impl FnMut(&DirectRouteId, &Id) -> bool) {
+    let mut retired = Vec::new();
+    uploads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(route, pane), entry| {
+            let ends = gone(route, pane);
+            if ends {
+                retired.push(Arc::clone(entry));
+            }
+            !ends
+        });
+    for entry in retired {
+        entry.retire();
+    }
 }
 
 fn decode(text: &str) -> Option<[u8; 32]> {

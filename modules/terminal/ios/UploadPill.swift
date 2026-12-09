@@ -9,6 +9,8 @@ import UIKit
 final class UploadPill: UIView {
   var text = UploadText()
   var onCancel: (() -> Void)?
+  /** Clears a failure Try Again cannot mend, leaving the rest of the upload. */
+  var onDismiss: (() -> Void)?
   var onRetry: (() -> Void)?
   /** Whether it shows now. */
   private(set) var shown = false
@@ -28,6 +30,8 @@ final class UploadPill: UIView {
   private let failed = UINotificationFeedbackGenerator()
   /** The failure last shown, so it is told once. */
   private var toldFailure: UploadFailure?
+  /** Whether the close button dismisses a failure Try Again cannot mend, rather than cancelling. */
+  private var dismisses = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -78,7 +82,11 @@ final class UploadPill: UIView {
     cancelLook.baseForegroundColor = .label
     cancelLook.contentInsets = .zero
     cancel.configuration = cancelLook
-    cancel.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .primaryActionTriggered)
+    cancel.addAction(
+      UIAction { [weak self] _ in
+        guard let self else { return }
+        if dismisses { onDismiss?() } else { onCancel?() }
+      }, for: .primaryActionTriggered)
 
     row.axis = .horizontal
     row.alignment = .center
@@ -160,7 +168,8 @@ final class UploadPill: UIView {
     percent.isHidden = failing || percent.text == nil
     // A file that could not be read cannot be tried again: the person picks again.
     retry.isHidden = !failing || !status.retryable
-    cancel.accessibilityLabel = failing && !status.retryable ? text.dismiss : text.cancel
+    dismisses = failing && !status.retryable
+    cancel.accessibilityLabel = dismisses ? text.dismiss : text.cancel
     accessibilityElements = retry.isHidden ? [label, cancel] : [label, retry, cancel]
     ring.set(fraction: status.fraction, animated: shown)
     label.accessibilityValue = failing ? nil : percent.text

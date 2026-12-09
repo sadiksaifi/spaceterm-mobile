@@ -10,9 +10,9 @@ import UIKit
 public final class KeyInputView: UIView, UITextInput {
   /** What each key typed, for the terminal to send. */
   public var onTyped: ((Typed) -> Void)?
-  /** The files picked to attach with the key row's Attach button, together, in the order picked,
-   * and whether any picked with them could not be read. */
-  public var onAttach: (([Attachment], Bool) -> Void)?
+  /** Asked as the key row's Attach button opens a picker: where the files picked go, together,
+   * in the order picked, with whether any picked with them could not be read. `nil` opens none. */
+  public var onPick: (() -> (([Attachment], Bool) -> Void)?)?
   /** The words of the key row's Attach button and its menu. */
   public var attachText = AttachText() {
     didSet { row.attachText = attachText }
@@ -83,7 +83,7 @@ public final class KeyInputView: UIView, UITextInput {
     commitComposing()
     var responder: UIResponder? = self
     while let next = responder, !(next is UIViewController) { responder = next.next }
-    guard var presenter = responder as? UIViewController else { return }
+    guard var presenter = responder as? UIViewController, let attach = onPick?() else { return }
     while let presented = presenter.presentedViewController { presenter = presented }
     // The keyboard goes down under the picker, and comes back once it closes.
     let typing = isFirstResponder
@@ -92,9 +92,7 @@ public final class KeyInputView: UIView, UITextInput {
         guard let self, typing, active, window != nil else { return }
         raise()
       },
-      picked: { [weak self] attachments, unreadable in
-        self?.onAttach?(attachments, unreadable)
-      })
+      picked: attach)
     presenter.present(picker.controller(for: source), animated: true)
   }
 

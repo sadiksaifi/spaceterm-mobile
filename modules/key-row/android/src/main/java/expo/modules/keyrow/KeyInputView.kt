@@ -55,10 +55,10 @@ class KeyInputView(context: Context) : View(context), RowActions {
   var onTyped: ((Typed) -> Unit)? = null
 
   /**
-   * The files picked to attach with the key row's Attach button, together, in the order picked,
-   * and whether any picked with them could not be read.
+   * Asked as the key row's Attach button opens a picker: where the files picked go, together, in
+   * the order picked, with whether any picked with them could not be read. `null` opens none.
    */
-  var onAttach: ((List<Attachment>, Boolean) -> Unit)? = null
+  var onPick: (() -> ((List<Attachment>, Boolean) -> Unit)?)? = null
 
   /** The activity the view shows in, which shows the pickers for Attach. */
   var activity: () -> Activity? = { null }
@@ -513,13 +513,14 @@ class KeyInputView(context: Context) : View(context), RowActions {
   override fun attach(source: AttachmentSource) {
     commitComposing()
     val activity = activity() ?: return
+    val attach = onPick?.invoke() ?: return
     // The keyboard goes down under the picker, and comes back once it closes.
     val typing = hasFocus() && imeVisible()
     AttachmentPicker.pick(
       activity,
       source,
       closed = { if (typing && isAttachedToWindow) showKeyboard() },
-      done = { files, unreadable -> onAttach?.invoke(files, unreadable) }
+      done = attach
     )
   }
 

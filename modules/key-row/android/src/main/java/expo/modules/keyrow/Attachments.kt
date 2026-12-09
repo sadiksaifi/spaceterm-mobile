@@ -65,7 +65,7 @@ internal object AttachmentPicker {
       AttachmentSource.FILES -> {
         var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
         launcher = registry.register(key, ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-          launcher?.unregister()
+          unregister(launcher)
           picked(uris)
         }
         launcher.launch(arrayOf("*/*"))
@@ -73,12 +73,20 @@ internal object AttachmentPicker {
       AttachmentSource.PHOTOS -> {
         var launcher: androidx.activity.result.ActivityResultLauncher<PickVisualMediaRequest>? = null
         launcher = registry.register(key, ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
-          launcher?.unregister()
+          unregister(launcher)
           picked(uris)
         }
         launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
       }
     }
+  }
+
+  /**
+   * Frees `launcher`'s key once its result is dispatched: the registry forgets a launched key only
+   * after the callback returns, and would keep its request code in saved state for good.
+   */
+  private fun unregister(launcher: androidx.activity.result.ActivityResultLauncher<*>?) {
+    main.post { launcher?.unregister() }
   }
 
   /** The picked file at `uri`, read in place, or from a copy where it cannot be read at an offset. */

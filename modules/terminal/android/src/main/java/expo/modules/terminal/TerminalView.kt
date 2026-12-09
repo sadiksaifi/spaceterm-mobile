@@ -256,8 +256,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     addView(input)
     input.activity = { appContext.currentActivity }
     input.onAttachMenu = { syncBack() }
-    input.onAttach = { files, unreadable -> terminal?.attach(files, unreadable) }
+    // The pick binds to the Pane and Session as the picker opens, not as the files arrive: this
+    // view may be gone by then.
+    input.onPick = {
+      terminal?.pick()?.let { pick -> { files, unreadable -> pick.attach(files, unreadable) } }
+    }
     upload.onCancel = { terminal?.cancelUpload() }
+    upload.onDismiss = { terminal?.dismissUpload() }
     upload.onRetry = { terminal?.retryUpload() }
     accessibility.text = { first, last -> terminal?.text(first, last) }
     accessibility.onShowKeyboard = { input.showKeyboard() }

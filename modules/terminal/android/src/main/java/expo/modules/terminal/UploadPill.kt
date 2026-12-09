@@ -69,6 +69,8 @@ import uniffi.spaceterm_mobile.UploadStatus
 internal class UploadPill(context: Context) {
   var text by mutableStateOf(UploadText())
   var onCancel: () -> Unit = {}
+  /** Clears a failure Try Again cannot mend, leaving the rest of the upload. */
+  var onDismiss: () -> Unit = {}
   var onRetry: () -> Unit = {}
   private var status by mutableStateOf<UploadStatus?>(null)
   /** Where the capsule is in `view`, while it shows. */
@@ -159,8 +161,9 @@ internal class UploadPill(context: Context) {
           // A file that could not be read cannot be tried again: the person picks again.
           if (status.retryable) TextButton(onClick = onRetry) { Text(text.tryAgain) }
         }
-        val close = if (failure != null && !status.retryable) text.dismiss else text.cancel
-        IconButton(onClick = onCancel) {
+        val dismisses = failure != null && !status.retryable
+        val close = if (dismisses) text.dismiss else text.cancel
+        IconButton(onClick = if (dismisses) onDismiss else onCancel) {
           Icon(painterResource(R.drawable.terminal_upload_close), contentDescription = close, tint = colors.onSurfaceVariant)
         }
       }

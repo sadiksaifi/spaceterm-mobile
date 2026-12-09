@@ -19,6 +19,7 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import uniffi.spaceterm_mobile.Attachment
 import uniffi.spaceterm_mobile.AttachmentException
 import uniffi.spaceterm_mobile.AttachmentFile
@@ -253,13 +254,17 @@ private class Reads(private val pick: AttachmentPick, private val count: Int) {
   }
 }
 
-/** A picked file, read where the upload asks. A `folder` holding a copy goes with it. */
+/**
+ * A picked file, read where the upload asks. A `folder` holding a copy goes with it. Releasing it
+ * closes it under a read a provider holds up, which then returns.
+ */
 private class UriFile(private val descriptor: ParcelFileDescriptor, private val folder: File?) : AttachmentFile {
   private val channel = FileInputStream(descriptor.fileDescriptor).channel
-  private var released = false
+  private val released = AtomicBoolean(false)
 
-  override fun read(offset: ULong, length: UInt): ByteArray = synchronized(this) {
-    if (released) throw AttachmentException.Unreadable()
+  // Reads at an offset leave the channel's position alone, so they need no lock.
+  override fun read(offset: ULong, length: UInt): ByteArray {
+    if (released.get()) throw AttachmentException.Unreadable()
     try {
       val buffer = ByteBuffer.allocate(length.toInt())
       var at = offset.toLong()
@@ -268,31 +273,29 @@ private class UriFile(private val descriptor: ParcelFileDescriptor, private val 
         if (read < 0) break
         at += read
       }
-      buffer.array().copyOf(buffer.position())
+      return buffer.array().copyOf(buffer.position())
     } catch (_: IOException) {
       throw AttachmentException.Unreadable()
     }
   }
 
-  override fun size(): ULong = synchronized(this) {
-    if (released) throw AttachmentException.Unreadable()
+  override fun size(): ULong {
+    if (released.get()) throw AttachmentException.Unreadable()
     try {
-      channel.size().toULong()
+      return channel.size().toULong()
     } catch (_: IOException) {
       throw AttachmentException.Unreadable()
     }
   }
 
   /** The upload is done with the file: its descriptor closes and its copy goes. */
-  override fun release() = synchronized(this) {
-    if (released) return
-    released = true
+  override fun release() {
+    if (released.getAndSet(true)) return
     try {
       channel.close()
       descriptor.close()
     } catch (_: IOException) {
     }
     folder?.deleteRecursively()
-    Unit
   }
 }

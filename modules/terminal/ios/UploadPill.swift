@@ -226,9 +226,9 @@ final class UploadPill: UIView {
     ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
   }
 
-  /** The whole share done, which reaches 100 only once done, when the upload has left. */
+  /** The whole share done, which reaches 100 only once every byte is there, as its paths wait. */
   private static func percent(_ fraction: Double) -> String {
-    let whole = min(99, (fraction * 100).rounded(.down))
+    let whole = fraction >= 1 ? 100 : min(99, (fraction * 100).rounded(.down))
     return (whole / 100).formatted(.percent.precision(.fractionLength(0)))
   }
 }

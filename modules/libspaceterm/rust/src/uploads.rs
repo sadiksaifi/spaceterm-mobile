@@ -32,6 +32,7 @@ use spaceterm_client::transfer::{
     Transfers, UploadSource,
 };
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use unicode_normalization::UnicodeNormalization;
@@ -43,8 +44,11 @@ pub(crate) const SHOW_AFTER: Duration = Duration::from_millis(500);
 const RECONNECT_FOR: Duration = Duration::from_secs(600);
 /// How long transfers cancelled while their Machine is not connected wait for it to come back,
 /// as SpaceTerm Core hears a cancel only over a live connection and otherwise keeps what they
-/// sent until its sweep. They hold the picked files meanwhile.
+/// sent until its sweep.
 const CANCEL_FOR: Duration = Duration::from_secs(60);
+/// How long a cancelled transfer has to let go of the picked files before they are released
+/// under it, as one blocked in a read a provider holds up would keep them.
+const RELEASE_AFTER: Duration = Duration::from_secs(3);
 /// The longest a name may be on the Machine, in bytes.
 const MAX_NAME_BYTES: usize = 255;
 
@@ -87,12 +91,46 @@ struct File {
     held: Arc<Held>,
 }
 
-/// Lets the platform release a picked file once nothing holds it.
-struct Held(Arc<dyn AttachmentFile>);
+/// Lets the platform release a picked file once nothing holds it, or before: see
+/// [`Uploads::release`].
+struct Held {
+    file: Arc<dyn AttachmentFile>,
+    released: AtomicBool,
+}
+
+impl Held {
+    fn new(file: Arc<dyn AttachmentFile>) -> Self {
+        Self {
+            file,
+            released: AtomicBool::new(false),
+        }
+    }
+
+    fn release(&self) {
+        if !self.released.swap(true, Ordering::SeqCst) {
+            self.file.release();
+        }
+    }
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.0.release();
+        self.release();
+    }
+}
+
+/// Whether a transfer may reach its Machine. A cancelled one that waits for its Machine to come
+/// back is held, so it resumes nothing it was sending, until it may send its cancel.
+#[derive(Default)]
+pub(crate) struct Gate(AtomicBool);
+
+impl Gate {
+    pub(crate) fn held(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    fn hold(&self, held: bool) {
+        self.0.store(held, Ordering::SeqCst);
     }
 }
 
@@ -210,7 +248,7 @@ pub(crate) struct Uploads {
     /// Starts transfers with the Pane's Machine. They reconnect through whichever connection
     /// the Machine has then, so Disconnect and Connect keep them. `None` once the Machine is
     /// not connected.
-    transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
+    transfers: Box<dyn Fn(ResumePolicy, Arc<Gate>) -> Option<Transfers> + Send + Sync>,
     /// Whether the Pane's Machine is connected now.
     connected: Arc<dyn Fn() -> bool + Send + Sync>,
     state: Mutex<State>,
@@ -231,6 +269,9 @@ struct State {
     retired: bool,
     /// The uploads of picks the platform still reads: see [`AttachmentPick::selected`].
     selected: HashSet<u64>,
+    /// Transfers cancelled while the Machine is not connected, which wait to send their cancel:
+    /// see [`Uploads::release`].
+    parked: Vec<Running>,
 }
 
 /// One paste of a pick's staged paths.
@@ -240,6 +281,8 @@ struct Paste {
     text: String,
     /// The upload that shows until this, the pick's last paste, leaves the queue.
     upload: Option<u64>,
+    /// Cancel took it back as a terminal sent it: it goes even when that wrote nothing.
+    cancelled: bool,
 }
 
 impl Paste {
@@ -249,6 +292,7 @@ impl Paste {
             session,
             text: text.to_owned(),
             upload,
+            cancelled: false,
         }
     }
 }
@@ -271,6 +315,8 @@ struct Running {
     /// Counts the transfer's starts, so a late event of an earlier one changes nothing.
     attempt: u64,
     transfer: Option<Transfer<MachinePath>>,
+    /// Holds the transfer back from its Machine: see [`Gate`].
+    gate: Arc<Gate>,
 }
 
 impl Drop for Running {
@@ -286,7 +332,7 @@ impl Drop for Running {
 impl Uploads {
     pub(crate) fn new(
         pane: Id,
-        transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
+        transfers: Box<dyn Fn(ResumePolicy, Arc<Gate>) -> Option<Transfers> + Send + Sync>,
         connected: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -335,26 +381,34 @@ impl Uploads {
     /// once it shows the Pane and no other paste waits for an answer. Pastes for a Session that
     /// ended go nowhere, as on Desktop. Answer it with [`Self::pasted`].
     pub(crate) fn take_paste(&self, terminal: &Arc<Terminal>, session: Session) -> Option<String> {
-        let mut state = self.lock();
-        let shown = state
+        let mut guard = self.lock();
+        let shown = guard
             .terminal
             .as_ref()
             .is_some_and(|shown| Arc::ptr_eq(shown, terminal));
-        if !shown || state.sending.is_some() {
+        if !shown || guard.sending.is_some() {
             return None;
         }
         let now = Instant::now();
-        let state = &mut *state;
+        let state = &mut *guard;
+        let mut finished = false;
         state.pastes.retain(|paste| {
             let keep = paste.session == session;
             if !keep && let Some(upload) = paste.upload {
                 state.board.finished(upload, now);
+                finished = true;
             }
             keep
         });
-        let text = state.pastes.front()?.text.clone();
-        state.sending = Some(Arc::clone(terminal));
-        Some(text)
+        let text = state.pastes.front().map(|paste| paste.text.clone());
+        if text.is_some() {
+            state.sending = Some(Arc::clone(terminal));
+        }
+        drop(guard);
+        if finished {
+            self.changed();
+        }
+        text
     }
 
     /// What became of the paste `terminal` took last: `taken` once SpaceTerm Core wrote it, or
@@ -371,18 +425,25 @@ impl Uploads {
     /// transfer is cancelled, which discards what it sent. Those of a Machine no longer paired
     /// stop at once instead, as nothing reaches it to cancel, so what the platform holds for the
     /// files is released without waiting for a connection that never comes.
-    pub(crate) fn retire(&self, unpaired: bool) {
-        let cancelled = {
+    pub(crate) fn retire(self: &Arc<Self>, unpaired: bool) {
+        let (cancelled, parked) = {
             let mut state = self.lock();
             state.retired = true;
             state.board.cancel();
             state.pastes.clear();
             state.sending = None;
             state.selected.clear();
-            std::mem::take(&mut state.transfers)
+            let parked = if unpaired {
+                std::mem::take(&mut state.parked)
+            } else {
+                Vec::new()
+            };
+            (std::mem::take(&mut state.transfers), parked)
         };
         if unpaired {
-            for mut running in cancelled {
+            let stopped: Vec<Running> = cancelled.into_iter().chain(parked).collect();
+            Self::let_go(&stopped);
+            for mut running in stopped {
                 // Dropping a transfer detaches it.
                 running.transfer.take();
             }
@@ -458,7 +519,7 @@ impl Uploads {
             .map(|file| File {
                 name: plain(&file.name),
                 size: file.size,
-                held: Arc::new(Held(file.file)),
+                held: Arc::new(Held::new(file.file)),
             })
             .collect();
         let now = Instant::now();
@@ -497,7 +558,8 @@ impl Uploads {
             state.board.replace(selected, &ids, now);
             for (places, id) in batches.into_iter().zip(ids) {
                 let batch: Vec<File> = places.iter().map(|&p| files[p].clone()).collect();
-                let transfer = self.start(id, 0, &batch);
+                let gate = Arc::new(Gate::default());
+                let transfer = self.start(id, 0, &batch, &gate);
                 let failed = transfer.is_none();
                 state.transfers.push(Running {
                     id,
@@ -509,6 +571,7 @@ impl Uploads {
                     finished: false,
                     attempt: 0,
                     transfer,
+                    gate,
                 });
                 if failed {
                     state
@@ -538,13 +601,16 @@ impl Uploads {
     /// Cancel: the upload leaves at once, and every transfer is cancelled. A finished transfer
     /// whose pick had not finished pastes nothing, and nor do placed picks whose paths wait to
     /// paste, but one a terminal sends now.
-    pub(crate) fn cancel(&self) {
+    pub(crate) fn cancel(self: &Arc<Self>) {
         let cancelled = {
             let mut state = self.lock();
             state.board.cancel();
             state.selected.clear();
             let sent = usize::from(state.sending.is_some());
             state.pastes.truncate(sent);
+            if let Some(paste) = state.pastes.front_mut() {
+                paste.cancelled = true;
+            }
             std::mem::take(&mut state.transfers)
         };
         self.release(cancelled);
@@ -552,22 +618,73 @@ impl Uploads {
     }
 
     /// Cancels `cancelled`, the transfers the upload no longer follows. While the Machine is not
-    /// connected they wait up to [`CANCEL_FOR`] for it, so SpaceTerm Core hears the cancel and
-    /// discards what they sent.
-    fn release(&self, cancelled: Vec<Running>) {
+    /// connected they are held back from it, so they resume nothing, and wait up to
+    /// [`CANCEL_FOR`] for it to come back, so SpaceTerm Core hears the cancel and discards what
+    /// they sent.
+    fn release(self: &Arc<Self>, cancelled: Vec<Running>) {
+        Self::let_go(&cancelled);
         if (self.connected)() || cancelled.iter().all(|running| running.transfer.is_none()) {
             drop(cancelled);
             return;
         }
-        let connected = Arc::clone(&self.connected);
-        let _ = std::thread::Builder::new()
+        for running in &cancelled {
+            running.gate.hold(true);
+        }
+        let first = {
+            let mut state = self.lock();
+            let first = state.parked.is_empty();
+            state.parked.extend(cancelled);
+            first
+        };
+        if !first {
+            return;
+        }
+        let uploads = Arc::clone(self);
+        let waited = std::thread::Builder::new()
             .name("libspaceterm upload cancel".to_owned())
             .spawn(move || {
                 let until = Instant::now() + CANCEL_FOR;
-                while !connected() && Instant::now() < until {
+                while !(uploads.connected)() && Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(500));
                 }
-                drop(cancelled);
+                uploads.unpark();
+            });
+        if waited.is_err() {
+            self.unpark();
+        }
+    }
+
+    /// Lets the parked transfers reach the Machine, cancelled.
+    fn unpark(&self) {
+        let parked = std::mem::take(&mut self.lock().parked);
+        for running in &parked {
+            running.gate.hold(false);
+        }
+        drop(parked);
+    }
+
+    /// Releases the picked files of `cancelled` once their transfers let go of them, or after
+    /// [`RELEASE_AFTER`] even if they have not, as a read the platform's provider holds up
+    /// would keep them. Nothing reads them for those transfers after.
+    fn let_go(cancelled: &[Running]) {
+        let held: Vec<Arc<Held>> = cancelled
+            .iter()
+            .flat_map(|running| running.files.iter().map(|file| Arc::clone(&file.held)))
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("libspaceterm upload release".to_owned())
+            .spawn(move || {
+                let until = Instant::now() + RELEASE_AFTER;
+                while held.iter().any(|held| Arc::strong_count(held) > 1) && Instant::now() < until
+                {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                for held in &held {
+                    held.release();
+                }
             });
     }
 
@@ -590,7 +707,7 @@ impl Uploads {
                 running.attempt += 1;
                 running.staged = vec![None; running.files.len()];
                 // The transfer that failed ended, so replacing it cancels nothing.
-                running.transfer = self.start(id, running.attempt, &running.files);
+                running.transfer = self.start(id, running.attempt, &running.files, &running.gate);
                 if running.transfer.is_none() {
                     state
                         .board
@@ -609,11 +726,15 @@ impl Uploads {
         id: u64,
         attempt: u64,
         files: &[File],
+        gate: &Arc<Gate>,
     ) -> Option<Transfer<MachinePath>> {
-        let transfers = (self.transfers)(ResumePolicy {
-            reconnect_for: RECONNECT_FOR,
-            ..ResumePolicy::default()
-        })?;
+        let transfers = (self.transfers)(
+            ResumePolicy {
+                reconnect_for: RECONNECT_FOR,
+                ..ResumePolicy::default()
+            },
+            Arc::clone(gate),
+        )?;
         let transfer = transfers.upload(
             Box::new(Picked::new(files.to_vec())),
             Destination::Staging {
@@ -687,6 +808,7 @@ impl Uploads {
                                         session,
                                         text,
                                         upload: (place == last).then_some(id),
+                                        cancelled: false,
                                     },
                                 ));
                                 ready = state.terminal.clone();
@@ -751,7 +873,8 @@ impl State {
             return None;
         }
         self.sending = None;
-        if taken
+        let goes = taken || self.pastes.front().is_some_and(|paste| paste.cancelled);
+        if goes
             && let Some(Paste {
                 upload: Some(upload),
                 ..
@@ -866,7 +989,7 @@ impl SourceFile for PickedFile {
         }
         let bytes = self
             .file
-            .0
+            .file
             .read(offset, length)
             .map_err(|_| Error::Unavailable)?;
         // A file that ends before the size it was picked with changed since.
@@ -879,7 +1002,7 @@ impl SourceFile for PickedFile {
 
     /// A file that grew since it was picked would otherwise upload as the part it had.
     fn check(&self) -> Result<(), Error> {
-        match self.file.0.size() {
+        match self.file.file.size() {
             Ok(size) if size == self.size => Ok(()),
             Ok(_) => Err(Error::SourceChanged),
             Err(_) => Err(Error::Unavailable),
@@ -919,9 +1042,11 @@ fn plain(name: &str) -> String {
 fn batches(names: &[&str]) -> Vec<Vec<usize>> {
     let mut batches: Vec<(HashSet<String>, Vec<usize>)> = Vec::new();
     for (place, name) in names.iter().enumerate() {
-        // Upper then lower case folds what the disk folds, as final and medial sigma, or ß
-        // and SS. A name folded further than the disk does only goes in a batch of its own.
-        let name: String = name.to_uppercase().to_lowercase().nfd().collect();
+        // Full case folding of the decomposed name folds what the disk folds, as final and
+        // medial sigma, or ß, ẞ and SS. A name folded further than the disk does only goes in a
+        // batch of its own.
+        let folded = caseless::default_case_fold_str(&name.nfd().collect::<String>());
+        let name: String = folded.nfd().collect();
         match batches.iter_mut().find(|(seen, _)| !seen.contains(&name)) {
             Some((seen, batch)) => {
                 seen.insert(name);
@@ -1552,7 +1677,7 @@ mod tests {
 
     #[test]
     fn staged_paths_wait_in_the_pane_for_the_terminal_that_shows_it() {
-        let uploads = Uploads::new([0; 32], Box::new(|_| None), Arc::new(|| true));
+        let uploads = Uploads::new([0; 32], Box::new(|_, _| None), Arc::new(|| true));
         let (a, b) = ([1; 32], [2; 32]);
         uploads.lock().pastes.extend([
             Paste::new(a, "first", None),
@@ -1595,7 +1720,7 @@ mod tests {
 
     #[test]
     fn the_upload_stays_until_its_staged_paths_leave_the_queue() {
-        let uploads = Uploads::new([0; 32], Box::new(|_| None), Arc::new(|| true));
+        let uploads = Uploads::new([0; 32], Box::new(|_, _| None), Arc::new(|| true));
         let (a, b) = ([1; 32], [2; 32]);
         let now = Instant::now();
         {
@@ -1636,18 +1761,49 @@ mod tests {
         uploads.pasted(&terminal, true);
         assert_eq!(sending(), None);
 
-        // Cancel, while the upload shows, takes back the paths that have not gone.
-        uploads
-            .lock()
-            .pastes
-            .push_back(Paste::new(a, "cancelled", None));
+        // Cancel, while the upload shows, takes back the paths that have not gone, and the one
+        // being sent goes even when that wrote nothing.
+        uploads.lock().pastes.extend([
+            Paste::new(a, "sending", None),
+            Paste::new(a, "waiting", None),
+        ]);
+        assert_eq!(uploads.take_paste(&terminal, a).as_deref(), Some("sending"));
         uploads.cancel();
+        uploads.pasted(&terminal, false);
         assert_eq!(uploads.take_paste(&terminal, a), None);
     }
 
     #[test]
+    fn dropping_the_last_paste_of_an_ended_session_tells_the_terminal() {
+        let uploads = Uploads::new([0; 32], Box::new(|_, _| None), Arc::new(|| true));
+        let changed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&changed);
+        let terminal = Arc::new(Terminal {
+            ready: Box::new(|| {}),
+            changed: Box::new(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        });
+        {
+            let mut state = uploads.lock();
+            state.board.begin(1, Instant::now());
+            state
+                .pastes
+                .push_back(Paste::new([2; 32], "ended", Some(1)));
+        }
+        uploads.show_in(Arc::clone(&terminal));
+        let before = changed.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(uploads.take_paste(&terminal, [1; 32]), None);
+        assert_eq!(
+            changed.load(std::sync::atomic::Ordering::SeqCst),
+            before + 1
+        );
+        assert_eq!(uploads.status(), None);
+    }
+
+    #[test]
     fn retired_uploads_take_no_picks() {
-        let uploads = Uploads::new([0; 32], Box::new(|_| None), Arc::new(|| true));
+        let uploads = Uploads::new([0; 32], Box::new(|_, _| None), Arc::new(|| true));
         uploads.retire(false);
         uploads.attach(Vec::new(), true, [1; 32], None);
         assert_eq!(uploads.status(), None);
@@ -1671,7 +1827,7 @@ mod tests {
 
     #[test]
     fn a_pick_cancelled_while_the_platform_reads_it_uploads_nothing() {
-        let uploads = Uploads::new([0; 32], Box::new(|_| None), Arc::new(|| true));
+        let uploads = Uploads::new([0; 32], Box::new(|_, _| None), Arc::new(|| true));
         let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let picked = || {
             vec![Attachment {
@@ -1719,6 +1875,8 @@ mod tests {
             "STRASSE.txt",
         ];
         assert_eq!(batches(&names), [vec![0, 2], vec![1, 3]]);
+        let names = ["Stra\u{df}e.txt", "STRA\u{1e9e}E.txt"];
+        assert_eq!(batches(&names), [vec![0], vec![1]]);
         assert!(batches(&[]).is_empty());
     }
 

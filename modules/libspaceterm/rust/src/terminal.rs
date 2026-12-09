@@ -30,7 +30,7 @@ use semantics::{Document, Semantics};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
-use crate::uploads::{AttachmentPick, Terminal as UploadsShown, UploadStatus, Uploads};
+use crate::uploads::{AttachmentPick, Gate, Terminal as UploadsShown, UploadStatus, Uploads};
 use spaceterm_client::CoreError;
 use spaceterm_client::DirectConnections;
 use spaceterm_client::DirectRouteId;
@@ -716,12 +716,13 @@ pub(crate) fn uploads(
     let live = connections.clone();
     Uploads::new(
         pane,
-        Box::new(move |policy| {
+        Box::new(move |policy, gate| {
             connections.core(&route)?;
             Some(Transfers::new(
                 Arc::new(CurrentConnection {
                     connections: connections.clone(),
                     route,
+                    gate,
                 }),
                 policy,
             ))
@@ -739,10 +740,14 @@ pub(crate) fn uploads(
 struct CurrentConnection {
     connections: DirectConnections,
     route: DirectRouteId,
+    gate: Arc<Gate>,
 }
 
 impl TransferRoute for CurrentConnection {
     fn connect(&self, deadline: Instant) -> Result<Arc<dyn TransferLink>, CoreError> {
+        if self.gate.held() {
+            return Err(CoreError::ServiceUnavailable);
+        }
         // While the Machine is not connected the transfer tries again until its window ends.
         // Each try is short, so one through a connection replaced meanwhile gives way to the new.
         let core = self

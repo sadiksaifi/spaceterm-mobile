@@ -181,9 +181,11 @@ internal class UploadPill(context: Context) {
     UploadFailure.FAILED -> text.failed
   }
 
-  /** The whole share done, which reaches 100 only once done, when the upload has left. */
+  /** The whole share done, which reaches 100 only once every byte is there, as its paths wait. */
   private fun percent(fraction: Double): String =
-    NumberFormat.getPercentInstance().format(floor(fraction * 100).coerceAtMost(99.0) / 100)
+    NumberFormat.getPercentInstance().format(
+      if (fraction >= 1.0) 1.0 else floor(fraction * 100).coerceAtMost(99.0) / 100,
+    )
 }
 
 /** The capsule's width where the terminal is wider, about a phone's in portrait less margins. */

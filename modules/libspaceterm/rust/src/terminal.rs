@@ -30,6 +30,7 @@ use semantics::{Document, Semantics};
 
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
+use crate::uploads::{Attachment as Picked, UploadStatus, Uploads};
 use spaceterm_client::DirectConnections;
 use spaceterm_client::DirectRouteId;
 use spaceterm_client::attachments::Attachment;
@@ -101,6 +102,8 @@ pub trait TerminalListener: Send + Sync {
     /// is never sent again. The terminal is connecting by then, and takes no typing until it is
     /// live again.
     fn unsent(&self);
+    /// What the upload of attached files shows changed: read `PaneTerminal::upload`.
+    fn upload_changed(&self);
 }
 
 /// The lines of the terminal as assistive technology reads them, as the Machine sends them while
@@ -290,59 +293,28 @@ impl PaneTerminal {
     /// with a touch, it goes nowhere unless the terminal is live in that claim, as the platform
     /// may not yet show the first screen of a claim that replaced it.
     pub fn send(&self, claim: Option<u64>, typed: Arc<Typed>) -> Delivery {
-        let mut view = self.shared.lock();
-        if view.state != TerminalState::Live || claim != Some(view.claim) {
-            return Delivery::Unsent;
-        }
-        let Some(channel) = view.channel.clone() else {
-            return Delivery::Unsent;
-        };
-        if let Wire::Paste(text) = typed.wire()
-            && text.len() > limits::MAX_PASTE_BYTES
-        {
-            return Delivery::TooLarge {
-                limit: limits::MAX_PASTE_BYTES as u32,
-            };
-        }
-        // Typing makes this device the Active Client, which the Session then takes the size of.
-        view.sync_size();
-        let focus = view.focus;
-        let sent = match typed.wire() {
-            // Once a batch is refused the rest stay, so no key goes after one that did not.
-            Wire::Keys(keys) => keys.chunks(limits::MAX_INPUT_EVENTS).all(|batch| {
-                let events: Vec<_> = batch.iter().cloned().map(InputEvent::Key).collect();
-                let at = Instant::now();
-                let sent = channel.input(focus, events.clone());
-                if let Ok(serial) = sent {
-                    view.sent(&events, serial, at);
-                }
-                sent.is_ok()
-            }),
-            Wire::Paste(text) if text.is_empty() => true,
-            Wire::Paste(text) => {
-                let at = Instant::now();
-                let pasted = channel.paste(focus, &text);
-                if let Ok(serial) = pasted {
-                    view.pastes.push((serial, at));
-                    view.sent(&[InputEvent::Paste { text, last: true }], serial, at);
-                }
-                pasted.is_ok()
-            }
-        };
-        if !sent {
-            // A send the connection refuses is lost, as typing into a frozen screen is, and the
-            // connection with it, as on Desktop: the screen freezes until the Pane is claimed
-            // again.
-            view.forget_unsent();
-            drop(view);
-            self.shared.set_state(TerminalState::Connecting);
-            self.shared.inbox.push(Event::Refused);
-            return Delivery::Unsent;
-        }
-        drop(view);
-        // Typing returns the view to the screen, as in a local terminal.
-        self.shared.inbox.push(Event::Follow);
-        Delivery::Sent
+        self.shared.send(claim, &typed)
+    }
+
+    /// Uploads `files`, picked together, to the Pane's Upload Staging on its Machine, and pastes
+    /// their paths on the Machine once they are there. See `uploads`.
+    pub fn attach(&self, files: Vec<Picked>) {
+        self.shared.uploads.attach(files);
+    }
+
+    /// What the upload of attached files shows, `None` while it shows nothing.
+    pub fn upload(&self) -> Option<UploadStatus> {
+        self.shared.uploads.status()
+    }
+
+    /// Cancels every upload of attached files, and discards what they sent.
+    pub fn cancel_upload(&self) {
+        self.shared.uploads.cancel();
+    }
+
+    /// Starts the uploads that failed over, from what the Machine already holds.
+    pub fn retry_upload(&self) {
+        self.shared.uploads.retry();
     }
 
     /// Starts a fresh shell in a Pane whose Terminal Session ended, or checks an unavailable
@@ -697,6 +669,29 @@ pub(crate) struct Target {
     pub(crate) pane: Id,
 }
 
+/// The uploads of `this` terminal, which paste through it and tell its listener.
+fn uploads(
+    this: &Weak<Shared>,
+    connections: &DirectConnections,
+    route: DirectRouteId,
+    pane: Id,
+    listener: &Arc<dyn TerminalListener>,
+) -> Arc<Uploads> {
+    let paster = this.clone();
+    let connections = connections.clone();
+    let listener = Arc::clone(listener);
+    Uploads::new(crate::uploads::Terminal {
+        pane,
+        transfers: Box::new(move |policy| Some(connections.core(&route)?.transfers(policy))),
+        paste: Box::new(move |text| {
+            paster
+                .upgrade()
+                .is_some_and(|shared| shared.paste_upload(text))
+        }),
+        changed: Box::new(move || listener.upload_changed()),
+    })
+}
+
 /// Opens a live terminal on `target`. `revisions` hears of each new Inventory. `display` is the
 /// fastest the device's display refreshes, in frames per second.
 pub(crate) fn open(
@@ -719,7 +714,8 @@ pub(crate) fn open(
         cell_height: 16,
     };
     let routes = connections.subscribe();
-    let shared = Arc::new(Shared {
+    let shared = Arc::new_cyclic(|this: &Weak<Shared>| Shared {
+        uploads: uploads(this, &connections, route, pane, &listener),
         connections,
         route,
         attachment,
@@ -782,6 +778,8 @@ pub(crate) fn open(
 }
 
 struct Shared {
+    /// The uploads of files attached to the Pane.
+    uploads: Arc<Uploads>,
     connections: DirectConnections,
     route: DirectRouteId,
     attachment: Attachment,
@@ -1004,12 +1002,81 @@ impl Shared {
         self.view.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Sends `typed`, as `PaneTerminal::send` does.
+    fn send(&self, claim: Option<u64>, typed: &Typed) -> Delivery {
+        let mut view = self.lock();
+        if view.state != TerminalState::Live || claim != Some(view.claim) {
+            return Delivery::Unsent;
+        }
+        let Some(channel) = view.channel.clone() else {
+            return Delivery::Unsent;
+        };
+        if let Wire::Paste(text) = typed.wire()
+            && text.len() > limits::MAX_PASTE_BYTES
+        {
+            return Delivery::TooLarge {
+                limit: limits::MAX_PASTE_BYTES as u32,
+            };
+        }
+        // Typing makes this device the Active Client, which the Session then takes the size of.
+        view.sync_size();
+        let focus = view.focus;
+        let sent = match typed.wire() {
+            // Once a batch is refused the rest stay, so no key goes after one that did not.
+            Wire::Keys(keys) => keys.chunks(limits::MAX_INPUT_EVENTS).all(|batch| {
+                let events: Vec<_> = batch.iter().cloned().map(InputEvent::Key).collect();
+                let at = Instant::now();
+                let sent = channel.input(focus, events.clone());
+                if let Ok(serial) = sent {
+                    view.sent(&events, serial, at);
+                }
+                sent.is_ok()
+            }),
+            Wire::Paste(text) if text.is_empty() => true,
+            Wire::Paste(text) => {
+                let at = Instant::now();
+                let pasted = channel.paste(focus, &text);
+                if let Ok(serial) = pasted {
+                    view.pastes.push((serial, at));
+                    view.sent(&[InputEvent::Paste { text, last: true }], serial, at);
+                }
+                pasted.is_ok()
+            }
+        };
+        if !sent {
+            // A send the connection refuses is lost, as typing into a frozen screen is, and the
+            // connection with it, as on Desktop: the screen freezes until the Pane is claimed
+            // again.
+            view.forget_unsent();
+            drop(view);
+            self.set_state(TerminalState::Connecting);
+            self.inbox.push(Event::Refused);
+            return Delivery::Unsent;
+        }
+        drop(view);
+        // Typing returns the view to the screen, as in a local terminal.
+        self.inbox.push(Event::Follow);
+        Delivery::Sent
+    }
+
+    /// Pastes the staged paths of attached files into the terminal while it is live, in its
+    /// current claim. False when it cannot take them yet, so they wait for the next.
+    fn paste_upload(&self, text: &str) -> bool {
+        let claim = Some(self.lock().claim);
+        match self.send(claim, &Typed::pasted(text)) {
+            Delivery::Unsent => false,
+            // Paths too long to paste go nowhere, as a paste too large does.
+            Delivery::Sent | Delivery::TooLarge { .. } => true,
+        }
+    }
+
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
     }
 
     fn stop(&self) {
         if !self.stopped.swap(true, Ordering::AcqRel) {
+            self.uploads.close();
             self.connections.close_subscription(&self.routes);
             self.revisions.close();
             self.inbox.push(Event::Stop);
@@ -1034,6 +1101,10 @@ impl Shared {
         }
         if cleared {
             self.listener.screen_changed();
+        }
+        // Staged paths that waited for the terminal paste once it is live again.
+        if changed && state == TerminalState::Live {
+            self.uploads.flush();
         }
     }
 

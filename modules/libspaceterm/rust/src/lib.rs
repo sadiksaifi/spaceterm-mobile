@@ -10,6 +10,7 @@ mod previews;
 mod record_file;
 mod tabs;
 mod terminal;
+mod uploads;
 mod workspaces;
 mod worktrees;
 

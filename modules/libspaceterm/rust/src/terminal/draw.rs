@@ -213,8 +213,14 @@ impl Painter {
     ) -> TerminalLine {
         let mut cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
         // A link whose text hides its address takes the theme's blue, so it reads as a link.
+        // Reverse video draws a cell's text in its background color, so the blue goes there then.
         for (cell, hides) in cells.iter_mut().zip(hidden_links(row)) {
-            if hides && !cell.style.inverse {
+            if !hides {
+                continue;
+            }
+            if cell.style.inverse ^ self.reversed {
+                cell.style.background = ColorSource::Palette(LINK_BLUE);
+            } else {
                 cell.style.foreground = ColorSource::Palette(LINK_BLUE);
             }
         }
@@ -353,40 +359,52 @@ fn line(
 }
 
 /// The muted underline under the linked cells of `row`, whose text draws as `text`. A cell
-/// without text of its own, as a space inside a link, takes the color of the text before it in
-/// the link, or `foreground`.
+/// without text of its own, as a space inside a link, takes the color of the link's text before
+/// it, or else after it, or `foreground`. A wrap's spacer at the row's end, which shows nothing,
+/// has none.
 fn link_lines(row: &[CellSnapshot<Hyperlink>], text: &[TextRun], foreground: u32) -> Vec<CellLine> {
-    let color_at = |column: usize| {
-        text.iter()
-            .find(|run| {
-                (usize::from(run.column)..usize::from(run.column + run.width)).contains(&column)
-            })
-            .map(|run| run.color)
+    let own: Vec<Option<u32>> = (0..row.len())
+        .map(|column| {
+            text.iter()
+                .find(|run| {
+                    (usize::from(run.column)..usize::from(run.column + run.width)).contains(&column)
+                })
+                .map(|run| run.color)
+        })
+        .collect();
+    let same_link = |a: usize, b: usize| {
+        row[a].hyperlink.is_some() && row[a].hyperlink.as_deref() == row[b].hyperlink.as_deref()
     };
-    let mut lines: Vec<CellLine> = Vec::new();
-    let mut color = foreground;
-    for (at, cell) in row.iter().enumerate() {
-        if cell.hyperlink.is_none() {
-            color = foreground;
-            continue;
+    let mut colors = own.clone();
+    for at in 1..row.len() {
+        if colors[at].is_none() && same_link(at, at - 1) {
+            colors[at] = colors[at - 1];
         }
-        color = color_at(at).unwrap_or(color);
-        if cell.invisible
+    }
+    for at in (0..row.len().saturating_sub(1)).rev() {
+        if colors[at].is_none() && same_link(at, at + 1) {
+            colors[at] = colors[at + 1];
+        }
+    }
+    let mut lines: Vec<CellLine> = Vec::new();
+    for (at, cell) in row.iter().enumerate() {
+        if cell.hyperlink.is_none()
+            || cell.spacer_head
+            || cell.invisible
             || cell.text.starts_with('\u{10eeee}')
             || cell.underline != TerminalUnderlineSnapshot::None
         {
             continue;
         }
+        let color = muted(colors[at].unwrap_or(foreground));
         match lines.last_mut() {
-            Some(last)
-                if usize::from(last.start + last.len) == at && last.color == muted(color) =>
-            {
+            Some(last) if usize::from(last.start + last.len) == at && last.color == color => {
                 last.len += 1;
             }
             _ => lines.push(CellLine {
                 start: column(at),
                 len: 1,
-                color: muted(color),
+                color,
                 kind: LineKind::Underline,
                 blinking: false,
             }),
@@ -603,6 +621,17 @@ mod tests {
         colors: WireColors,
         links: Vec<LinkDefinition>,
     ) -> Drawn {
+        keyframe_reversed(rows, cursor, colors, links, false)
+    }
+
+    /// A keyframe as `keyframe_in` draws it, with the program's reverse video or not.
+    fn keyframe_reversed(
+        rows: Vec<Row>,
+        cursor: Cursor,
+        colors: WireColors,
+        links: Vec<LinkDefinition>,
+        reversed: bool,
+    ) -> Drawn {
         let update = ScreenUpdate {
             cursor,
             geometry: Some(Geometry {
@@ -620,7 +649,7 @@ mod tests {
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
         let decoded = decoder.apply(1, None, update, links::resolve).unwrap();
         let snapshot = super::super::reading::snapshot(decoded, Default::default());
-        let painter = Painter::new(&decoded.colors, false, &theme());
+        let painter = Painter::new(&decoded.colors, reversed, &theme());
         Drawn {
             background: painter.background(),
             lines: snapshot
@@ -900,5 +929,85 @@ mod tests {
         );
         assert_eq!(screen.lines[1].links, [underline(0, 7, 0xffff_ff66)]);
         assert_eq!(colors(&screen.lines[1]), [("ple.com".to_owned(), WHITE)]);
+    }
+
+    #[test]
+    fn a_links_underline_keeps_its_own_color_and_skips_a_wraps_spacer() {
+        let linked = |text: &str, style, link| Run {
+            link: Some(link),
+            ..run(text, style, Cells::Narrow)
+        };
+        let red = StyleRef::Inline(Style {
+            foreground: WireColor::Palette(1),
+            background: WireColor::Default,
+            underline_color: WireColor::Default,
+            flags: 0,
+            underline: 0,
+        });
+        // A red address the text shows, then another link starting with a space, which hides its
+        // address and so is blue; then text, and the spacer of a wide character that wrapped.
+        let row = Row {
+            index: 0,
+            wrapped: true,
+            runs: vec![
+                linked("x", red, 1),
+                linked(" ab", StyleRef::Default, 2),
+                run("cdefg", StyleRef::Default, Cells::Narrow),
+                Run {
+                    link: Some(2),
+                    ..run("", StyleRef::Default, Cells::SpacerHead)
+                },
+            ],
+        };
+        let links = vec![
+            LinkDefinition {
+                id: 1,
+                link: Hyperlink::Url("https://x.org".into()),
+            },
+            LinkDefinition {
+                id: 2,
+                link: Hyperlink::Url("https://example.com/q".into()),
+            },
+        ];
+        let screen = keyframe_in(vec![row], Cursor::default(), session_colors(), links);
+        let underline = |start, len, color| CellLine {
+            start,
+            len,
+            color,
+            kind: LineKind::Underline,
+            blinking: false,
+        };
+
+        assert_eq!(
+            screen.lines[0].links,
+            [underline(0, 1, 0xff00_0066), underline(1, 3, 0x0000_ff66)]
+        );
+    }
+
+    #[test]
+    fn under_reverse_video_a_link_that_hides_its_address_still_has_blue_text() {
+        let row = Row {
+            index: 0,
+            wrapped: false,
+            runs: vec![Run {
+                link: Some(1),
+                ..run("ab", StyleRef::Default, Cells::Narrow)
+            }],
+        };
+        let links = vec![LinkDefinition {
+            id: 1,
+            link: Hyperlink::Url("https://example.com".into()),
+        }];
+        let screen = keyframe_reversed(vec![row], Cursor::default(), session_colors(), links, true);
+
+        let line = &screen.lines[0];
+        assert_eq!(
+            line.text.iter().map(|run| run.color).collect::<Vec<_>>(),
+            [BLUE]
+        );
+        // No blue behind it: the cells show reverse video's background, the theme's foreground,
+        // as the whole screen does.
+        assert_eq!(screen.background, WHITE);
+        assert_eq!(line.backgrounds, []);
     }
 }

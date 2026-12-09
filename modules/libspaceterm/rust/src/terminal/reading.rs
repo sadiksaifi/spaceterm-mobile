@@ -148,12 +148,9 @@ impl Window {
     /// link, on through the rows it wraps onto that this window holds.
     pub(crate) fn link_at(&self, line: u64, column: u16) -> Option<links::TerminalLink> {
         let row = usize::try_from(line.checked_sub(self.first)?).ok()?;
-        let link = self
-            .rows
-            .get(row)?
-            .get(usize::from(column))?
-            .hyperlink
-            .clone()?;
+        // A wrap's spacer at a row's end shows nothing, so a tap there opens nothing.
+        let cell = self.rows.get(row)?.get(usize::from(column))?;
+        let link = cell.hyperlink.clone().filter(|_| !cell.spacer_head)?;
         let address = links::address(&link)?.to_owned();
         let same = |(row, column): (usize, usize)| {
             self.rows

@@ -57,6 +57,8 @@ export function LiveTerminal({
   const top = use(HeaderInset);
   const terminal = useRef<TerminalHandle>(null);
   const cover = useTerminalCover(paneId);
+  // The cover hides the upload's own controls, so it offers its Cancel.
+  const [uploading, setUploading] = useState(false);
   const controls = useMenuControls(paneId, terminal);
   // Back clears a Selection, then closes Find, before it leaves the screen.
   const [back, setBack] = useState({ pane: paneId, takes: false });
@@ -113,6 +115,7 @@ export function LiveTerminal({
             controls.onState(event);
           }}
           onUnsent={cover.onUnsent}
+          onUpload={({ nativeEvent }) => setUploading(nativeEvent.uploading)}
           onPasteboard={controls.onPasteboard}
           onFind={controls.onFind}
           onTakesBack={({ nativeEvent }) => setBack({ pane: paneId, takes: nativeEvent.takes })}
@@ -130,6 +133,7 @@ export function LiveTerminal({
                 : () => void terminal.current?.start()
           }
           onClosePane={cover.shown.kind === "connecting" ? null : onClosePane}
+          onCancelUpload={uploading ? () => void terminal.current?.cancelUpload() : null}
         />
       )}
     </>
@@ -142,11 +146,13 @@ function Cover({
   missing,
   onAction,
   onClosePane,
+  onCancelUpload,
 }: {
   cover: TerminalCover;
   missing: Workspace["missing"];
   onAction: (() => void) | undefined;
   onClosePane: (() => void) | undefined | null;
+  onCancelUpload: (() => void) | null;
 }) {
   const colors = useColors();
   const bottom = use(BarInset);
@@ -171,6 +177,11 @@ function Cover({
             {onClosePane !== null && (
               <OutlinedButton onClick={onClosePane} enabled={!!onClosePane}>
                 <Text>{copy.closePane}</Text>
+              </OutlinedButton>
+            )}
+            {onCancelUpload !== null && (
+              <OutlinedButton onClick={onCancelUpload}>
+                <Text>{copy.upload.cancel}</Text>
               </OutlinedButton>
             )}
           </StateActions>

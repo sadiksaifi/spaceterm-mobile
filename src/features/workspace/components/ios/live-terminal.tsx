@@ -2,7 +2,7 @@ import { Host } from "@expo/ui";
 import { ProgressView } from "@expo/ui/swift-ui";
 import { accessibilityLabel, controlSize, padding } from "@expo/ui/swift-ui/modifiers";
 import { openBrowserAsync } from "expo-web-browser";
-import { use, useRef } from "react";
+import { use, useRef, useState } from "react";
 import { StyleSheet, View } from "react-native";
 
 import { Centered, StateActions } from "@/features/home/components/ios/states/layout";
@@ -50,6 +50,8 @@ export function LiveTerminal({
   const top = use(HeaderInset);
   const terminal = useRef<TerminalHandle>(null);
   const cover = useTerminalCover(paneId);
+  // The cover hides the upload's own controls, so it offers its Cancel.
+  const [uploading, setUploading] = useState(false);
   const controls = useMenuControls(paneId, terminal);
   return (
     <>
@@ -85,6 +87,7 @@ export function LiveTerminal({
           controls.onState(event);
         }}
         onUnsent={cover.onUnsent}
+        onUpload={({ nativeEvent }) => setUploading(nativeEvent.uploading)}
         onPasteboard={controls.onPasteboard}
       />
       {cover.shown !== null && (
@@ -99,6 +102,7 @@ export function LiveTerminal({
                 : () => void terminal.current?.start()
           }
           onClosePane={cover.shown.kind === "connecting" ? null : onClosePane}
+          onCancelUpload={uploading ? () => void terminal.current?.cancelUpload() : null}
         />
       )}
     </>
@@ -111,11 +115,13 @@ function Cover({
   missing,
   onAction,
   onClosePane,
+  onCancelUpload,
 }: {
   cover: TerminalCover;
   missing: Workspace["missing"];
   onAction: (() => void) | undefined;
   onClosePane: (() => void) | undefined | null;
+  onCancelUpload: (() => void) | null;
 }) {
   const colors = useColors();
   const bottom = use(BarInset);
@@ -148,6 +154,9 @@ function Cover({
           <StateActions top={connecting ? 24 : 20}>
             <ActionButton label={action} onPress={onAction} prominent={!connecting} />
             {onClosePane !== null && <ActionButton label={copy.closePane} onPress={onClosePane} />}
+            {onCancelUpload !== null && (
+              <ActionButton label={copy.upload.cancel} onPress={onCancelUpload} />
+            )}
           </StateActions>
         </Centered>
       </Host>

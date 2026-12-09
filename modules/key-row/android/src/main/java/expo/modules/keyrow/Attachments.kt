@@ -1,13 +1,14 @@
 package expo.modules.keyrow
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ContentResolver
+import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
-import androidx.activity.ComponentActivity
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
@@ -31,13 +32,26 @@ enum class AttachmentSource { FILES, PHOTOS }
  * several at a time, in the order picked. Photos come as they are stored, not converted. Each
  * picked file is read where it is, through the app's access to it.
  *
- * A pick lives as long as the activity that showed it. Its key is new to this process, so a
- * result the system restores for an activity it recreated, as after it stopped the process, is
- * never given to a later pick, which may be in another Pane: such a result is dropped unread.
+ * A pick lives as long as the process that showed it, so an activity the system recreates while
+ * the picker shows, as one it destroyed to free memory, still hands the result to where the pick
+ * was bound: the result comes by its request code, through `delivered`, as the app's activity
+ * starts afresh without its saved state, and with it what an activity result registry would
+ * know. A result the system restores after it stopped the process finds no pick, which may be in
+ * another Pane by then, and is dropped unread.
  */
-internal object AttachmentPicker {
+object AttachmentPicker {
   private val reader = Executors.newSingleThreadExecutor { Thread(it, "SpaceTerm attachments") }
   private val main = Handler(Looper.getMainLooper())
+  private val files = ActivityResultContracts.OpenMultipleDocuments()
+  private val photos = ActivityResultContracts.PickMultipleVisualMedia()
+
+  /**
+   * Each pick whose picker shows, by its request code, until its result comes: touched on the main
+   * thread. The codes stay below those an activity result registry hands out, from 65536.
+   */
+  private val outstanding = mutableMapOf<Int, Outstanding>()
+  private class Outstanding(val parse: (Int, Intent?) -> List<Uri>, val picked: (List<Uri>) -> Unit)
+  private var picks = 0
 
   /**
    * Shows the picker for `source` over `activity`. `closed` hears as it closes, then `done` hears
@@ -49,45 +63,47 @@ internal object AttachmentPicker {
     closed: () -> Unit,
     done: (List<Attachment>, Boolean) -> Unit
   ) {
-    val registry = (activity as? ComponentActivity)?.activityResultRegistry ?: return
-    val resolver = activity.contentResolver
-    val key = "spaceterm.attach.${UUID.randomUUID()}"
+    // The application's, not the activity's, which may be gone by the time the result comes.
+    val app = activity.applicationContext
     val picked = { uris: List<Uri> ->
       closed()
       if (uris.isNotEmpty()) {
         reader.execute {
-          val attachments = uris.mapNotNull { open(resolver, it, activity.cacheDir) }
+          val attachments = uris.mapNotNull { open(app.contentResolver, it, app.cacheDir) }
           main.post { done(attachments, attachments.size < uris.size) }
         }
       }
     }
-    when (source) {
-      AttachmentSource.FILES -> {
-        var launcher: androidx.activity.result.ActivityResultLauncher<Array<String>>? = null
-        launcher = registry.register(key, ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-          unregister(launcher)
-          picked(uris)
-        }
-        launcher.launch(arrayOf("*/*"))
-      }
-      AttachmentSource.PHOTOS -> {
-        var launcher: androidx.activity.result.ActivityResultLauncher<PickVisualMediaRequest>? = null
-        launcher = registry.register(key, ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
-          unregister(launcher)
-          picked(uris)
-        }
-        launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-      }
+    val (intent, parse) = when (source) {
+      AttachmentSource.FILES ->
+        files.createIntent(activity, arrayOf("*/*")) to { code: Int, data: Intent? -> files.parseResult(code, data) }
+      AttachmentSource.PHOTOS ->
+        photos.createIntent(activity, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) to
+          { code: Int, data: Intent? -> photos.parseResult(code, data) }
+    }
+    val request = FIRST_REQUEST + picks++ % REQUESTS
+    outstanding[request] = Outstanding(parse, picked)
+    try {
+      @Suppress("DEPRECATION")
+      activity.startActivityForResult(intent, request)
+    } catch (_: ActivityNotFoundException) {
+      outstanding.remove(request)
+      closed()
     }
   }
 
   /**
-   * Frees `launcher`'s key once its result is dispatched: the registry forgets a launched key only
-   * after the callback returns, and would keep its request code in saved state for good.
+   * Takes the result an activity got for `request`, if a pick asked for it, and returns whether one
+   * did. Call it on the main thread from each of the app's activities.
    */
-  private fun unregister(launcher: androidx.activity.result.ActivityResultLauncher<*>?) {
-    main.post { launcher?.unregister() }
+  fun delivered(request: Int, resultCode: Int, data: Intent?): Boolean {
+    val pick = outstanding.remove(request) ?: return false
+    pick.picked(pick.parse(resultCode, data))
+    return true
   }
+
+  private const val FIRST_REQUEST = 0x5370
+  private const val REQUESTS = 256
 
   /** The picked file at `uri`, read in place, or from a copy where it cannot be read at an offset. */
   private fun open(resolver: ContentResolver, uri: Uri, cache: File): Attachment? {

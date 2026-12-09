@@ -1,5 +1,6 @@
 package expo.modules.terminal
 
+import expo.modules.keyrow.AttachmentPicker
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -14,6 +15,9 @@ class TerminalModule : Module() {
   override fun definition() = ModuleDefinition {
     // Expo module names share one namespace, so the name carries the app's.
     Name("SpaceTermTerminal")
+
+    // The key row's pickers hear their results here, as do those an activity recreated meanwhile.
+    OnActivityResult { _, result -> AttachmentPicker.delivered(result.requestCode, result.resultCode, result.data) }
 
     View(TerminalView::class) {
       Prop("machineId") { view: TerminalView, id: String -> view.machineId = id }
@@ -36,11 +40,12 @@ class TerminalModule : Module() {
       Prop("copyFailedText") { view: TerminalView, text: CopyFailedText -> view.copyFailedText = text }
       Prop("uploadText") { view: TerminalView, text: UploadText -> view.uploadText = text }
 
-      Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onFind", "onTakesBack")
+      Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onFind", "onTakesBack", "onUpload")
 
       // The view lets go of its terminal on the main thread, so these reach it there too.
       AsyncFunction("start") { view: TerminalView -> view.start() }.runOnQueue(Queues.MAIN)
       AsyncFunction("retry") { view: TerminalView -> view.retry() }.runOnQueue(Queues.MAIN)
+      AsyncFunction("cancelUpload") { view: TerminalView -> view.cancelUpload() }.runOnQueue(Queues.MAIN)
       // It reads the clipboard and may show a dialog, on the main thread.
       AsyncFunction("paste") { view: TerminalView -> view.paste() }.runOnQueue(Queues.MAIN)
       // Terminal Find, whose field is the top app bar's.

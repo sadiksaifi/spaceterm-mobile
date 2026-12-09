@@ -95,6 +95,11 @@ final class TerminalView: ExpoView {
   let onPasteboard = EventDispatcher()
   /** A tap on a web link, with its address. */
   let onOpenLink = EventDispatcher()
+  /** Whether the Pane's upload shows, each time that changes, so a cover over the view can offer
+   * its Cancel. */
+  let onUpload = EventDispatcher()
+  /** What `onUpload` last told. */
+  private var toldUpload = false
   /** What VoiceOver says of the line the cursor is on. */
   var cursorLabel = ""
 
@@ -256,7 +261,7 @@ final class TerminalView: ExpoView {
     }
     // The pick binds to the Pane and Session as the picker opens, not as the files arrive.
     input.onPick = { [weak self] in
-      guard let pick = self?.terminal?.pick() else { return nil }
+      guard let self, let pick = terminal?.pick(claim: canvas.screen?.claim) else { return nil }
       return { files, unreadable in pick.attach(files: files, unreadable: unreadable) }
     }
     input.onFocus = { [weak self] focused in
@@ -681,6 +686,11 @@ final class TerminalView: ExpoView {
     terminal?.retry()
   }
 
+  /** Cancels the Pane's upload, as the pill's Cancel does. */
+  func cancelUpload() {
+    terminal?.cancelUpload()
+  }
+
   /**
    * Opens Terminal Find with its query in hand and the keyboard up for it, or takes the keyboard
    * back to an open one's query, all of it selected, as Desktop does.
@@ -718,7 +728,7 @@ final class TerminalView: ExpoView {
     terminal?.release()
     terminal = nil
     // The Pane's uploads go on, and the next terminal on it shows them.
-    upload.show(nil)
+    show(upload: nil)
     opened = []
     told = nil
     touchClaim = nil
@@ -734,7 +744,16 @@ final class TerminalView: ExpoView {
 
   /** Shows what the upload of attached files does now. */
   fileprivate func uploadChanged() {
-    upload.show(terminal?.upload())
+    show(upload: terminal?.upload())
+  }
+
+  private func show(upload status: UploadStatus?) {
+    upload.show(status)
+    let uploading = status != nil
+    if uploading != toldUpload {
+      toldUpload = uploading
+      onUpload(["uploading": uploading])
+    }
   }
 
   /** Draws the terminal's latest screen. */

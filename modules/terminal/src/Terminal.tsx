@@ -42,6 +42,8 @@ export type TerminalHandle = {
   start(): Promise<void>;
   /** Claims the Pane again now while connecting. It never starts a shell. */
   retry(): Promise<void>;
+  /** Cancels the Pane's upload of attached files, as its Cancel does. */
+  cancelUpload(): Promise<void>;
   /**
    * Pastes the pasteboard's text as Command-V does on iOS and Control-Alt-V on Android, asking
    * first for a paste that could run commands. Reading the pasteboard may ask the person to allow
@@ -158,6 +160,11 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
   /** A tap on a link to `url`, a web address, to open. */
   onOpenLink?: (event: NativeSyntheticEvent<{ url: string }>) => void;
+  /**
+   * Whether the Pane's upload of attached files shows, each time that changes, so what covers
+   * the terminal can offer its Cancel.
+   */
+  onUpload?: (event: NativeSyntheticEvent<{ uploading: boolean }>) => void;
   /** Android: each change of Terminal Find, from `find` until it ends, as by Back. */
   onFind?: (event: NativeSyntheticEvent<TerminalFind>) => void;
   /**

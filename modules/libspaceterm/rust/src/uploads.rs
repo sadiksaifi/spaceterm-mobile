@@ -6,8 +6,8 @@
 //!   one upload.
 //! - Once every transfer of a pick placed its files, the pick pastes all its staged paths, quoted
 //!   for a POSIX shell, in the order picked, each followed by a space, into the Terminal Session
-//!   live as the picker opened: the Pane holds the paste until a terminal that shows that Session
-//!   can take it, and drops it once another replaced it. While a transfer of the pick failed,
+//!   shown live as the picker opened, and no picker opens without one: the Pane holds the paste
+//!   until a terminal that shows that Session can take it, and drops it once another replaced it. While a transfer of the pick failed,
 //!   nothing is pasted until Try Again places it.
 //! - A paste leaves the Pane's queue once SpaceTerm Core took it, or may have, as when it
 //!   answered `Failed` or the channel went before it answered: pasting it again could double it,
@@ -144,16 +144,16 @@ pub(crate) struct Terminal {
     pub(crate) changed: Box<dyn Fn() + Send + Sync>,
 }
 
-/// A pick the person started, bound to the Pane and the Terminal Session live as the picker
-/// opened, so the files go there however long the platform takes to hand them over.
+/// A pick the person started, bound to the Pane and the Terminal Session shown live as the
+/// picker opened, so the files go there however long the platform takes to hand them over.
 #[derive(uniffi::Object)]
 pub struct AttachmentPick {
     uploads: Arc<Uploads>,
-    session: Option<Session>,
+    session: Session,
 }
 
 impl AttachmentPick {
-    pub(crate) fn new(uploads: Arc<Uploads>, session: Option<Session>) -> Arc<Self> {
+    pub(crate) fn new(uploads: Arc<Uploads>, session: Session) -> Arc<Self> {
         Arc::new(Self { uploads, session })
     }
 }
@@ -184,10 +184,10 @@ struct State {
     next: u64,
     /// The terminal that shows the Pane now, if any.
     terminal: Option<Arc<Terminal>>,
-    /// The pastes of picks that placed, oldest first, each for the Terminal Session it goes to,
-    /// or the next one shown when `None`. The first stays while a terminal sends it.
-    pastes: VecDeque<(Option<Session>, String)>,
-    /// The terminal that sent the first of `pastes` while SpaceTerm Core has not answered it.
+    /// The pastes of picks that placed, oldest first, each for the Terminal Session it goes to.
+    /// The first stays while a terminal sends it.
+    pastes: VecDeque<(Session, String)>,
+    /// The terminal that took the first of `pastes` to send, until it says what became of it.
     sending: Option<Arc<Terminal>>,
     /// The Pane or its Machine's pairing is gone: nothing uploads or pastes again.
     retired: bool,
@@ -198,11 +198,11 @@ struct Running {
     id: u64,
     /// The pick the transfer belongs to, named by its first transfer.
     pick: u64,
-    /// The Terminal Session the pick was made in, if one was live.
-    session: Option<Session>,
+    /// The Terminal Session the pick was made in.
+    session: Session,
     /// The place of each of `files` among the pick's files.
     places: Vec<usize>,
-    /// The picked files, kept so Try Again can send them again.
+    /// The picked files, kept so Try Again can send them again, until the transfer placed them.
     files: Vec<File>,
     /// Where each file landed, by its place in `files`.
     staged: Vec<Option<MachinePath>>,
@@ -250,8 +250,8 @@ impl Uploads {
     }
 
     /// `terminal` no longer shows the Pane. One that another took the place of shows nothing
-    /// already. A paste it sent that SpaceTerm Core has not answered leaves the queue, as it may
-    /// have been written.
+    /// already. A paste it took leaves the queue, as it may have been written: the terminal
+    /// leaves only between sends, never while it decides one.
     pub(crate) fn leave(&self, terminal: &Arc<Terminal>) {
         let mut state = self.lock();
         if state
@@ -261,20 +261,16 @@ impl Uploads {
         {
             state.terminal = None;
         }
-        if state
-            .sending
-            .as_ref()
-            .is_some_and(|sender| Arc::ptr_eq(sender, terminal))
-        {
-            state.sending = None;
-            state.pastes.pop_front();
+        let ready = state.settle(terminal, true);
+        drop(state);
+        if let Some(ready) = ready {
+            (ready.ready)();
         }
     }
 
     /// The next paste for `terminal` to send into the Terminal Session `session` it is live in,
     /// once it shows the Pane and no other paste waits for an answer. Pastes for a Session that
-    /// ended go nowhere, as on Desktop, and one for no Session in particular goes to this one.
-    /// Answer it with [`Self::pasted`].
+    /// ended go nowhere, as on Desktop. Answer it with [`Self::pasted`].
     pub(crate) fn take_paste(&self, terminal: &Arc<Terminal>, session: Session) -> Option<String> {
         let mut state = self.lock();
         let shown = state
@@ -284,12 +280,8 @@ impl Uploads {
         if !shown || state.sending.is_some() {
             return None;
         }
-        state
-            .pastes
-            .retain(|(picked, _)| picked.is_none_or(|picked| picked == session));
-        let (picked, text) = state.pastes.front_mut()?;
-        *picked = Some(session);
-        let text = text.clone();
+        state.pastes.retain(|(picked, _)| *picked == session);
+        let text = state.pastes.front()?.1.clone();
         state.sending = Some(Arc::clone(terminal));
         Some(text)
     }
@@ -297,17 +289,9 @@ impl Uploads {
     /// What became of the paste `terminal` took last: `taken` once SpaceTerm Core wrote it, or
     /// may have, so it leaves the queue; otherwise it waits for the next chance.
     pub(crate) fn pasted(&self, terminal: &Arc<Terminal>, taken: bool) {
-        let mut state = self.lock();
-        if !state
-            .sending
-            .as_ref()
-            .is_some_and(|sender| Arc::ptr_eq(sender, terminal))
-        {
-            return;
-        }
-        state.sending = None;
-        if taken {
-            state.pastes.pop_front();
+        let ready = self.lock().settle(terminal, taken);
+        if let Some(ready) = ready {
+            (ready.ready)();
         }
     }
 
@@ -351,7 +335,7 @@ impl Uploads {
         self: &Arc<Self>,
         files: Vec<Attachment>,
         unreadable: bool,
-        session: Option<Session>,
+        session: Session,
     ) {
         // Each file is released once nothing below holds it, as when this returns early.
         let files: Vec<File> = files
@@ -535,8 +519,13 @@ impl Uploads {
                 TransferEvent::Finished(summary) => match entry_failure(&summary) {
                     Some(failure) => state.board.failed(id, failure, true, now),
                     None => {
-                        state.transfers[index].finished = true;
-                        let pick = state.transfers[index].pick;
+                        let running = &mut state.transfers[index];
+                        running.finished = true;
+                        // Its files are placed, so what the platform holds for them may go while
+                        // the rest of the pick runs or waits for Try Again.
+                        running.files = Vec::new();
+                        running.transfer = None;
+                        let pick = running.pick;
                         match state.take_pick(pick) {
                             Pick::Waiting => state.board.finished(id, now),
                             // Queued under the lock, so the picks paste in the order they placed.
@@ -589,12 +578,32 @@ enum Pick {
     /// Others of its transfers still run.
     Waiting,
     /// Every file is placed: the pastes of their paths, for the Session the pick was made in.
-    Placed(Option<Session>, Vec<String>),
+    Placed(Session, Vec<String>),
     /// Every file is placed, at paths that cannot be pasted.
     Unpastable,
 }
 
 impl State {
+    /// Ends the send `terminal` took, if it took the one in progress, dropping its paste when
+    /// `taken`. Returns the terminal that shows the Pane when another paste waits for it, as
+    /// one that replaced `terminal` may have found the queue taken and gone back to waiting.
+    fn settle(&mut self, terminal: &Arc<Terminal>, taken: bool) -> Option<Arc<Terminal>> {
+        if !self
+            .sending
+            .as_ref()
+            .is_some_and(|sender| Arc::ptr_eq(sender, terminal))
+        {
+            return None;
+        }
+        self.sending = None;
+        if taken {
+            self.pastes.pop_front();
+        }
+        (!self.pastes.is_empty())
+            .then(|| self.terminal.clone())
+            .flatten()
+    }
+
     /// Takes the transfers of pick `pick` once every one finished, with the pastes of their
     /// staged paths in the order picked.
     fn take_pick(&mut self, pick: u64) -> Pick {
@@ -609,7 +618,9 @@ impl State {
             .into_iter()
             .partition::<Vec<_>, _>(|running| running.pick == pick);
         self.transfers = kept;
-        let session = placed.first().and_then(|running| running.session);
+        let Some(session) = placed.first().map(|running| running.session) else {
+            return Pick::Unpastable;
+        };
         let mut staged = placed
             .iter()
             .flat_map(|running| running.places.iter().zip(&running.staged))
@@ -1316,11 +1327,17 @@ mod tests {
         assert_eq!(board.visibility(base), Finished);
     }
 
-    fn shown() -> Arc<Terminal> {
-        Arc::new(Terminal {
-            ready: Box::new(|| {}),
+    /// A terminal that counts how often it is told a paste waits.
+    fn shown() -> (Arc<Terminal>, Arc<std::sync::atomic::AtomicUsize>) {
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&told);
+        let terminal = Arc::new(Terminal {
+            ready: Box::new(move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
             changed: Box::new(|| {}),
-        })
+        });
+        (terminal, told)
     }
 
     #[test]
@@ -1328,11 +1345,12 @@ mod tests {
         let uploads = Uploads::new([0; 32], Box::new(|_| None));
         let (a, b) = ([1; 32], [2; 32]);
         uploads.lock().pastes.extend([
-            (Some(a), "first".to_owned()),
-            (Some(b), "other session".to_owned()),
-            (None, "any session".to_owned()),
+            (a, "first".to_owned()),
+            (b, "other session".to_owned()),
+            (a, "second".to_owned()),
+            (a, "third".to_owned()),
         ]);
-        let (old, new) = (shown(), shown());
+        let ((old, _), (new, told)) = (shown(), shown());
         uploads.show_in(Arc::clone(&old));
         assert_eq!(uploads.take_paste(&new, a), None, "not shown");
         assert_eq!(uploads.take_paste(&old, a).as_deref(), Some("first"));
@@ -1343,22 +1361,25 @@ mod tests {
         assert_eq!(uploads.take_paste(&old, a).as_deref(), Some("first"));
         uploads.pasted(&old, true);
 
-        // A terminal that replaces it takes over the queue; an answer to the old one's send
-        // changes nothing, and the old one leaving drops what it sent unanswered.
+        // A terminal that replaces it waits for the old one's send, and is told once that send
+        // ends with pastes left; an answer the old one hears after that changes nothing.
         assert_eq!(
             uploads.take_paste(&old, a).as_deref(),
-            Some("any session"),
+            Some("second"),
             "drops another Session's paste"
         );
         uploads.show_in(Arc::clone(&new));
+        let before = told.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             uploads.take_paste(&new, a),
             None,
             "the old send is unanswered"
         );
         uploads.leave(&old);
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), before + 1);
         uploads.pasted(&old, false);
-        assert_eq!(uploads.take_paste(&new, a), None);
+        assert_eq!(uploads.take_paste(&new, a).as_deref(), Some("third"));
+        uploads.pasted(&new, true);
         assert!(uploads.idle());
     }
 
@@ -1366,7 +1387,7 @@ mod tests {
     fn retired_uploads_take_no_picks() {
         let uploads = Uploads::new([0; 32], Box::new(|_| None));
         uploads.retire();
-        uploads.attach(Vec::new(), true, None);
+        uploads.attach(Vec::new(), true, [1; 32]);
         assert_eq!(uploads.status(), None);
         assert!(uploads.idle());
     }

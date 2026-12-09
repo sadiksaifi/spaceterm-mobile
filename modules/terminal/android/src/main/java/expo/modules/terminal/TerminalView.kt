@@ -49,6 +49,7 @@ import uniffi.spaceterm_mobile.TerminalListener
 import uniffi.spaceterm_mobile.TerminalScreen
 import uniffi.spaceterm_mobile.TerminalState
 import uniffi.spaceterm_mobile.TerminalStyle
+import uniffi.spaceterm_mobile.UploadStatus
 
 /**
  * A Pane's live terminal. It claims the Pane while it is on screen, draws each screen the Machine
@@ -165,6 +166,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   val onOpenLink by EventDispatcher()
   /** Whether Terminal Find is open, and what it found, each time that changes: see `findEvent`. */
   val onFind by EventDispatcher()
+  /** Whether the Pane's upload shows, each time that changes, so a cover over the view can offer its Cancel. */
+  val onUpload by EventDispatcher()
+  /** What `onUpload` last told. */
+  private var toldUpload = false
   /**
    * Whether Back now takes a Selection or Find away, by `back`, rather than leave the screen, each
    * time that changes. React Native hears Back before the activity's dispatcher would tell a view.
@@ -259,7 +264,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     // The pick binds to the Pane and Session as the picker opens, not as the files arrive: this
     // view may be gone by then.
     input.onPick = {
-      terminal?.pick()?.let { pick -> { files, unreadable -> pick.attach(files, unreadable) } }
+      terminal?.pick(canvas.screen?.claim)?.let { pick -> { files, unreadable -> pick.attach(files, unreadable) } }
     }
     upload.onCancel = { terminal?.cancelUpload() }
     upload.onDismiss = { terminal?.dismissUpload() }
@@ -344,15 +349,15 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 
   /** Whether the touch going on came down on the upload's capsule, which then has it all. */
-  private var onUpload = false
+  private var touchOnUpload = false
 
   override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-    if (event.actionMasked == MotionEvent.ACTION_DOWN) onUpload = upload.hits(event.x, event.y)
-    return !onUpload && take(event)
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) touchOnUpload = upload.hits(event.x, event.y)
+    return !touchOnUpload && take(event)
   }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
-    if (!onUpload) take(event)
+    if (!touchOnUpload) take(event)
     return true
   }
 
@@ -409,7 +414,16 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
   /** Shows what the upload of attached files does now. */
   internal fun uploadChanged() {
-    upload.show(terminal?.upload())
+    showUpload(terminal?.upload())
+  }
+
+  private fun showUpload(status: UploadStatus?) {
+    upload.show(status)
+    val uploading = status != null
+    if (uploading != toldUpload) {
+      toldUpload = uploading
+      onUpload(mapOf("uploading" to uploading))
+    }
   }
 
   /**
@@ -630,6 +644,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal?.retry()
   }
 
+  /** Cancels the Pane's upload, as the pill's Cancel does. */
+  fun cancelUpload() {
+    terminal?.cancelUpload()
+  }
+
   /**
    * Pastes the clipboard's text as Control-Alt-V does, asking first for a paste that could run
    * commands, also while the keyboard is down. One asked for from another window, as the More
@@ -750,7 +769,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     }
     terminal = null
     // The Pane's uploads go on, and the next terminal on it shows them.
-    upload.show(null)
+    showUpload(null)
     opened = emptyList()
     told = null
     touchClaim = null

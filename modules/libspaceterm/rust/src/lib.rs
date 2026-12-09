@@ -260,17 +260,28 @@ impl Machines {
         // After the Saved Connections are read, so only a durably removed pairing is swept.
         edits.sweep(|route| records.durably_without(route));
         let inventories = Arc::new(Inventories::new());
-        // Each new Inventory may close Panes whose uploads then end.
+        // Each new Inventory may close Panes whose uploads then end, and so may the one a
+        // connection that came back holds already, which it sent before anything followed it.
         let (_, revisions) = inventories.listen();
-        let swept = (connections.clone(), Arc::clone(&uploads));
-        std::thread::Builder::new()
-            .name("libspaceterm uploads".to_owned())
-            .spawn(move || {
-                while revisions.recv_blocking().is_ok() {
-                    sweep_uploads(&swept.0, &swept.1);
-                }
-            })
-            .ok();
+        let routes = connections.subscribe();
+        for (changes, follows) in [(revisions, false), (routes, true)] {
+            let swept = (
+                connections.clone(),
+                Arc::clone(&uploads),
+                Arc::clone(&inventories),
+            );
+            std::thread::Builder::new()
+                .name("libspaceterm uploads".to_owned())
+                .spawn(move || {
+                    while changes.recv_blocking().is_ok() {
+                        if follows {
+                            swept.2.follow(&swept.0);
+                        }
+                        sweep_uploads(&swept.0, &swept.1);
+                    }
+                })
+                .ok();
+        }
         Arc::new(Self {
             connections,
             records,

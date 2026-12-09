@@ -41,11 +41,13 @@ public class TerminalModule: Module {
         view.clipboard = ClipboardAccess(writes: access.writes, reads: access.reads)
       }
 
-      Events("onState", "onUnsent", "onPasteboard", "onOpenLink")
+      Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onUpload")
 
       // The view lets go of its terminal on the main thread, so these reach it there too.
       AsyncFunction("start") { (view: TerminalView) in view.start() }.runOnQueue(.main)
       AsyncFunction("retry") { (view: TerminalView) in view.retry() }.runOnQueue(.main)
+      AsyncFunction("cancelUpload") { (view: TerminalView) in view.cancelUpload() }
+        .runOnQueue(.main)
       // They read the pasteboard and move the keyboard, which only the main thread may.
       AsyncFunction("paste") { (view: TerminalView) in view.paste(nil) }.runOnQueue(.main)
       AsyncFunction("find") { (view: TerminalView) in view.openFind() }.runOnQueue(.main)

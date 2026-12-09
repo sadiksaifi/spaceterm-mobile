@@ -300,11 +300,23 @@ impl PaneTerminal {
     }
 
     /// A pick of files to attach to the Pane, as the picker opens: the files the person picks
-    /// paste into the Terminal Session live now, however long the platform takes to hand them
-    /// over, and upload even once this terminal is gone. See `uploads`.
-    pub fn pick(&self) -> Arc<AttachmentPick> {
-        let session = self.shared.lock().lease.map(|lease| lease.session);
-        AttachmentPick::new(Arc::clone(&self.shared.uploads), session)
+    /// paste into the Terminal Session the screen of `claim` shows, however long the platform
+    /// takes to hand them over, and upload even once this terminal is gone. `None`, so no picker
+    /// opens, unless the terminal is live in `claim`, the `TerminalScreen::claim` of the screen
+    /// shown, as a screen left from an earlier claim may show another Session. See `uploads`.
+    pub fn pick(&self, claim: Option<u64>) -> Option<Arc<AttachmentPick>> {
+        let view = self.shared.lock();
+        if view.state != TerminalState::Live
+            || claim != Some(view.claim)
+            || view.lease_claim != view.claim
+        {
+            return None;
+        }
+        let session = view.lease?.session;
+        Some(AttachmentPick::new(
+            Arc::clone(&self.shared.uploads),
+            session,
+        ))
     }
 
     /// What the upload of attached files shows, `None` while it shows nothing.
@@ -767,6 +779,7 @@ pub(crate) fn open(
             link: None,
             sent: None,
             pastes: Vec::new(),
+            lease_claim: 0,
             upload_paste: None,
             upload_held: false,
             upload_after: None,
@@ -853,9 +866,11 @@ struct View {
     sent: Option<PaneSize>,
     /// The pastes `channel` sent that the Machine has not answered: their serial and when.
     pastes: Vec<(u32, Instant)>,
-    /// The serial of the staged paths `channel` sent while its Machine has not answered: see
-    /// `paste_upload`.
-    upload_paste: Option<u32>,
+    /// The claim `lease` came with.
+    lease_claim: u64,
+    /// The serial and focus generation of the staged paths `channel` sent while its Machine has
+    /// not answered: see `paste_upload`.
+    upload_paste: Option<(u32, u64)>,
     /// The Machine refused staged paths until the focus or a paste confirmation changes.
     upload_held: bool,
     /// The connection could not take staged paths, as its queue was full: they wait until then.
@@ -1104,7 +1119,12 @@ impl Shared {
 
     fn stop(&self) {
         if !self.stopped.swap(true, Ordering::AcqRel) {
-            self.uploads.leave(&self.shown);
+            // Under the view's lock, so it falls between the worker's sends, never while it
+            // decides one: a paste it took and then could not send stays in the Pane's queue.
+            {
+                let _view = self.lock();
+                self.uploads.leave(&self.shown);
+            }
             self.connections.close_subscription(&self.routes);
             self.revisions.close();
             self.inbox.push(Event::Stop);
@@ -1578,6 +1598,7 @@ fn live(
         view.channel = Some(Arc::clone(&channel));
         view.link = Some(link.clone());
         view.lease = Some(lease);
+        view.lease_claim = claim;
         // Focus comes first: input outside the channel's focus generation is discarded.
         let target = if view.has_focus() {
             FocusTarget::Terminal
@@ -1832,11 +1853,16 @@ fn live(
             }) => {
                 let mut view = shared.lock();
                 view.predictor.discarded(serial);
-                if view.upload_paste.take_if(|sent| *sent == serial).is_some() {
+                if let Some((_, generation)) =
+                    view.upload_paste.take_if(|(sent, _)| *sent == serial)
+                {
                     sent_paste(&mut view, serial);
-                    // Refused as the focus moved on, so nothing was written: it goes again with
-                    // the new focus. `Failed` may also mean the Machine's terminal was slow to
-                    // answer and may write it yet, so it counts as written, as on Desktop.
+                    // Refused for its focus generation, so nothing was written: it goes again.
+                    // `Failed` may also mean the Machine's terminal was slow to answer and may
+                    // write it yet, so it counts as written, as on Desktop.
+                    if refusal == Refusal::Stale {
+                        stale_upload(&mut view, &channel, generation);
+                    }
                     shared
                         .uploads
                         .pasted(&shared.shown, refusal != Refusal::Stale);
@@ -1848,7 +1874,11 @@ fn live(
                 let mut view = shared.lock();
                 view.predictor.discarded(serial);
                 // Staged paths it refused wait for the Machine to be back.
-                if view.upload_paste.take_if(|sent| *sent == serial).is_some() {
+                if view
+                    .upload_paste
+                    .take_if(|(sent, _)| *sent == serial)
+                    .is_some()
+                {
                     sent_paste(&mut view, serial);
                     shared.uploads.pasted(&shared.shown, false);
                 }
@@ -1864,7 +1894,12 @@ fn live(
                     // Staged paths it took, holds for the person, or refused for good are done.
                     // Ones it refused for now, writing nothing, wait for the focus or the
                     // confirmation to change, or go again with the new focus, as on Desktop.
-                    if view.upload_paste.take_if(|sent| *sent == serial).is_some() {
+                    if let Some((_, generation)) =
+                        view.upload_paste.take_if(|(sent, _)| *sent == serial)
+                    {
+                        if outcome == PasteOutcome::Stale {
+                            stale_upload(&mut view, &channel, generation);
+                        }
                         let held = matches!(
                             outcome,
                             PasteOutcome::Rejected(
@@ -1987,7 +2022,7 @@ fn paste_upload(shared: &Shared, channel: &ChannelHandle) -> Option<Instant> {
         Ok(serial) => {
             view.pastes.push((serial, now));
             view.sent(&[InputEvent::Paste { text, last: true }], serial, now);
-            view.upload_paste = Some(serial);
+            view.upload_paste = Some((serial, view.focus));
             drop(view);
             shared.inbox.push(Event::Follow);
             None
@@ -2001,6 +2036,19 @@ fn paste_upload(shared: &Shared, channel: &ChannelHandle) -> Option<Instant> {
             Some(after)
         }
     }
+}
+
+/// Staged paths the Machine refused for their focus generation go again with the current one.
+/// Refused in the current one, the Machine never took it, as when the connection could not send
+/// the focus: it is sent again, and the paths wait a moment, so they do not go round with it.
+fn stale_upload(view: &mut View, channel: &ChannelHandle, generation: u64) {
+    if generation != view.focus {
+        return;
+    }
+    if view.paste.is_none() {
+        view.refocus(channel);
+    }
+    view.upload_after = Some(Instant::now() + PASTE_AGAIN_AFTER);
 }
 
 /// Sends `event` to the program in the channel's focus. One the connection refuses is lost.

@@ -82,6 +82,8 @@ class TerminalTouch(
   private var typing = false
   /** The link this touch came down on, shown pressed until the finger lifts, moves or holds. */
   private var link: TerminalLink? = null
+  /** Whether this touch came down on a link, so it is no tap for the keyboard or the program. */
+  private var onLink = false
   private val held = Runnable { held() }
   private val tappedCursor = Runnable { selection.offerPasteAtCursor() }
 
@@ -137,8 +139,10 @@ class TerminalTouch(
     kind = if (glided && scroll.dragging) Kind.SCROLL else Kind.UNDECIDED
     owned = caught || clears
     // A tap on a link opens it, rather than raising the keyboard or clicking for the program.
+    onLink = false
     if (!owned) {
       link = linkAt(downX, downY)?.also {
+        onLink = true
         owned = true
         selection.pressed = it
       }
@@ -240,7 +244,7 @@ class TerminalTouch(
       Kind.HOLD, Kind.HANDLE -> selection.release(x, y, cancelled = false)
       Kind.UNDECIDED -> {
         val link = link
-        if (link != null) onOpenLink?.invoke(link) else if (!caught) tapped(event.eventTime, x, y)
+        if (link != null) onOpenLink?.invoke(link) else if (!caught && !onLink) tapped(event.eventTime, x, y)
       }
       Kind.OTHER -> Unit
     }

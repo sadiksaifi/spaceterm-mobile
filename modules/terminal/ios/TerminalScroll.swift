@@ -196,7 +196,12 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
   /** The rows that fit whole between the insets. */
   private var fits: Int {
     // A hair over, so a row that fits exactly still counts despite rounding.
-    max(1, Int((view.bounds.height - inset.top - inset.bottom) / rowHeight + 0.001))
+    max(1, Int(room + 0.001))
+  }
+
+  /** How many rows the room between the insets holds, the part of one under the grid included. */
+  private var room: Double {
+    Double((view.bounds.height - inset.top - inset.bottom) / rowHeight)
   }
 
   /**
@@ -283,13 +288,14 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
 
   /**
    * Sizes the content from the oldest line the view can show to the screen's last, whose rows the
-   * view shows at least from the top.
+   * view shows at least from the top. At its end the screen's last row is the grid's, so the room
+   * under the grid stays the same as the Machine catches up with a grid of another size.
    */
   private func resize() {
     guard let screen else { return }
     let place = screen.place
-    let screenHeight = max(
-      CGFloat(screen.rows) * rowHeight + inset.top + inset.bottom, view.bounds.height)
+    let screenHeight =
+      CGFloat(max(0, Int(screen.rows) - fits)) * rowHeight + view.bounds.height
     let size = CGSize(
       width: view.bounds.width,
       height: CGFloat(Int64(bitPattern: place.screen &- base)) * rowHeight + screenHeight)
@@ -301,9 +307,9 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     onContent?(base)
   }
 
-  /** Whether lines `first` through `last` all show between the insets. */
+  /** Whether lines `first` through `last` all show between the insets, under the grid included. */
   func shows(first: UInt64, last: UInt64) -> Bool {
-    Double(first) >= top.rounded(.down) && Double(last) + 1 <= top + Double(fits)
+    Double(first) >= top.rounded(.down) && Double(last) + 1 <= top + room
   }
 
   /**

@@ -363,19 +363,23 @@ fn line(
 /// it, or else after it, or `foreground`. A wrap's spacer at the row's end, which shows nothing,
 /// has none.
 fn link_lines(row: &[CellSnapshot<Hyperlink>], text: &[TextRun], foreground: u32) -> Vec<CellLine> {
-    let own: Vec<Option<u32>> = (0..row.len())
-        .map(|column| {
-            text.iter()
-                .find(|run| {
-                    (usize::from(run.column)..usize::from(run.column + run.width)).contains(&column)
-                })
-                .map(|run| run.color)
-        })
-        .collect();
+    if row.iter().all(|cell| cell.hyperlink.is_none()) {
+        return Vec::new();
+    }
+    let mut colors: Vec<Option<u32>> = vec![None; row.len()];
+    for run in text {
+        let end = usize::from(run.column + run.width).min(row.len());
+        for color in colors
+            .get_mut(usize::from(run.column)..end)
+            .into_iter()
+            .flatten()
+        {
+            *color = Some(run.color);
+        }
+    }
     let same_link = |a: usize, b: usize| {
         row[a].hyperlink.is_some() && row[a].hyperlink.as_deref() == row[b].hyperlink.as_deref()
     };
-    let mut colors = own.clone();
     for at in 1..row.len() {
         if colors[at].is_none() && same_link(at, at - 1) {
             colors[at] = colors[at - 1];

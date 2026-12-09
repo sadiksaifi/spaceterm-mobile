@@ -148,9 +148,13 @@ impl Window {
     /// link, on through the rows it wraps onto that this window holds.
     pub(crate) fn link_at(&self, line: u64, column: u16) -> Option<links::TerminalLink> {
         let row = usize::try_from(line.checked_sub(self.first)?).ok()?;
-        // A wrap's spacer at a row's end shows nothing, so a tap there opens nothing.
+        // Hidden text, or a wrap's spacer at a row's end, shows nothing, so a tap there opens
+        // nothing.
         let cell = self.rows.get(row)?.get(usize::from(column))?;
-        let link = cell.hyperlink.clone().filter(|_| !cell.spacer_head)?;
+        let link = cell
+            .hyperlink
+            .clone()
+            .filter(|_| !cell.spacer_head && !cell.invisible)?;
         let address = links::address(&link)?.to_owned();
         let same = |(row, column): (usize, usize)| {
             self.rows
@@ -182,6 +186,19 @@ impl Window {
         let mut end = (row, usize::from(column));
         while let Some(cell) = after(end).filter(|&cell| same(cell)) {
             end = cell;
+        }
+        // A wrap's spacer carries the link on to the next row, but shows none of it.
+        let spacer = |(row, column): (usize, usize)| {
+            self.rows
+                .get(row)
+                .and_then(|cells| cells.get(column))
+                .is_some_and(|cell| cell.spacer_head)
+        };
+        if spacer(start) {
+            start = (start.0 + 1, 0);
+        }
+        if spacer(end) && end.1 > 0 {
+            end.1 -= 1;
         }
         let line = |row: usize| self.first + row as u64;
         Some(links::TerminalLink {
@@ -1648,6 +1665,80 @@ mod tests {
         assert_eq!(window.link_at(5002, 0), Some(link((5002, 0), (5002, 2))));
         assert_eq!(window.link_at(5000, 1), None);
         assert_eq!(window.link_at(5001, 4), None);
+    }
+
+    #[test]
+    fn a_link_opens_from_no_cell_that_shows_nothing_and_its_press_starts_where_it_shows() {
+        let linked = |text: &str, style, cells| Run {
+            style,
+            link: Some(1),
+            text: text.to_owned(),
+            cells,
+        };
+        let hidden = StyleRef::Inline(spaceterm_protocol::protocol::screen::Style {
+            foreground: spaceterm_protocol::pane::Color::Default,
+            background: spaceterm_protocol::pane::Color::Default,
+            underline_color: spaceterm_protocol::pane::Color::Default,
+            flags: spaceterm_protocol::protocol::screen::flags::INVISIBLE,
+            underline: 0,
+        });
+        // Line 5000 ends with a wrap's spacer, as the wide character that starts the link did not
+        // fit; 5001 carries it on. Line 5002 hides its linked text.
+        let rows = vec![
+            Row {
+                index: 0,
+                wrapped: true,
+                runs: vec![
+                    row(0, "abcdefghi", false).runs.remove(0),
+                    linked("", StyleRef::Default, Cells::SpacerHead),
+                ],
+            },
+            Row {
+                index: 1,
+                wrapped: false,
+                runs: vec![linked(
+                    "界x",
+                    StyleRef::Default,
+                    Cells::Explicit(vec![3, 0, 1]),
+                )],
+            },
+            Row {
+                index: 2,
+                wrapped: false,
+                runs: vec![linked("hid", hidden, Cells::Narrow)],
+            },
+        ];
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        let history = History {
+            epoch: 1,
+            oldest: 0,
+            total: 5000,
+        };
+        let update = ScreenUpdate {
+            links: vec![LinkDefinition {
+                id: 1,
+                link: Hyperlink::Url("https://example.com/a".into()),
+            }],
+            ..keyframe(history, 4, Modes::default(), rows, Cursor::default())
+        };
+        update.validate().unwrap();
+        let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
+        reading.frame(decoder.apply(1, None, update, links::resolve).unwrap());
+        let (_, window) = reading.present(&theme()).unwrap();
+
+        assert_eq!(
+            window.link_at(5001, 0),
+            Some(links::TerminalLink {
+                address: "https://example.com/a".to_owned(),
+                start_line: 5001,
+                start_column: 0,
+                end_line: 5001,
+                end_column: 2,
+            })
+        );
+        assert_eq!(window.link_at(5000, 9), None);
+        assert_eq!(window.link_at(5002, 1), None);
     }
 
     #[test]

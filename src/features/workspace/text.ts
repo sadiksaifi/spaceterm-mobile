@@ -83,6 +83,7 @@ export const text = {
     uploading: "Uploading {size}",
     cancel: cased("Cancel Upload", "Cancel upload"),
     tryAgain: cased("Try Again", "Try again"),
+    dismiss: "Dismiss",
     insufficientSpace: "Not enough space on the Machine.",
     notPermitted: "The Machine refused to save the files.",
     inUse: "These files are uploading from another device.",

@@ -293,12 +293,6 @@ impl Typed {
         })
     }
 
-    /// Text this device pastes itself rather than from a key, as the paths of attached files.
-    /// A terminal sends a paste whatever its modes, so they stay off.
-    pub(crate) fn pasted(text: &str) -> Arc<Self> {
-        Self::paste(text, Modes::default())
-    }
-
     /// The key events or paste a terminal sends for it.
     pub(crate) fn wire(&self) -> Wire {
         match &self.typing {

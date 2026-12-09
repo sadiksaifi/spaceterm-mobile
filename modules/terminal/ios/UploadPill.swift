@@ -33,7 +33,8 @@ final class UploadPill: UIView {
     super.init(frame: frame)
     alpha = 0
     isHidden = true
-    maximumContentSizeCategory = .extraExtraLarge
+    // Larger sizes would push its words out of a capsule one line of the header tall.
+    maximumContentSizeCategory = .accessibilityMedium
     glass.cornerConfiguration = .capsule()
     glass.translatesAutoresizingMaskIntoConstraints = false
     addSubview(glass)
@@ -47,10 +48,13 @@ final class UploadPill: UIView {
     label.adjustsFontForContentSizeCategory = true
     label.textColor = .label
     label.numberOfLines = 2
+    // The words take the room, so the percentage and Cancel stay put as the phase changes.
+    label.setContentHuggingPriority(.defaultLow, for: .horizontal)
     percent.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
       for: .monospacedDigitSystemFont(ofSize: Self.textSize, weight: .regular))
     percent.adjustsFontForContentSizeCategory = true
-    percent.textColor = .secondaryLabel
+    // Over glass, secondary text reads too faintly.
+    percent.textColor = .label
     percent.setContentHuggingPriority(.required, for: .horizontal)
     percent.setContentCompressionResistancePriority(.required, for: .horizontal)
     percent.isAccessibilityElement = false
@@ -71,7 +75,7 @@ final class UploadPill: UIView {
     cancelLook.image = UIImage(
       systemName: "xmark",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-    cancelLook.baseForegroundColor = .secondaryLabel
+    cancelLook.baseForegroundColor = .label
     cancelLook.contentInsets = .zero
     cancel.configuration = cancelLook
     cancel.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .primaryActionTriggered)
@@ -107,8 +111,21 @@ final class UploadPill: UIView {
     // VoiceOver reads what it is doing, then its buttons.
     label.isAccessibilityElement = true
     label.accessibilityTraits = .updatesFrequently
-    accessibilityElements = [label, retry, cancel]
+    accessibilityElements = [label, cancel]
   }
+
+  /** Cancel takes touches across the capsule's height, as large as a button's least target. */
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    if shown, !cancel.isHidden {
+      let target = convert(cancel.bounds, from: cancel).insetBy(
+        dx: -(Self.target - cancel.bounds.width) / 2, dy: -(Self.target - cancel.bounds.height) / 2)
+      if target.contains(point) { return cancel }
+    }
+    return super.hitTest(point, with: event)
+  }
+
+  /** The least side of a target a finger hits. */
+  private static let target: CGFloat = 44
 
   @available(*, unavailable)
   required init?(coder: NSCoder) {
@@ -122,7 +139,6 @@ final class UploadPill: UIView {
       present(false)
       return
     }
-    cancel.accessibilityLabel = text.cancel
     retry.configuration?.title = text.tryAgain
     let failure: UploadFailure?
     switch status.phase {
@@ -142,7 +158,10 @@ final class UploadPill: UIView {
     ring.isHidden = failing
     warning.isHidden = !failing
     percent.isHidden = failing || percent.text == nil
-    retry.isHidden = !failing
+    // A file that could not be read cannot be tried again: the person picks again.
+    retry.isHidden = !failing || !status.retryable
+    cancel.accessibilityLabel = failing && !status.retryable ? text.dismiss : text.cancel
+    accessibilityElements = retry.isHidden ? [label, cancel] : [label, retry, cancel]
     ring.set(fraction: status.fraction, animated: shown)
     label.accessibilityValue = failing ? nil : percent.text
     if let failure, failure != toldFailure {
@@ -266,4 +285,3 @@ private final class ProgressRing: UIView {
     CATransaction.commit()
   }
 }
-

@@ -71,6 +71,8 @@ export type UploadText = {
   uploading: string;
   cancel: string;
   tryAgain: string;
+  /** Cancel's label once the upload failed in a way Try Again cannot mend. */
+  dismiss: string;
   insufficientSpace: string;
   notPermitted: string;
   inUse: string;
@@ -159,8 +161,8 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   /** Android: each change of Terminal Find, from `find` until it ends, as by Back. */
   onFind?: (event: NativeSyntheticEvent<TerminalFind>) => void;
   /**
-   * Android: whether Back now clears a Selection, then closes Find, rather than leave the screen,
-   * each time that changes. Back then calls `back`.
+   * Android: whether Back now closes Attach's menu, clears a Selection, then closes Find, rather
+   * than leave the screen, each time that changes. Back then calls `back`.
    */
   onTakesBack?: (event: NativeSyntheticEvent<{ takes: boolean }>) => void;
   ref?: Ref<TerminalHandle>;

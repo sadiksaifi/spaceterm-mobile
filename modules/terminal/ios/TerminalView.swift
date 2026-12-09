@@ -138,6 +138,8 @@ final class TerminalView: ExpoView {
   private var uploadTop: NSLayoutConstraint?
   /** The space between the header and the upload. */
   private static let uploadGap: CGFloat = 8
+  /** The upload's width where the terminal is wider, about a phone's in portrait less margins. */
+  private static let uploadWidth: CGFloat = 340
   private let bellFeedback = UIImpactFeedbackGenerator(style: .light)
   /** Keeps Find's bar above the bar under the lines while the keyboard is down. */
   private var findAboveBar: NSLayoutConstraint?
@@ -252,7 +254,9 @@ final class TerminalView: ExpoView {
       }
       canvas.restartBlink()
     }
-    input.onAttach = { [weak self] files in self?.terminal?.attach(files: files) }
+    input.onAttach = { [weak self] files, unreadable in
+      self?.terminal?.attach(files: files, unreadable: unreadable)
+    }
     input.onFocus = { [weak self] focused in
       guard let self else { return }
       if !focused { keyboardLeaves(.terminal) }
@@ -286,8 +290,12 @@ final class TerminalView: ExpoView {
     upload.translatesAutoresizingMaskIntoConstraints = false
     addSubview(upload)
     let top = upload.topAnchor.constraint(equalTo: topAnchor, constant: header + Self.uploadGap)
+    // One width whatever it says, so Cancel stays under the finger as the words change.
+    let width = upload.widthAnchor.constraint(equalToConstant: Self.uploadWidth)
+    width.priority = .defaultHigh
     NSLayoutConstraint.activate([
       top,
+      width,
       upload.centerXAnchor.constraint(equalTo: centerXAnchor),
       upload.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
       upload.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
@@ -706,7 +714,7 @@ final class TerminalView: ExpoView {
     swipe.stop()
     terminal?.release()
     terminal = nil
-    // Letting the terminal go cancelled its uploads.
+    // The Pane's uploads go on, and the next terminal on it shows them.
     upload.show(nil)
     opened = []
     told = nil

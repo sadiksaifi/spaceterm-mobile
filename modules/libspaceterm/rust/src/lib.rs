@@ -14,6 +14,7 @@ mod uploads;
 mod workspaces;
 mod worktrees;
 
+use crate::uploads::Uploads;
 use edits::{Edits, Repeat};
 use inventories::Inventories;
 use previews::PaneScreen;
@@ -32,8 +33,9 @@ use spaceterm_client::{
     DirectRouteStatus, Interaction, JoinId, JoinStatus, UnpairKey,
 };
 use spaceterm_protocol::worktree::{self, Read, ReadReply};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tabs::read_confirmation;
 use terminal::{PaneTerminal, TerminalListener, TerminalSize, TerminalStyle};
@@ -178,6 +180,9 @@ pub struct Machines {
     /// The attachment generation of every terminal this process opens, after any an earlier run
     /// used, as each Machine requires.
     attachment_generation: u64,
+    /// The uploads of each Pane a terminal opened on, by Machine and Pane, which outlive the
+    /// terminal: the platform may draw the Pane's screen again, with a terminal of its own.
+    uploads: Mutex<HashMap<(DirectRouteId, Id), Arc<Uploads>>>,
 }
 
 /// One listener's view of changes to the paired Machines, their Workspaces, and joins.
@@ -259,6 +264,7 @@ impl Machines {
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)),
             ),
+            uploads: Mutex::default(),
         })
     }
 
@@ -725,8 +731,16 @@ impl Machines {
         };
         self.inventories.follow(&self.connections);
         let (_, revisions) = self.inventories.listen();
+        let uploads = Arc::clone(
+            self.uploads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry((route, pane))
+                .or_insert_with(|| terminal::uploads(&self.connections, route, pane)),
+        );
         Ok(terminal::open(
             self.connections.clone(),
+            uploads,
             target,
             size,
             style,

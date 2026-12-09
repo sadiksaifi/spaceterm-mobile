@@ -24,16 +24,21 @@ enum AttachmentSource {
 
 /**
  * Picks files to attach with the system's pickers: the Files browser or the photo library, several
- * at a time, in the order picked. Photos come as they are stored, not converted. Each picked file
- * is a private copy until its upload lets it go. `done` hears once the picker closes, with nothing
- * when the person cancelled.
+ * at a time. Photos come as they are stored, not converted, in the order picked, each a private
+ * copy until its upload lets it go. Files are read where they are, in the order the Files browser
+ * gives, which says nothing of the order they were picked in: its copies of files that share a
+ * name would share a place. `closed` hears as the picker closes. `picked`
+ * hears once the files are ready, which for photos still downloading from iCloud is later, with
+ * whether any could not be read; it hears nothing when the person cancelled.
  */
 @MainActor
 final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewControllerDelegate {
-  private let done: ([Attachment]) -> Void
+  private let closed: () -> Void
+  private let picked: ([Attachment], Bool) -> Void
 
-  init(done: @escaping ([Attachment]) -> Void) {
-    self.done = done
+  init(closed: @escaping () -> Void, picked: @escaping ([Attachment], Bool) -> Void) {
+    self.closed = closed
+    self.picked = picked
   }
 
   /** The picker for `source`, to present. It holds this picker until it finishes. */
@@ -41,7 +46,7 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     let controller: UIViewController
     switch source {
     case .files:
-      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
       picker.allowsMultipleSelection = true
       picker.delegate = self
       controller = picker
@@ -61,18 +66,25 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
   private static var holder = 0
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    done([])
+    closed()
   }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    // Copies the picker made for this app alone, which go with their attachment.
-    done(urls.compactMap { FileAttachment.make(url: $0, name: $0.lastPathComponent, owned: true) })
+    closed()
+    guard !urls.isEmpty else { return }
+    let done = picked
+    // A file in iCloud Drive downloads before it opens, which waits off the main thread.
+    DispatchQueue.global(qos: .userInitiated).async {
+      let files = urls.compactMap { FileAttachment.open($0) }
+      DispatchQueue.main.async { done(files, files.count < urls.count) }
+    }
   }
 
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-    picker.dismiss(animated: true)
-    let done = self.done
-    guard !results.isEmpty else { return done([]) }
+    let closed = self.closed
+    picker.dismiss(animated: true) { closed() }
+    let done = self.picked
+    guard !results.isEmpty else { return }
     let picked = Picked(count: results.count)
     let group = DispatchGroup()
     for (place, result) in results.enumerated() {
@@ -90,7 +102,7 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
         picked.put(FileAttachment.copy(url, name: name), at: place)
       }
     }
-    group.notify(queue: .main) { done(picked.all) }
+    group.notify(queue: .main) { done(picked.all, picked.missing) }
   }
 
   /**
@@ -120,27 +132,34 @@ private final class Picked: @unchecked Sendable {
   }
 
   var all: [Attachment] { lock.withLock { items.compactMap { $0 } } }
+
+  /** Whether any could not be loaded. */
+  var missing: Bool { lock.withLock { items.contains { $0 == nil } } }
 }
 
 /** A picked file this app holds a copy of, read where the upload asks. */
 final class FileAttachment: AttachmentFile, @unchecked Sendable {
   private let handle: FileHandle
-  /** The folder that holds the copy, removed once nothing reads it. */
+  /** The folder that holds the copy, removed once the upload releases it. */
   private let folder: URL?
+  /** The picked file this app may read only while it asks, until the upload releases it. */
+  private let scoped: URL?
   private let lock = NSLock()
+  private var released = false
 
-  private init(handle: FileHandle, folder: URL?) {
+  private init(handle: FileHandle, folder: URL?, scoped: URL?) {
     self.handle = handle
     self.folder = folder
+    self.scoped = scoped
   }
 
   deinit {
-    try? handle.close()
-    if let folder { try? FileManager.default.removeItem(at: folder) }
+    release()
   }
 
   func read(offset: UInt64, length: UInt32) throws -> Data {
     try lock.withLock {
+      guard !released else { throw AttachmentError.Unreadable }
       do {
         try handle.seek(toOffset: offset)
         return try handle.read(upToCount: Int(length)) ?? Data()
@@ -148,6 +167,41 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
         throw AttachmentError.Unreadable
       }
     }
+  }
+
+  func size() throws -> UInt64 {
+    try lock.withLock {
+      guard !released else { throw AttachmentError.Unreadable }
+      do {
+        return try handle.seekToEnd()
+      } catch {
+        throw AttachmentError.Unreadable
+      }
+    }
+  }
+
+  /** The upload is done with the file: it closes, and its copy goes. */
+  func release() {
+    lock.withLock {
+      guard !released else { return }
+      released = true
+      try? handle.close()
+      if let folder { try? FileManager.default.removeItem(at: folder) }
+      scoped?.stopAccessingSecurityScopedResource()
+    }
+  }
+
+  /** Reads the file the Files browser gave at `url` where it is, once it is there to read. */
+  static func open(_ url: URL) -> Attachment? {
+    let scoped = url.startAccessingSecurityScopedResource()
+    var attachment: Attachment?
+    var error: NSError?
+    NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readable in
+      attachment = make(
+        url: readable, name: url.lastPathComponent, owned: false, scoped: scoped ? url : nil)
+    }
+    if attachment == nil, scoped { url.stopAccessingSecurityScopedResource() }
+    return attachment
   }
 
   /** Copies `url` into a private folder of its own, under `name`. */
@@ -166,8 +220,13 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
     return make(url: copy, name: name, owned: true, folder: folder)
   }
 
-  /** Reads `url`. An `owned` copy is removed, with its own `folder` if any, once nothing reads it. */
-  static func make(url: URL, name: String, owned: Bool, folder: URL? = nil) -> Attachment? {
+  /**
+   * Reads `url`. An `owned` copy is removed, with its own `folder` if any, once released, and
+   * access to a `scoped` file ends then.
+   */
+  static func make(
+    url: URL, name: String, owned: Bool, folder: URL? = nil, scoped: URL? = nil
+  ) -> Attachment? {
     let remove = owned ? (folder ?? url) : nil
     guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
       let handle = try? FileHandle(forReadingFrom: url)
@@ -175,7 +234,7 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
       if let remove { try? FileManager.default.removeItem(at: remove) }
       return nil
     }
-    let file = FileAttachment(handle: handle, folder: remove)
+    let file = FileAttachment(handle: handle, folder: remove, scoped: scoped)
     return Attachment(name: name, size: UInt64(size), file: file)
   }
 }

@@ -54,8 +54,11 @@ class KeyInputView(context: Context) : View(context), RowActions {
   /** What each key typed, for the terminal to send. */
   var onTyped: ((Typed) -> Unit)? = null
 
-  /** The files picked to attach with the key row's Attach button, together, in the order picked. */
-  var onAttach: ((List<Attachment>) -> Unit)? = null
+  /**
+   * The files picked to attach with the key row's Attach button, together, in the order picked,
+   * and whether any picked with them could not be read.
+   */
+  var onAttach: ((List<Attachment>, Boolean) -> Unit)? = null
 
   /** The activity the view shows in, which shows the pickers for Attach. */
   var activity: () -> Activity? = { null }
@@ -510,8 +513,27 @@ class KeyInputView(context: Context) : View(context), RowActions {
   override fun attach(source: AttachmentSource) {
     commitComposing()
     val activity = activity() ?: return
-    AttachmentPicker.pick(activity, source) { onAttach?.invoke(it) }
+    // The keyboard goes down under the picker, and comes back once it closes.
+    val typing = hasFocus() && imeVisible()
+    AttachmentPicker.pick(
+      activity,
+      source,
+      closed = { if (typing && isAttachedToWindow) showKeyboard() },
+      done = { files, unreadable -> onAttach?.invoke(files, unreadable) }
+    )
   }
+
+  override var attachMenuOpen: Boolean
+    get() = menuOpen
+    set(value) {
+      if (value == menuOpen) return
+      menuOpen = value
+      onAttachMenu?.invoke()
+    }
+  private var menuOpen by mutableStateOf(false)
+
+  /** Attach's menu opened or closed: see `attachMenuOpen`. */
+  var onAttachMenu: (() -> Unit)? = null
 
   override fun keyboardGone() {
     // A hardware keyboard keeps the row up with no system keyboard.

@@ -119,6 +119,7 @@ data class UploadText(
   @Field val uploading: String = "",
   @Field val cancel: String = "",
   @Field val tryAgain: String = "",
+  @Field val dismiss: String = "",
   @Field val insufficientSpace: String = "",
   @Field val notPermitted: String = "",
   @Field val inUse: String = "",

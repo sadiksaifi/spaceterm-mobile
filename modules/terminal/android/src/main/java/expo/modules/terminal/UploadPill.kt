@@ -3,6 +3,7 @@
 package expo.modules.terminal
 
 import android.content.Context
+import android.graphics.RectF
 import android.os.Build
 import android.text.format.Formatter
 import android.view.HapticFeedbackConstants
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -38,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -58,14 +62,17 @@ import uniffi.spaceterm_mobile.UploadStatus
 /**
  * The upload of attached files, in a Material capsule under the top app bar: a ring that fills
  * with the share done, what it is doing and how much, and Cancel. A failed upload says why, with
- * Try again and Cancel. It shows only while `UploadStatus` says so. The view spans the terminal's
- * width; touches outside the capsule reach the terminal under it.
+ * Try again and Cancel, or only Dismiss when trying again cannot help. It shows only while
+ * `UploadStatus` says so. The view spans the terminal's width; touches outside the capsule reach
+ * the terminal under it, and the terminal leaves those inside it to the capsule: see `hits`.
  */
 internal class UploadPill(context: Context) {
   var text by mutableStateOf(UploadText())
   var onCancel: () -> Unit = {}
   var onRetry: () -> Unit = {}
   private var status by mutableStateOf<UploadStatus?>(null)
+  /** Where the capsule is in `view`, while it shows. */
+  private var capsule: RectF? = null
 
   val view = ComposeView(context).apply {
     setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
@@ -76,6 +83,10 @@ internal class UploadPill(context: Context) {
   fun show(status: UploadStatus?) {
     this.status = status
   }
+
+  /** Whether the capsule shows at `x`, `y` in the coordinates of `view`'s parent. */
+  fun hits(x: Float, y: Float): Boolean =
+    status != null && capsule?.contains(x - view.left, y - view.top) == true
 
   @Composable
   private fun Pill() {
@@ -106,9 +117,19 @@ internal class UploadPill(context: Context) {
         )
       }
     }
-    Surface(shape = CircleShape, color = colors.surfaceContainerHigh, shadowElevation = 3.dp) {
+    Surface(
+      shape = CircleShape,
+      color = colors.surfaceContainerHigh,
+      shadowElevation = 3.dp,
+      // One width whatever it says, so Cancel stays under the finger as the words change.
+      modifier = Modifier.widthIn(max = WIDTH).fillMaxWidth().onGloballyPositioned {
+        val bounds = it.boundsInRoot()
+        capsule = RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
+      }
+    ) {
       Row(
         Modifier
+          .fillMaxWidth()
           .heightIn(min = 48.dp)
           .padding(start = if (failure == null) 14.dp else 12.dp, end = 4.dp)
           .semantics { liveRegion = LiveRegionMode.Polite },
@@ -128,17 +149,19 @@ internal class UploadPill(context: Context) {
             UploadPhase.Preparing -> text.preparing
             else -> text.uploading.replace("{size}", Formatter.formatShortFileSize(context, status.total.toLong()))
           }
-          Text(label, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+          Text(label, style = MaterialTheme.typography.titleSmall, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
           if (status.phase is UploadPhase.Uploading) {
             Text(percent(status.fraction), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = colors.onSurfaceVariant)
           }
         } else {
           Icon(painterResource(R.drawable.terminal_upload_error), contentDescription = null, tint = colors.error, modifier = Modifier.size(20.dp))
-          Text(message(failure), style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-          TextButton(onClick = onRetry) { Text(text.tryAgain) }
+          Text(message(failure), style = MaterialTheme.typography.bodyMedium, color = colors.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+          // A file that could not be read cannot be tried again: the person picks again.
+          if (status.retryable) TextButton(onClick = onRetry) { Text(text.tryAgain) }
         }
+        val close = if (failure != null && !status.retryable) text.dismiss else text.cancel
         IconButton(onClick = onCancel) {
-          Icon(painterResource(R.drawable.terminal_upload_close), contentDescription = text.cancel, tint = colors.onSurfaceVariant)
+          Icon(painterResource(R.drawable.terminal_upload_close), contentDescription = close, tint = colors.onSurfaceVariant)
         }
       }
     }
@@ -159,3 +182,6 @@ internal class UploadPill(context: Context) {
   private fun percent(fraction: Double): String =
     NumberFormat.getPercentInstance().format(floor(fraction * 100).coerceAtMost(99.0) / 100)
 }
+
+/** The capsule's width where the terminal is wider, about a phone's in portrait less margins. */
+private val WIDTH = 360.dp

@@ -255,7 +255,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     addView(canvas)
     addView(input)
     input.activity = { appContext.currentActivity }
-    input.onAttach = { terminal?.attach(it) }
+    input.onAttachMenu = { syncBack() }
+    input.onAttach = { files, unreadable -> terminal?.attach(files, unreadable) }
     upload.onCancel = { terminal?.cancelUpload() }
     upload.onRetry = { terminal?.retryUpload() }
     accessibility.text = { first, last -> terminal?.text(first, last) }
@@ -330,14 +331,23 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     scroll.onDrag = { if (findTyping()) hideFindKeyboard() }
   }
 
-  // Touch exploration finds the lines first, then the views over them, such as the keyboard's.
-  override fun dispatchHoverEvent(event: MotionEvent): Boolean =
-    accessibility.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+  // Touch exploration finds the upload's capsule first, then the lines, then the other views over
+  // them, such as the keyboard's.
+  override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+    if (upload.hits(event.x, event.y) && super.dispatchHoverEvent(event)) return true
+    return accessibility.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+  }
 
-  override fun onInterceptTouchEvent(event: MotionEvent): Boolean = take(event)
+  /** Whether the touch going on came down on the upload's capsule, which then has it all. */
+  private var onUpload = false
+
+  override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) onUpload = upload.hits(event.x, event.y)
+    return !onUpload && take(event)
+  }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
-    take(event)
+    if (!onUpload) take(event)
     return true
   }
 
@@ -699,13 +709,20 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal?.setFocused(!findTyping() && hasWindowFocus())
   }
 
-  /** Clears a Selection, and its toolbar, first, as Android's text does, then closes Find. */
+  /**
+   * Closes Attach's menu first, then clears a Selection, and its toolbar, as Android's text does,
+   * then closes Find.
+   */
   fun back() {
-    if (selection.takesTap) selection.clear() else closeFind()
+    when {
+      input.attachMenuOpen -> input.attachMenuOpen = false
+      selection.takesTap -> selection.clear()
+      else -> closeFind()
+    }
   }
 
   private fun syncBack() {
-    val takes = selection.takesTap || finding
+    val takes = input.attachMenuOpen || selection.takesTap || finding
     if (takes == toldBack) return
     toldBack = takes
     onTakesBack(mapOf("takes" to takes))
@@ -727,7 +744,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       it.close()
     }
     terminal = null
-    // Letting the terminal go cancelled its uploads.
+    // The Pane's uploads go on, and the next terminal on it shows them.
     upload.show(null)
     opened = emptyList()
     told = null

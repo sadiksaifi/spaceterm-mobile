@@ -126,6 +126,8 @@ interface RowActions {
   val attachText: AttachText
   /** Attach's menu chose where to pick files to attach from. */
   fun attach(source: AttachmentSource)
+  /** Whether Attach's menu is open. Back closes it, which takes no focus to hear Back itself. */
+  var attachMenuOpen: Boolean
 }
 
 /** A key in the row. */
@@ -256,10 +258,10 @@ internal fun KeyRow(actions: RowActions) {
 private fun Attach(actions: RowActions) {
   val colors = MaterialTheme.colorScheme
   val text = actions.attachText
-  var open by remember { mutableStateOf(false) }
+  val open = actions.attachMenuOpen
   Box {
     FilledIconButton(
-      onClick = { open = true },
+      onClick = { actions.attachMenuOpen = true },
       modifier = Modifier.size(HEIGHT),
       colors = IconButtonDefaults.filledIconButtonColors(
         containerColor = colors.surfaceContainerHigh,
@@ -271,7 +273,7 @@ private fun Attach(actions: RowActions) {
     // It leaves the keyboard its focus, as the row's keys do, so the keyboard stays up under it.
     DropdownMenu(
       expanded = open,
-      onDismissRequest = { open = false },
+      onDismissRequest = { actions.attachMenuOpen = false },
       properties = PopupProperties(focusable = false)
     ) {
       for ((source, label, icon) in listOf(
@@ -282,7 +284,7 @@ private fun Attach(actions: RowActions) {
           text = { Text(label) },
           leadingIcon = { Icon(painterResource(icon), contentDescription = null) },
           onClick = {
-            open = false
+            actions.attachMenuOpen = false
             actions.attach(source)
           }
         )

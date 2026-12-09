@@ -93,6 +93,7 @@ struct UploadText: Record {
   @Field var uploading = ""
   @Field var cancel = ""
   @Field var tryAgain = ""
+  @Field var dismiss = ""
   @Field var insufficientSpace = ""
   @Field var notPermitted = ""
   @Field var inUse = ""

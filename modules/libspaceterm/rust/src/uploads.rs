@@ -5,22 +5,28 @@
 //!   transfer stages its files side by side. A Pane may run several at once, and they show as
 //!   one upload.
 //! - Once every transfer of a pick placed its files, the pick pastes all its staged paths, quoted
-//!   for a POSIX shell, in the order picked, each followed by a space. A paste waits while the
-//!   terminal is not live. While a transfer of the pick failed, nothing is pasted until Try
+//!   for a POSIX shell, in the order picked, each followed by a space, into the Terminal Session
+//!   it was picked in: the terminal holds the paste until that Session can take it, and drops it
+//!   once another replaced it. While a transfer of the pick failed, nothing is pasted until Try
 //!   Again places it.
+//! - A pick with a file the platform could not read uploads none of its files and fails at once,
+//!   so no paste leaves a file out. Try Again cannot read it again; the person picks again.
 //! - The upload shows once work has run for [`SHOW_AFTER`], so a quick one never shows, and at
 //!   once when it fails, so Try Again is reachable. It leaves the moment every transfer
 //!   succeeds, as the paths paste, and the moment the person cancels.
 //! - Cancel cancels every transfer, which discards its partial files. Try Again starts each
 //!   failed transfer over, and SpaceTerm Core continues the files it already holds.
-//! - Letting the terminal go cancels its transfers, as closing a Pane does on Desktop.
+//! - The uploads belong to the Pane, not to the terminal that shows it: they go on while no
+//!   terminal shows the Pane, as while the platform draws its screen again, and the next one
+//!   shows them, and pastes what placed meanwhile.
 use spaceterm_client::hierarchy::Id;
+use spaceterm_client::protocol::limits::MAX_PASTE_BYTES;
 use spaceterm_client::transfer::{
     Destination, EntryPath, EntryStatus, Error, LocalKind, MachinePath, Mtime, Owner, ResumePolicy,
     SourceFile, SourceItem, Transfer, TransferError, TransferEvent, TransferPhase, TransferSummary,
     Transfers, UploadSource,
 };
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,7 +44,15 @@ const MAX_NAME_BYTES: usize = 255;
 pub trait AttachmentFile: Send + Sync {
     /// Up to `length` bytes from `offset`: fewer only at the end of the file, none past it.
     fn read(&self, offset: u64, length: u32) -> Result<Vec<u8>, AttachmentError>;
+    /// Its size now, which differs from the size it was picked with once it changed since.
+    fn size(&self) -> Result<u64, AttachmentError>;
+    /// The uploads are done with it, so what the platform holds for it, as a copy, may go. Comes
+    /// once, after the last read; no read comes after.
+    fn release(&self);
 }
+
+/// The identity of a Terminal Session, from its lease.
+pub(crate) type Session = [u8; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum AttachmentError {
@@ -55,6 +69,23 @@ pub struct Attachment {
     pub file: Arc<dyn AttachmentFile>,
 }
 
+/// A picked file the uploads hold, one transfer at a time.
+#[derive(Clone)]
+struct File {
+    name: String,
+    size: u64,
+    held: Arc<Held>,
+}
+
+/// Lets the platform release a picked file once nothing holds it.
+struct Held(Arc<dyn AttachmentFile>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 /// What the upload shows while it shows.
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct UploadStatus {
@@ -64,6 +95,9 @@ pub struct UploadStatus {
     /// The share of the phase done, from zero to one: bytes read to prepare them while
     /// preparing, bytes the Machine holds while uploading.
     pub fraction: f64,
+    /// Whether Try Again can start a failed upload over: a file that could not be read when it
+    /// was picked cannot be.
+    pub retryable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -97,21 +131,20 @@ pub enum UploadFailure {
     Failed,
 }
 
-/// What the uploads need from their terminal.
+/// The terminal that shows the Pane, which pastes the staged paths and shows the upload.
 pub(crate) struct Terminal {
-    pub(crate) pane: Id,
-    /// Starts transfers with the Pane's Machine, `None` once the Machine is not paired.
-    pub(crate) transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
-    /// Pastes text into the terminal now. False when it cannot take it yet, as while it is not
-    /// live, so the paste waits for [`Uploads::flush`].
-    pub(crate) paste: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Pastes each text in turn into the Terminal Session named, or the next one the terminal
+    /// shows when none is, once it can take them.
+    pub(crate) paste: Box<dyn Fn(Option<Session>, Vec<String>) + Send + Sync>,
     /// Tells the platform to read [`Uploads::status`] again.
     pub(crate) changed: Box<dyn Fn() + Send + Sync>,
 }
 
-/// One Pane terminal's uploads.
+/// One Pane's uploads.
 pub(crate) struct Uploads {
-    terminal: Terminal,
+    pane: Id,
+    /// Starts transfers with the Pane's Machine, `None` once the Machine is not paired.
+    transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
     state: Mutex<State>,
 }
 
@@ -119,10 +152,11 @@ pub(crate) struct Uploads {
 struct State {
     board: Board,
     transfers: Vec<Running>,
-    /// Staged paths that wait for the terminal, oldest first.
-    pastes: VecDeque<String>,
     next: u64,
-    closed: bool,
+    /// The terminal that shows the Pane now, if any.
+    terminal: Option<Arc<Terminal>>,
+    /// The pastes of picks that placed while no terminal showed the Pane, oldest first.
+    waiting: Vec<(Option<Session>, Vec<String>)>,
 }
 
 /// One transfer a pick started.
@@ -130,10 +164,12 @@ struct Running {
     id: u64,
     /// The pick the transfer belongs to, named by its first transfer.
     pick: u64,
+    /// The Terminal Session the pick was made in, if one was live.
+    session: Option<Session>,
     /// The place of each of `files` among the pick's files.
     places: Vec<usize>,
     /// The picked files, kept so Try Again can send them again.
-    files: Vec<Attachment>,
+    files: Vec<File>,
     /// Where each file landed, by its place in `files`.
     staged: Vec<Option<MachinePath>>,
     /// The transfer placed every file and waits for the rest of its pick.
@@ -154,33 +190,87 @@ impl Drop for Running {
 }
 
 impl Uploads {
-    pub(crate) fn new(terminal: Terminal) -> Arc<Self> {
+    pub(crate) fn new(
+        pane: Id,
+        transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            terminal,
+            pane,
+            transfers,
             state: Mutex::new(State::default()),
         })
+    }
+
+    /// `terminal` shows the Pane from now on, in place of any other, and takes the pastes that
+    /// waited for one.
+    pub(crate) fn show_in(&self, terminal: Arc<Terminal>) {
+        {
+            let mut state = self.lock();
+            // Under the lock, so a paste that places meanwhile comes after these.
+            for (session, texts) in std::mem::take(&mut state.waiting) {
+                (terminal.paste)(session, texts);
+            }
+            state.terminal = Some(Arc::clone(&terminal));
+        }
+        (terminal.changed)();
+    }
+
+    /// `terminal` no longer shows the Pane. One that another took the place of changes nothing.
+    pub(crate) fn leave(&self, terminal: &Arc<Terminal>) {
+        let mut state = self.lock();
+        if state
+            .terminal
+            .as_ref()
+            .is_some_and(|shown| Arc::ptr_eq(shown, terminal))
+        {
+            state.terminal = None;
+        }
+    }
+
+    /// Tells the terminal that shows the Pane, if any, to read the status again.
+    fn changed(&self) {
+        let terminal = self.lock().terminal.clone();
+        if let Some(terminal) = terminal {
+            (terminal.changed)();
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Uploads `files`, picked together, to the Pane's Upload Staging.
-    pub(crate) fn attach(self: &Arc<Self>, files: Vec<Attachment>) {
-        if files.is_empty() {
-            return;
-        }
-        let files: Vec<Attachment> = files
+    /// Uploads `files`, picked together in the Terminal Session `session`, to the Pane's Upload
+    /// Staging. `unreadable` says the platform could not read some of what was picked with them.
+    pub(crate) fn attach(
+        self: &Arc<Self>,
+        files: Vec<Attachment>,
+        unreadable: bool,
+        session: Option<Session>,
+    ) {
+        // Each file is released once nothing below holds it, as when this returns early.
+        let files: Vec<File> = files
             .into_iter()
-            .map(|file| Attachment {
+            .map(|file| File {
                 name: plain(&file.name),
-                ..file
+                size: file.size,
+                held: Arc::new(Held(file.file)),
             })
             .collect();
+        if files.is_empty() && !unreadable {
+            return;
+        }
         let now = Instant::now();
         {
             let mut state = self.lock();
-            if state.closed {
+            if unreadable {
+                let id = state.next;
+                state.next += 1;
+                state.board.begin(id, now);
+                state
+                    .board
+                    .failed(id, UploadFailure::Unreadable, false, now);
+                drop(state);
+                self.changed();
                 return;
             }
             let pick = state.next;
@@ -189,12 +279,13 @@ impl Uploads {
                 let id = state.next;
                 state.next += 1;
                 state.board.begin(id, now);
-                let batch: Vec<Attachment> = places.iter().map(|&p| files[p].clone()).collect();
+                let batch: Vec<File> = places.iter().map(|&p| files[p].clone()).collect();
                 let transfer = self.start(id, 0, &batch);
                 let failed = transfer.is_none();
                 state.transfers.push(Running {
                     id,
                     pick,
+                    session,
                     staged: vec![None; batch.len()],
                     places,
                     files: batch,
@@ -203,12 +294,14 @@ impl Uploads {
                     transfer,
                 });
                 if failed {
-                    state.board.failed(id, UploadFailure::ConnectionLost, now);
+                    state
+                        .board
+                        .failed(id, UploadFailure::ConnectionLost, true, now);
                 }
             }
             self.wake_at(state.board.next_change(now));
         }
-        (self.terminal.changed)();
+        self.changed();
     }
 
     /// What the upload shows now, `None` while it does not show.
@@ -234,7 +327,7 @@ impl Uploads {
             std::mem::take(&mut state.transfers)
         };
         drop(cancelled);
-        (self.terminal.changed)();
+        self.changed();
     }
 
     /// Try Again: the failed transfers start over, and the upload stays.
@@ -252,37 +345,14 @@ impl Uploads {
                 // The transfer that failed ended, so replacing it cancels nothing.
                 running.transfer = self.start(id, running.attempt, &running.files);
                 if running.transfer.is_none() {
-                    state.board.failed(id, UploadFailure::ConnectionLost, now);
+                    state
+                        .board
+                        .failed(id, UploadFailure::ConnectionLost, true, now);
                 }
             }
             self.wake_at(state.board.next_change(now));
         }
-        (self.terminal.changed)();
-    }
-
-    /// Pastes the staged paths that wait, in turn, as far as the terminal takes them.
-    pub(crate) fn flush(&self) {
-        loop {
-            let Some(text) = self.lock().pastes.pop_front() else {
-                return;
-            };
-            if !(self.terminal.paste)(&text) {
-                self.lock().pastes.push_front(text);
-                return;
-            }
-        }
-    }
-
-    /// Cancels every transfer and takes no more: the terminal is gone.
-    pub(crate) fn close(&self) {
-        let cancelled = {
-            let mut state = self.lock();
-            state.closed = true;
-            state.board = Board::default();
-            state.pastes.clear();
-            std::mem::take(&mut state.transfers)
-        };
-        drop(cancelled);
+        self.changed();
     }
 
     /// Starts the transfer of `files` and follows its events as attempt `attempt` of `id`.
@@ -291,16 +361,16 @@ impl Uploads {
         self: &Arc<Self>,
         id: u64,
         attempt: u64,
-        files: &[Attachment],
+        files: &[File],
     ) -> Option<Transfer<MachinePath>> {
-        let transfers = (self.terminal.transfers)(ResumePolicy {
+        let transfers = (self.transfers)(ResumePolicy {
             reconnect_for: RECONNECT_FOR,
             ..ResumePolicy::default()
         })?;
         let transfer = transfers.upload(
             Box::new(Picked::new(files.to_vec())),
             Destination::Staging {
-                owner: Owner::Pane(self.terminal.pane),
+                owner: Owner::Pane(self.pane),
             },
         );
         let events = transfer.events().clone();
@@ -320,7 +390,7 @@ impl Uploads {
 
     fn event(&self, id: u64, attempt: u64, event: TransferEvent<MachinePath>) {
         let now = Instant::now();
-        let paste = {
+        {
             let mut state = self.lock();
             let state = &mut *state;
             let Some(index) = state
@@ -330,7 +400,6 @@ impl Uploads {
             else {
                 return;
             };
-            let mut paste = false;
             match event {
                 TransferEvent::Progress(progress) if progress.phase == TransferPhase::Preparing => {
                     state
@@ -348,26 +417,35 @@ impl Uploads {
                     }
                 }
                 TransferEvent::Finished(summary) => match entry_failure(&summary) {
-                    Some(failure) => state.board.failed(id, failure, now),
+                    Some(failure) => state.board.failed(id, failure, true, now),
                     None => {
-                        state.board.finished(id, now);
                         state.transfers[index].finished = true;
                         let pick = state.transfers[index].pick;
-                        paste = state.queue_paste(pick);
+                        match state.take_pick(pick) {
+                            Pick::Waiting => state.board.finished(id, now),
+                            // Pasted under the lock, so the picks paste in the order they placed.
+                            Pick::Placed(session, texts) => {
+                                state.board.finished(id, now);
+                                match &state.terminal {
+                                    Some(terminal) => (terminal.paste)(session, texts),
+                                    None => state.waiting.push((session, texts)),
+                                }
+                            }
+                            // Placed, but with paths no shell could take: nothing to try again.
+                            Pick::Unpastable => {
+                                state.board.failed(id, UploadFailure::Failed, false, now)
+                            }
+                        }
                     }
                 },
                 TransferEvent::Failed(error) => match failure(error) {
-                    Some(failure) => state.board.failed(id, failure, now),
+                    Some(failure) => state.board.failed(id, failure, true, now),
                     // The person cancelled it, and the upload left already.
                     None => drop(state.transfers.remove(index)),
                 },
             }
-            paste
-        };
-        if paste {
-            self.flush();
         }
-        (self.terminal.changed)();
+        self.changed();
     }
 
     /// Tells the platform once the upload is due to show, unless something else does first.
@@ -381,27 +459,38 @@ impl Uploads {
             .spawn(move || {
                 std::thread::sleep(at.saturating_duration_since(Instant::now()));
                 if let Some(uploads) = Weak::upgrade(&uploads) {
-                    (uploads.terminal.changed)();
+                    uploads.changed();
                 }
             });
     }
 }
 
+/// What a pick comes to as one of its transfers finishes.
+enum Pick {
+    /// Others of its transfers still run.
+    Waiting,
+    /// Every file is placed: the pastes of their paths, for the Session the pick was made in.
+    Placed(Option<Session>, Vec<String>),
+    /// Every file is placed, at paths that cannot be pasted.
+    Unpastable,
+}
+
 impl State {
-    /// Queues the staged paths of pick `pick`, in the order picked, once every transfer of the
-    /// pick finished. True when it queued them.
-    fn queue_paste(&mut self, pick: u64) -> bool {
+    /// Takes the transfers of pick `pick` once every one finished, with the pastes of their
+    /// staged paths in the order picked.
+    fn take_pick(&mut self, pick: u64) -> Pick {
         if self
             .transfers
             .iter()
             .any(|running| running.pick == pick && !running.finished)
         {
-            return false;
+            return Pick::Waiting;
         }
         let (placed, kept) = std::mem::take(&mut self.transfers)
             .into_iter()
             .partition::<Vec<_>, _>(|running| running.pick == pick);
         self.transfers = kept;
+        let session = placed.first().and_then(|running| running.session);
         let mut staged = placed
             .iter()
             .flat_map(|running| running.places.iter().zip(&running.staged))
@@ -415,24 +504,21 @@ impl State {
                     .and_then(|path| std::str::from_utf8(&path.0).ok())
             })
             .collect::<Option<Vec<_>>>();
-        match paths.and_then(|paths| remote_paths(&paths)) {
-            Some(text) => {
-                self.pastes.push_back(text);
-                true
-            }
-            None => false,
+        match paths.and_then(|paths| remote_paths(&paths, MAX_PASTE_BYTES)) {
+            Some(texts) => Pick::Placed(session, texts),
+            None => Pick::Unpastable,
         }
     }
 }
 
 /// The picked files of one transfer, read through the platform.
 struct Picked {
-    files: Vec<Attachment>,
+    files: Vec<File>,
     modified: Mtime,
 }
 
 impl Picked {
-    fn new(files: Vec<Attachment>) -> Self {
+    fn new(files: Vec<File>) -> Self {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -469,14 +555,14 @@ impl UploadSource for Picked {
     fn open(&mut self, entry: u32) -> Result<Box<dyn SourceFile>, Error> {
         let file = self.files.get(entry as usize).ok_or(Error::NotFound)?;
         Ok(Box::new(PickedFile {
-            file: Arc::clone(&file.file),
+            file: Arc::clone(&file.held),
             size: file.size,
         }))
     }
 }
 
 struct PickedFile {
-    file: Arc<dyn AttachmentFile>,
+    file: Arc<Held>,
     size: u64,
 }
 
@@ -490,6 +576,7 @@ impl SourceFile for PickedFile {
         }
         let bytes = self
             .file
+            .0
             .read(offset, length)
             .map_err(|_| Error::Unavailable)?;
         // A file that ends before the size it was picked with changed since.
@@ -500,8 +587,13 @@ impl SourceFile for PickedFile {
         Ok(bytes.len())
     }
 
+    /// A file that grew since it was picked would otherwise upload as the part it had.
     fn check(&self) -> Result<(), Error> {
-        Ok(())
+        match self.file.0.size() {
+            Ok(size) if size == self.size => Ok(()),
+            Ok(_) => Err(Error::SourceChanged),
+            Err(_) => Err(Error::Unavailable),
+        }
     }
 }
 
@@ -547,8 +639,9 @@ fn batches(names: &[&str]) -> Vec<Vec<usize>> {
 }
 
 /// Paths on the Machine quoted for a POSIX shell, each followed by a space, so what is typed or
-/// attached next stays a word of its own. `None` unless each is absolute and free of NUL.
-fn remote_paths(paths: &[&str]) -> Option<String> {
+/// attached next stays a word of its own, as pastes of at most `limit` bytes that end between
+/// words. `None` unless each is absolute and free of NUL, and fits a paste of its own.
+fn remote_paths(paths: &[&str], limit: usize) -> Option<Vec<String>> {
     if paths.is_empty()
         || !paths
             .iter()
@@ -556,11 +649,20 @@ fn remote_paths(paths: &[&str]) -> Option<String> {
     {
         return None;
     }
-    let words = paths
-        .iter()
-        .map(|path| format!("'{}' ", path.replace('\'', "'\"'\"'")))
-        .collect::<String>();
-    Some(words)
+    let mut pastes = vec![String::new()];
+    for path in paths {
+        let word = format!("'{}' ", path.replace('\'', "'\"'\"'"));
+        if word.len() > limit {
+            return None;
+        }
+        let last = pastes.last_mut()?;
+        if last.len() + word.len() > limit {
+            pastes.push(word);
+        } else {
+            last.push_str(&word);
+        }
+    }
+    Some(pastes)
 }
 
 fn refused(error: Error) -> UploadFailure {
@@ -613,6 +715,8 @@ struct Upload {
     sent: u64,
     total: u64,
     phase: Phase,
+    /// Whether Try Again can start it over once it failed.
+    retryable: bool,
 }
 
 /// Every transfer one terminal holds as one upload, with when it shows. Time is an input, so
@@ -643,6 +747,7 @@ impl Board {
             sent: 0,
             total: 0,
             phase: Phase::Preparing,
+            retryable: true,
         });
         self.work_started(now);
     }
@@ -684,11 +789,13 @@ impl Board {
         }
     }
 
-    fn failed(&mut self, id: u64, failure: UploadFailure, now: Instant) {
+    /// `retryable` says whether Try Again can start it over.
+    fn failed(&mut self, id: u64, failure: UploadFailure, retryable: bool, now: Instant) {
         let Some(upload) = self.upload(id) else {
             return;
         };
         upload.phase = Phase::Failed(failure);
+        upload.retryable = retryable;
         if let Some(timer) = &mut self.timer {
             timer.settle(now);
             timer.shown_at.get_or_insert(now);
@@ -696,12 +803,13 @@ impl Board {
         }
     }
 
-    /// Every failed transfer prepares again. Returns the transfers to restart.
+    /// Every failed transfer Try Again can start over prepares again. Returns the transfers to
+    /// restart.
     fn retry(&mut self, now: Instant) -> Vec<u64> {
         let failed = self
             .uploads
             .iter_mut()
-            .filter(|upload| matches!(upload.phase, Phase::Failed(_)))
+            .filter(|upload| upload.retryable && matches!(upload.phase, Phase::Failed(_)))
             .map(|upload| {
                 upload.phase = Phase::Preparing;
                 upload.hashed = 0;
@@ -724,10 +832,18 @@ impl Board {
     /// Every transfer's aggregate, `None` while there is none or every one is done.
     fn status(&self) -> Option<UploadStatus> {
         let phases = || self.uploads.iter().map(|upload| upload.phase);
-        let failed = phases().find_map(|phase| match phase {
-            Phase::Failed(failure) => Some(failure),
-            _ => None,
-        });
+        // A failure Try Again can mend shows first, while Try Again does something.
+        let mut failures = self
+            .uploads
+            .iter()
+            .filter_map(|upload| match upload.phase {
+                Phase::Failed(failure) => Some((failure, upload.retryable)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        failures.sort_by_key(|(_, retryable)| !retryable);
+        let failed = failures.first().map(|(failure, _)| *failure);
+        let retryable = failures.first().is_some_and(|(_, retryable)| *retryable);
         let sending = phases().any(|phase| phase == Phase::Sending);
         let phase = match failed {
             Some(failure) => UploadPhase::Failed { failure },
@@ -757,6 +873,7 @@ impl Board {
             phase,
             total,
             fraction,
+            retryable,
         })
     }
 
@@ -930,7 +1047,7 @@ mod tests {
                                 next += 1;
                             }
                         }
-                        Fail => board.failed(0, UploadFailure::Failed, now),
+                        Fail => board.failed(0, UploadFailure::Failed, true, now),
                         Succeed => {
                             for id in 0..next {
                                 board.finished(id, now);
@@ -968,7 +1085,7 @@ mod tests {
             (UploadPhase::Uploading, 4_000, 0.5)
         );
 
-        board.failed(2, UploadFailure::InsufficientSpace, at(200));
+        board.failed(2, UploadFailure::InsufficientSpace, true, at(200));
         assert_eq!(
             board.status().unwrap().phase,
             UploadPhase::Failed {
@@ -991,6 +1108,43 @@ mod tests {
     }
 
     #[test]
+    fn try_again_starts_over_only_what_it_can() {
+        let base = Instant::now();
+        let mut board = Board::default();
+        board.begin(1, base);
+        board.failed(1, UploadFailure::Unreadable, false, base);
+        let status = board.status().unwrap();
+        assert_eq!(
+            (status.phase, status.retryable),
+            (
+                UploadPhase::Failed {
+                    failure: UploadFailure::Unreadable
+                },
+                false
+            )
+        );
+        assert_eq!(board.visibility(base), Visible);
+
+        // A failure Try Again can mend shows over one it cannot.
+        board.begin(2, base);
+        board.failed(2, UploadFailure::ConnectionLost, true, base);
+        let status = board.status().unwrap();
+        assert_eq!(
+            (status.phase, status.retryable),
+            (
+                UploadPhase::Failed {
+                    failure: UploadFailure::ConnectionLost
+                },
+                true
+            )
+        );
+        assert_eq!(board.retry(base), vec![2]);
+        board.finished(2, base);
+        assert!(!board.status().unwrap().retryable);
+        assert_eq!(board.visibility(base), Visible);
+    }
+
+    #[test]
     fn picked_files_of_one_name_go_to_separate_transfers_in_the_order_picked() {
         let names = ["notes.txt", "notes.txt", "photo.heic", "notes.txt"];
         assert_eq!(batches(&names), [vec![0, 2], vec![1], vec![3]]);
@@ -1000,11 +1154,24 @@ mod tests {
     #[test]
     fn staged_paths_paste_quoted_for_a_shell() {
         assert_eq!(
-            remote_paths(&["/u/a b.png", "/u/it's.txt"]).as_deref(),
-            Some(r#"'/u/a b.png' '/u/it'"'"'s.txt' "#)
+            remote_paths(&["/u/a b.png", "/u/it's.txt"], MAX_PASTE_BYTES),
+            Some(vec![r#"'/u/a b.png' '/u/it'"'"'s.txt' "#.to_owned()])
         );
-        assert_eq!(remote_paths(&["relative"]), None);
-        assert_eq!(remote_paths(&[]), None);
+        assert_eq!(remote_paths(&["relative"], MAX_PASTE_BYTES), None);
+        assert_eq!(remote_paths(&[], MAX_PASTE_BYTES), None);
+    }
+
+    #[test]
+    fn staged_paths_too_long_for_one_paste_split_between_words() {
+        // Each word is the path, two quotes and a space: 9 bytes here.
+        assert_eq!(
+            remote_paths(&["/a.txt", "/b.txt", "/c.txt"], 18),
+            Some(vec![
+                "'/a.txt' '/b.txt' ".to_owned(),
+                "'/c.txt' ".to_owned()
+            ])
+        );
+        assert_eq!(remote_paths(&["/long.txt"], 8), None);
     }
 
     #[test]

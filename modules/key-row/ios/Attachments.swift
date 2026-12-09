@@ -82,9 +82,9 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
       for (place, url) in urls.enumerated() {
         let coordinator = NSFileCoordinator()
         guard reads.add({ coordinator.cancel() }) else { break }
-        if let file = FileAttachment.open(url, coordinator: coordinator) {
-          reads.put(file, at: place)
-        }
+        // One that cannot be read fails the whole pick, so the rest are not waited for.
+        guard let file = FileAttachment.open(url, coordinator: coordinator) else { break }
+        reads.put(file, at: place)
       }
       DispatchQueue.main.async { reads.deliver() }
     }
@@ -101,17 +101,23 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     let group = DispatchGroup()
     for (place, result) in results.enumerated() {
       let provider = result.itemProvider
-      guard let type = Self.storedType(of: provider) else { continue }
+      guard let type = Self.storedType(of: provider) else {
+        reads.fail()
+        break
+      }
       group.enter()
       // The file goes once this returns, so it is copied first.
       let load = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
         defer { group.leave() }
-        guard let url, !reads.cancelled else { return }
+        guard !reads.cancelled else { return }
+        // One that cannot be read fails the whole pick, so the rest are not waited for.
+        guard let url else { return reads.fail() }
         let ext = url.pathExtension.isEmpty
           ? UTType(type)?.preferredFilenameExtension ?? "" : url.pathExtension
         let stem = provider.suggestedName ?? url.deletingPathExtension().lastPathComponent
         let name = ext.isEmpty ? stem : "\(stem).\(ext)"
-        if let file = FileAttachment.copy(url, name: name) { reads.put(file, at: place) }
+        guard let file = FileAttachment.copy(url, name: name) else { return reads.fail() }
+        reads.put(file, at: place)
       }
       _ = reads.add { load.cancel() }
     }
@@ -133,9 +139,9 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
 
 /**
  * The reads of one pick's `count` files, kept in the order picked as they finish in any order.
- * Once Cancel ends the pick, which it is asked a few times a second, they stop, and what was read
- * goes to `attach` at once, which lets it go, without waiting for a read the provider holds up.
- * What is read after that is let go as it comes. `attach` hears once.
+ * Once Cancel ends the pick, which it is asked a few times a second, or a file cannot be read,
+ * they stop, and what was read goes to `attach` at once, which lets it go, without waiting for a
+ * read the provider holds up. What is read after that is let go as it comes. `attach` hears once.
  */
 private final class Reads: @unchecked Sendable {
   private let pick: AttachmentPick
@@ -152,8 +158,23 @@ private final class Reads: @unchecked Sendable {
     watch()
   }
 
-  /** Whether Cancel stopped the reads. */
+  /** Whether the reads were stopped. */
   var cancelled: Bool { lock.withLock { stopped } }
+
+  /** A file could not be read, which fails the whole pick: the other reads stop. */
+  func fail() {
+    stopAll()
+    DispatchQueue.main.async { self.deliver() }
+  }
+
+  private func stopAll() {
+    let stops = lock.withLock {
+      stopped = true
+      defer { self.stops = [] }
+      return self.stops
+    }
+    stops.forEach { $0() }
+  }
 
   /** Adds how to stop a read. Returns false, having stopped it, once the reads were stopped. */
   func add(_ stop: @escaping () -> Void) -> Bool {
@@ -193,11 +214,7 @@ private final class Reads: @unchecked Sendable {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [self] in
       guard !lock.withLock({ delivered }) else { return }
       guard pick.cancelled() else { return watch() }
-      let stops = lock.withLock {
-        stopped = true
-        return self.stops
-      }
-      stops.forEach { $0() }
+      stopAll()
       deliver()
     }
   }

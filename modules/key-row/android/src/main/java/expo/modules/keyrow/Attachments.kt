@@ -76,7 +76,8 @@ object AttachmentPicker {
         reader.execute {
           for (uri in uris) {
             if (reads.stopped) break
-            open(app.contentResolver, uri, copies(app.cacheDir), reads)?.let { reads.add(it) }
+            // One that cannot be read fails the whole pick, so the rest are not waited for.
+            reads.add(open(app.contentResolver, uri, copies(app.cacheDir), reads) ?: break)
           }
           main.post { reads.deliver() }
         }

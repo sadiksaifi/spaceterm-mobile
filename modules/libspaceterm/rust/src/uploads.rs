@@ -34,6 +34,7 @@ use spaceterm_client::transfer::{
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use unicode_normalization::UnicodeNormalization;
 
 /// How long work runs before the upload shows. Work that ends sooner never shows it.
 pub(crate) const SHOW_AFTER: Duration = Duration::from_millis(500);
@@ -176,6 +177,14 @@ impl AttachmentPick {
         }
     }
 
+    /// Whether the files `selected` began reading are wanted no more, as Cancel ended their
+    /// upload or the Pane is gone. The platform then stops reading them, lets go of what it
+    /// copied, and hands `attach` what it has, which uploads nothing. Cheap to ask often.
+    pub fn cancelled(&self) -> bool {
+        let selected = *self.selected.lock().unwrap_or_else(|e| e.into_inner());
+        self.uploads.unwanted(selected)
+    }
+
     /// Uploads `files`, picked together, to the Pane's Upload Staging on its Machine, and pastes
     /// their paths there once they are placed. `unreadable` says the platform could not read some
     /// of what was picked with them, so none uploads and the upload fails. Files whose Pane is
@@ -194,9 +203,10 @@ impl AttachmentPick {
 /// One Pane's uploads.
 pub(crate) struct Uploads {
     pane: Id,
-    /// Starts transfers on the Pane's Machine's connection, with its identity: see
-    /// [`Uploads::reconnect`]. `None` once the Machine is not paired.
-    transfers: Box<dyn Fn(ResumePolicy) -> Option<(Transfers, usize)> + Send + Sync>,
+    /// Starts transfers with the Pane's Machine. They reconnect through whichever connection
+    /// the Machine has then, so Disconnect and Connect keep them. `None` once the Machine is
+    /// not connected.
+    transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
     state: Mutex<State>,
 }
 
@@ -236,8 +246,6 @@ struct Running {
     /// Counts the transfer's starts, so a late event of an earlier one changes nothing.
     attempt: u64,
     transfer: Option<Transfer<MachinePath>>,
-    /// The identity of the connection `transfer` reconnects through.
-    connection: usize,
 }
 
 impl Drop for Running {
@@ -253,7 +261,7 @@ impl Drop for Running {
 impl Uploads {
     pub(crate) fn new(
         pane: Id,
-        transfers: Box<dyn Fn(ResumePolicy) -> Option<(Transfers, usize)> + Send + Sync>,
+        transfers: Box<dyn Fn(ResumePolicy) -> Option<Transfers> + Send + Sync>,
     ) -> Arc<Self> {
         Arc::new(Self {
             pane,
@@ -360,6 +368,13 @@ impl Uploads {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Whether the pick whose upload [`Self::select`] began as `selected` is cancelled, or the
+    /// Pane is gone.
+    fn unwanted(&self, selected: Option<u64>) -> bool {
+        let state = self.lock();
+        state.retired || selected.is_some_and(|id| !state.selected.contains(&id))
+    }
+
     /// Begins the upload of a pick the platform still reads, which shows as preparing. `None`
     /// once the Pane is gone.
     pub(crate) fn select(self: &Arc<Self>) -> Option<u64> {
@@ -406,13 +421,13 @@ impl Uploads {
             if state.retired {
                 return;
             }
-            if let Some(selected) = selected {
-                if !state.selected.remove(&selected) {
-                    return;
-                }
-                state.board.forget(selected, now);
+            if let Some(selected) = selected
+                && !state.selected.remove(&selected)
+            {
+                return;
             }
             if files.is_empty() && !unreadable {
+                state.board.replace(selected, &[], now);
                 drop(state);
                 self.changed();
                 return;
@@ -420,7 +435,7 @@ impl Uploads {
             if unreadable {
                 let id = state.next;
                 state.next += 1;
-                state.board.begin(id, now);
+                state.board.replace(selected, &[id], now);
                 state
                     .board
                     .failed(id, UploadFailure::Unreadable, false, now);
@@ -430,12 +445,13 @@ impl Uploads {
             }
             let pick = state.next;
             let names: Vec<&str> = files.iter().map(|file| file.name.as_str()).collect();
-            for places in batches(&names) {
-                let id = state.next;
-                state.next += 1;
-                state.board.begin(id, now);
+            let batches = batches(&names);
+            let ids: Vec<u64> = (pick..).take(batches.len()).collect();
+            state.next += ids.len() as u64;
+            state.board.replace(selected, &ids, now);
+            for (places, id) in batches.into_iter().zip(ids) {
                 let batch: Vec<File> = places.iter().map(|&p| files[p].clone()).collect();
-                let (transfer, connection) = self.start(id, 0, &batch).unzip();
+                let transfer = self.start(id, 0, &batch);
                 let failed = transfer.is_none();
                 state.transfers.push(Running {
                     id,
@@ -447,7 +463,6 @@ impl Uploads {
                     finished: false,
                     attempt: 0,
                     transfer,
-                    connection: connection.unwrap_or_default(),
                 });
                 if failed {
                     state
@@ -506,10 +521,7 @@ impl Uploads {
                 running.attempt += 1;
                 running.staged = vec![None; running.files.len()];
                 // The transfer that failed ended, so replacing it cancels nothing.
-                let (transfer, connection) =
-                    self.start(id, running.attempt, &running.files).unzip();
-                running.transfer = transfer;
-                running.connection = connection.unwrap_or_default();
+                running.transfer = self.start(id, running.attempt, &running.files);
                 if running.transfer.is_none() {
                     state
                         .board
@@ -521,45 +533,15 @@ impl Uploads {
         self.changed();
     }
 
-    /// The Pane's Machine has a new connection, `connection`, as after Disconnect and Connect:
-    /// each running transfer starts again on it, as the one it ran on reconnects no more. It
-    /// stops without cancelling, so SpaceTerm Core continues the files it already holds.
-    pub(crate) fn reconnect(self: &Arc<Self>, connection: usize) {
-        let now = Instant::now();
-        {
-            let mut state = self.lock();
-            let state = &mut *state;
-            for running in &mut state.transfers {
-                if running.connection == connection || !state.board.running(running.id) {
-                    continue;
-                }
-                running.attempt += 1;
-                running.staged = vec![None; running.files.len()];
-                // Replacing the transfer detaches it.
-                let (transfer, started) = self
-                    .start(running.id, running.attempt, &running.files)
-                    .unzip();
-                running.transfer = transfer;
-                running.connection = started.unwrap_or_default();
-                if running.transfer.is_none() {
-                    state
-                        .board
-                        .failed(running.id, UploadFailure::ConnectionLost, true, now);
-                }
-            }
-        }
-        self.changed();
-    }
-
-    /// Starts the transfer of `files` and follows its events as attempt `attempt` of `id`, with
-    /// the identity of the connection it runs on. `None` when the Machine is not paired any more.
+    /// Starts the transfer of `files` and follows its events as attempt `attempt` of `id`. `None`
+    /// when the Machine is not connected.
     fn start(
         self: &Arc<Self>,
         id: u64,
         attempt: u64,
         files: &[File],
-    ) -> Option<(Transfer<MachinePath>, usize)> {
-        let (transfers, connection) = (self.transfers)(ResumePolicy {
+    ) -> Option<Transfer<MachinePath>> {
+        let transfers = (self.transfers)(ResumePolicy {
             reconnect_for: RECONNECT_FOR,
             ..ResumePolicy::default()
         })?;
@@ -581,7 +563,7 @@ impl Uploads {
                     uploads.event(id, attempt, event);
                 }
             });
-        Some((transfer, connection))
+        Some(transfer)
     }
 
     fn event(&self, id: u64, attempt: u64, event: TransferEvent<MachinePath>) {
@@ -850,12 +832,13 @@ fn plain(name: &str) -> String {
     format!("{}{extension}", &stem[..end])
 }
 
-/// Splits picked names into the fewest groups whose names all differ, even in case, as a Mac's
-/// disk usually ignores it, in the order picked, as the places of the names in `names`.
+/// Splits picked names into the fewest groups whose names all differ, even in case and in how
+/// accents are encoded, as a Mac's disk usually ignores both, in the order picked, as the places
+/// of the names in `names`.
 fn batches(names: &[&str]) -> Vec<Vec<usize>> {
     let mut batches: Vec<(HashSet<String>, Vec<usize>)> = Vec::new();
     for (place, name) in names.iter().enumerate() {
-        let name = name.to_lowercase();
+        let name: String = name.to_lowercase().nfd().collect();
         match batches.iter_mut().find(|(seen, _)| !seen.contains(&name)) {
             Some((seen, batch)) => {
                 seen.insert(name);
@@ -1052,17 +1035,17 @@ impl Board {
         failed
     }
 
-    /// Whether `id` is preparing or sending.
-    fn running(&self, id: u64) -> bool {
-        self.uploads.iter().any(|upload| {
-            upload.id == id && matches!(upload.phase, Phase::Preparing | Phase::Sending)
-        })
-    }
-
-    /// `id` leaves without having run, as the upload of a pick its files took the place of. With
-    /// nothing else outstanding, the upload leaves too, unless more work begins at once.
-    fn forget(&mut self, id: u64, now: Instant) {
-        self.uploads.retain(|upload| upload.id != id);
+    /// The transfers `to` begin in the place of `from`, the upload of a pick whose files
+    /// arrived, which leaves without having run. The upload keeps its clock, so it does not hide
+    /// between the two. With nothing left outstanding, it leaves.
+    fn replace(&mut self, from: Option<u64>, to: &[u64], now: Instant) {
+        for &id in to {
+            self.begin(id, now);
+        }
+        let Some(from) = from else {
+            return;
+        };
+        self.uploads.retain(|upload| upload.id != from);
         if let Some(timer) = &mut self.timer
             && timer.activity == Activity::Running
             && self
@@ -1251,9 +1234,11 @@ mod tests {
         Fail,
         Succeed,
         Cancel,
+        /// The picked files arrive and take the place of the pick's upload.
+        Arrive,
     }
 
-    use Event::{Cancel, Fail, Succeed, Work};
+    use Event::{Arrive, Cancel, Fail, Succeed, Work};
     use Visibility::{Finished, Hidden, Visible};
 
     #[test]
@@ -1304,6 +1289,16 @@ mod tests {
                 &[(499, Hidden), (500, Visible)],
             ),
             (
+                "picked files arriving while shown keep it shown",
+                &[(700, Arrive)],
+                &[(700, Visible), (701, Visible)],
+            ),
+            (
+                "picked files arriving while hidden keep the first clock",
+                &[(300, Arrive)],
+                &[(499, Hidden), (500, Visible)],
+            ),
+            (
                 "a pick after it finished starts a new clock",
                 &[(100, Succeed), (1_000, Work)],
                 &[(1_499, Hidden), (1_500, Visible)],
@@ -1333,6 +1328,10 @@ mod tests {
                             }
                         }
                         Cancel => board.cancel(),
+                        Arrive => {
+                            board.replace(Some(0), &[next], now);
+                            next += 1;
+                        }
                     }
                 }
                 assert_eq!(board.visibility(at(*ms)), *expected, "{name} at {ms} ms");
@@ -1539,23 +1538,37 @@ mod tests {
                 file: Arc::new(Counted(Arc::clone(&released))),
             }]
         };
-        let selected = uploads.select();
+        let pick = AttachmentPick::new(Arc::clone(&uploads), [1; 32]);
+        pick.selected();
         assert!(!uploads.idle(), "it shows as preparing");
+        assert!(!pick.cancelled());
         uploads.cancel();
-        uploads.attach(picked(), false, [1; 32], selected);
+        assert!(pick.cancelled(), "the platform stops reading");
+        pick.attach(picked(), false);
         assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(uploads.idle());
 
         // Not cancelled, it goes on to start, which fails here with no Machine to reach.
-        let selected = uploads.select();
-        uploads.attach(picked(), false, [1; 32], selected);
+        let pick = AttachmentPick::new(Arc::clone(&uploads), [1; 32]);
+        pick.selected();
+        pick.attach(picked(), false);
+        assert!(!pick.cancelled());
         assert!(!uploads.idle());
+
+        // A Pane that is gone takes nothing.
+        let pick = AttachmentPick::new(Arc::clone(&uploads), [1; 32]);
+        uploads.retire();
+        pick.selected();
+        assert!(pick.cancelled());
     }
 
     #[test]
     fn picked_files_of_one_name_go_to_separate_transfers_in_the_order_picked() {
         let names = ["notes.txt", "notes.txt", "photo.heic", "Notes.TXT"];
         assert_eq!(batches(&names), [vec![0, 2], vec![1], vec![3]]);
+        // One accent composed, and the other as a letter and a combining mark.
+        let names = ["Caf\u{e9}.txt", "Cafe\u{301}.txt", "CAF\u{c9}.TXT"];
+        assert_eq!(batches(&names), [vec![0], vec![1], vec![2]]);
         assert!(batches(&[]).is_empty());
     }
 

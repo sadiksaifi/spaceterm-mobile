@@ -31,9 +31,9 @@ use semantics::{Document, Semantics};
 use crate::keys::{Typed, Wire};
 use crate::record_file::{publish_private, read_private};
 use crate::uploads::{AttachmentPick, Terminal as UploadsShown, UploadStatus, Uploads};
+use spaceterm_client::CoreError;
 use spaceterm_client::DirectConnections;
 use spaceterm_client::DirectRouteId;
-use spaceterm_client::PairedMachine;
 use spaceterm_client::attachments::Attachment;
 use spaceterm_client::connection::link::{
     ChannelEvent, ChannelHandle, ChannelSink, CoreLink, Health, RequestError,
@@ -47,6 +47,7 @@ use spaceterm_client::protocol::{
     ClaimReply, InputEvent, InputOutcome, Operation, Page, PaneEvent, Refusal, ReplyBody, Restored,
     limits,
 };
+use spaceterm_client::transfer::{TransferLink, TransferRoute, Transfers};
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::pane::graphics as images;
 use spaceterm_terminal_client::prediction::Predictor;
@@ -65,6 +66,10 @@ const RETRY: Duration = Duration::from_secs(2);
 /// How long after a paste is sent its confirmation stays open. The Machine drops a paste nobody
 /// answers 30 seconds after it receives it, and says nothing; this ends the question first.
 const PASTE_ANSWERABLE: Duration = Duration::from_secs(29);
+/// How long one try of an upload's connection waits before it looks again for the Machine's
+/// current connection.
+const CONNECT_TRY: Duration = Duration::from_secs(15);
+
 /// How long staged paths wait to paste again after the connection could not take them, as its
 /// queue of input was full.
 const PASTE_AGAIN_AFTER: Duration = Duration::from_millis(250);
@@ -711,16 +716,36 @@ pub(crate) fn uploads(
     Uploads::new(
         pane,
         Box::new(move |policy| {
-            let core = connections.core(&route)?;
-            Some((core.transfers(policy), connection(&core)))
+            connections.core(&route)?;
+            Some(Transfers::new(
+                Arc::new(CurrentConnection {
+                    connections: connections.clone(),
+                    route,
+                }),
+                policy,
+            ))
         }),
     )
 }
 
-/// The identity of the connection `core` reaches its Machine through, which Disconnect and
-/// Connect replace. It stays unique while anything holds the connection.
-pub(crate) fn connection(core: &PairedMachine) -> usize {
-    Arc::as_ptr(core.work()) as usize
+/// Reaches a Machine through whichever connection it has when a transfer connects. A transfer
+/// started on a connection Disconnect and Connect then replaced resumes on the new one, under
+/// the same transfer on SpaceTerm Core, so Cancel still discards what it sent.
+struct CurrentConnection {
+    connections: DirectConnections,
+    route: DirectRouteId,
+}
+
+impl TransferRoute for CurrentConnection {
+    fn connect(&self, deadline: Instant) -> Result<Arc<dyn TransferLink>, CoreError> {
+        // While the Machine is not connected the transfer tries again until its window ends.
+        // Each try is short, so one through a connection replaced meanwhile gives way to the new.
+        let core = self
+            .connections
+            .core(&self.route)
+            .ok_or(CoreError::ServiceUnavailable)?;
+        TransferRoute::connect(&core, deadline.min(Instant::now() + CONNECT_TRY))
+    }
 }
 
 /// How `this` terminal shows its Pane's uploads: its worker pastes their paths, and it tells its

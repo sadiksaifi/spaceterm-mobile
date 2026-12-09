@@ -30,8 +30,9 @@ enum class AttachmentSource { FILES, PHOTOS }
 
 /**
  * Picks files to attach with the system's pickers: the documents picker or the photo picker,
- * several at a time, in the order picked. Photos come as they are stored, not converted. Each
- * picked file is read where it is, through the app's access to it.
+ * several at a time, in the order picked where the picker keeps it: a photo picker too old to
+ * number what is tapped returns its own order. Photos come as they are stored, not converted.
+ * Each picked file is read where it is, through the app's access to it.
  *
  * A pick lives as long as the process that showed it, so an activity the system recreates while
  * the picker shows, as one it destroyed to free memory, still hands the result to where the pick
@@ -69,7 +70,12 @@ object AttachmentPicker {
         // Cancel reaches it from here, however long the provider takes.
         pick.selected()
         reader.execute {
-          val attachments = uris.mapNotNull { open(app.contentResolver, it, copies(app.cacheDir)) }
+          // Once Cancel ends the pick, what is read so far goes to `attach`, which lets it go.
+          val attachments = mutableListOf<Attachment>()
+          for (uri in uris) {
+            if (pick.cancelled()) break
+            open(app.contentResolver, uri, copies(app.cacheDir), pick::cancelled)?.let { attachments += it }
+          }
           main.post { pick.attach(attachments, attachments.size < uris.size) }
         }
       }
@@ -78,7 +84,13 @@ object AttachmentPicker {
       AttachmentSource.FILES ->
         files.createIntent(activity, arrayOf("*/*")) to { code: Int, data: Intent? -> files.parseResult(code, data) }
       AttachmentSource.PHOTOS ->
-        photos.createIntent(activity, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) to
+        photos.createIntent(
+          activity,
+          PickVisualMediaRequest.Builder()
+            .setMediaType(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+            .setOrderedSelection(true)
+            .build(),
+        ) to
           { code: Int, data: Intent? -> photos.parseResult(code, data) }
     }
     val request = FIRST_REQUEST + picks++ % REQUESTS
@@ -102,6 +114,7 @@ object AttachmentPicker {
     return true
   }
 
+  private const val COPY_CHUNK = 256 * 1024
   private const val FIRST_REQUEST = 0x5370
   private const val REQUESTS = 256
 
@@ -125,9 +138,9 @@ object AttachmentPicker {
 
   /**
    * The picked file at `uri`, read in place, or from a copy in a folder of its own under `copies`
-   * where it cannot be read at an offset.
+   * where it cannot be read at an offset. A copy stops, and goes, once `cancelled`.
    */
-  private fun open(resolver: ContentResolver, uri: Uri, copies: File): Attachment? {
+  private fun open(resolver: ContentResolver, uri: Uri, copies: File, cancelled: () -> Boolean): Attachment? {
     var name: String? = null
     try {
       resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -151,8 +164,17 @@ object AttachmentPicker {
     return try {
       folder.mkdirs()
       val copy = File(folder, "file")
-      resolver.openInputStream(uri)?.use { input -> copy.outputStream().use { input.copyTo(it) } }
-        ?: throw IOException("unreadable")
+      resolver.openInputStream(uri)?.use { input ->
+        copy.outputStream().use { output ->
+          val buffer = ByteArray(COPY_CHUNK)
+          while (true) {
+            if (cancelled()) throw IOException("cancelled")
+            val read = input.read(buffer)
+            if (read < 0) break
+            output.write(buffer, 0, read)
+          }
+        }
+      } ?: throw IOException("unreadable")
       val copied = ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)
       Attachment(shown, copy.length().toULong(), UriFile(copied, folder))
     } catch (_: Exception) {

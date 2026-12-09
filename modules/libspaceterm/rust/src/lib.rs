@@ -276,7 +276,6 @@ impl Machines {
                     while changes.recv_blocking().is_ok() {
                         if follows {
                             swept.2.follow(&swept.0);
-                            reconnect_uploads(&swept.0, &swept.1);
                         }
                         sweep_uploads(&swept.0, &swept.1);
                     }
@@ -1179,22 +1178,6 @@ fn sweep_uploads(connections: &DirectConnections, uploads: &UploadsByPane) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|_, entry| Arc::strong_count(entry) > 1 || !entry.idle());
-}
-
-/// Moves the running transfers of each Machine whose connection was replaced, as by Disconnect
-/// and Connect, onto its new one.
-fn reconnect_uploads(connections: &DirectConnections, uploads: &UploadsByPane) {
-    let entries: Vec<_> = uploads
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .map(|((route, _), entry)| (*route, Arc::clone(entry)))
-        .collect();
-    for (route, entry) in entries {
-        if let Some(core) = connections.core(&route) {
-            entry.reconnect(terminal::connection(&core));
-        }
-    }
 }
 
 /// Ends and forgets the uploads of each Pane `gone` names, by Machine and Pane.

@@ -76,10 +76,19 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     let pick = self.pick
     // Cancel reaches it from here, however long the files take.
     pick.selected()
+    let reads = Reads(pick)
     // A file in iCloud Drive downloads before it opens, which waits off the main thread.
     DispatchQueue.global(qos: .userInitiated).async {
-      let files = urls.compactMap { FileAttachment.open($0) }
-      DispatchQueue.main.async { pick.attach(files: files, unreadable: files.count < urls.count) }
+      var files: [Attachment] = []
+      for url in urls {
+        let coordinator = NSFileCoordinator()
+        guard reads.add({ coordinator.cancel() }) else { break }
+        if let file = FileAttachment.open(url, coordinator: coordinator) { files.append(file) }
+      }
+      DispatchQueue.main.async {
+        reads.finish()
+        pick.attach(files: files, unreadable: files.count < urls.count)
+      }
     }
   }
 
@@ -91,23 +100,28 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     // Cancel reaches it from here, however long the photos take.
     pick.selected()
     let picked = Picked(count: results.count)
+    let reads = Reads(pick)
     let group = DispatchGroup()
     for (place, result) in results.enumerated() {
       let provider = result.itemProvider
       guard let type = Self.storedType(of: provider) else { continue }
       group.enter()
       // The file goes once this returns, so it is copied first.
-      provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+      let load = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
         defer { group.leave() }
-        guard let url else { return }
+        guard let url, !reads.cancelled else { return }
         let ext = url.pathExtension.isEmpty
           ? UTType(type)?.preferredFilenameExtension ?? "" : url.pathExtension
         let stem = provider.suggestedName ?? url.deletingPathExtension().lastPathComponent
         let name = ext.isEmpty ? stem : "\(stem).\(ext)"
         picked.put(FileAttachment.copy(url, name: name), at: place)
       }
+      _ = reads.add { load.cancel() }
     }
-    group.notify(queue: .main) { pick.attach(files: picked.all, unreadable: picked.missing) }
+    group.notify(queue: .main) {
+      reads.finish()
+      pick.attach(files: picked.all, unreadable: picked.missing)
+    }
   }
 
   /**
@@ -120,6 +134,58 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
       guard let type = UTType(identifier) else { return false }
       return type.conforms(to: .image) || type.conforms(to: .audiovisualContent)
     } ?? types.first
+  }
+}
+
+/**
+ * The reads of a pick's files, which stop once Cancel ends the pick: it is asked a few times a
+ * second until they finish. What was read by then goes to `attach`, which lets it go.
+ */
+private final class Reads: @unchecked Sendable {
+  private let pick: AttachmentPick
+  private let lock = NSLock()
+  private var stops: [() -> Void] = []
+  private var stopped = false
+  private var finished = false
+
+  @MainActor
+  init(_ pick: AttachmentPick) {
+    self.pick = pick
+    watch()
+  }
+
+  /** Whether Cancel stopped the reads. */
+  var cancelled: Bool { lock.withLock { stopped } }
+
+  /** Adds how to stop a read. Returns false, having stopped it, once the reads were stopped. */
+  func add(_ stop: @escaping () -> Void) -> Bool {
+    let added = lock.withLock {
+      if !stopped { stops.append(stop) }
+      return !stopped
+    }
+    if !added { stop() }
+    return added
+  }
+
+  /** Every read finished: Cancel stops nothing more. */
+  func finish() {
+    lock.withLock {
+      finished = true
+      stops = []
+    }
+  }
+
+  @MainActor
+  private func watch() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [self] in
+      guard !lock.withLock({ finished }) else { return }
+      guard pick.cancelled() else { return watch() }
+      let stops = lock.withLock {
+        stopped = true
+        return self.stops
+      }
+      stops.forEach { $0() }
+    }
   }
 }
 
@@ -196,12 +262,15 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
     }
   }
 
-  /** Reads the file the Files browser gave at `url` where it is, once it is there to read. */
-  static func open(_ url: URL) -> Attachment? {
+  /**
+   * Reads the file the Files browser gave at `url` where it is, once it is there to read.
+   * Cancelling `coordinator` stops the wait.
+   */
+  static func open(_ url: URL, coordinator: NSFileCoordinator) -> Attachment? {
     let scoped = url.startAccessingSecurityScopedResource()
     var attachment: Attachment?
     var error: NSError?
-    NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &error) { readable in
+    coordinator.coordinate(readingItemAt: url, options: [], error: &error) { readable in
       attachment = make(
         url: readable, name: url.lastPathComponent, owned: false, scoped: scoped ? url : nil)
     }

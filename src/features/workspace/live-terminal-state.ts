@@ -30,8 +30,10 @@ export function useMenuControls(paneId: string, terminal: RefObject<TerminalHand
   const register = use(LiveTerminals);
   const [live, setLive] = useState({ pane: paneId, live: false });
   const [pasteable, setPasteable] = useState(false);
-  // Kept with the Pane that told it, as the view goes on to show another Pane's terminal.
+  // Each Pane gets a terminal view of its own, which starts with no upload and tells only of
+  // changes, so the view showing another Pane starts this over.
   const [uploading, setUploading] = useState({ pane: paneId, uploading: false });
+  if (uploading.pane !== paneId) setUploading({ pane: paneId, uploading: false });
   const isUploading = uploading.pane === paneId && uploading.uploading;
   const [find, setFind] = useState<{ pane: string; find: TerminalFind }>({
     pane: paneId,

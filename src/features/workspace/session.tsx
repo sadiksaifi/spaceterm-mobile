@@ -90,6 +90,11 @@ export type WorkspaceSession = {
    */
   zoomed: Pane | null;
   /**
+   * The Pane whose screen is on top, whatever the Machine's state, as the screen its cover goes
+   * over; `null` on the canvas.
+   */
+  onTop: string | null;
+  /**
    * The Pane the header names, with Zoom Out in place of Back: `zoomed`, from the moment its
    * screen starts to grow out of its tile until its screen starts back into it. A Tab selected
    * zoomed into a Pane names it at once, with the Tab. `null` on the canvas, and while the
@@ -838,6 +843,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     tab,
     only,
     zoomed: connected ? wanted : null,
+    onTop: zoomed?.id ?? null,
     named,
     headerLeft,
     backHeld,

@@ -121,8 +121,6 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * opens the app's settings.
    */
   clipboardReadText: { title: string; message: string; settings: string; ok: string };
-  /** Android: what the toolbar calls Open Link, which a Selection made on a link offers. */
-  openLinkTitle?: string;
   /** Each change of where the Pane's Terminal Session is, starting with the first. */
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
   /**
@@ -132,7 +130,7 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   onUnsent?: () => void;
   /** Whether the pasteboard has text to paste, once shown and each time that changes. */
   onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
-  /** A link to `url`, a web address, to open: tapped on iOS, or Open Link on Android. */
+  /** A tap on a link to `url`, a web address, to open. */
   onOpenLink?: (event: NativeSyntheticEvent<{ url: string }>) => void;
   /** Android: each change of Terminal Find, from `find` until it ends, as by Back. */
   onFind?: (event: NativeSyntheticEvent<TerminalFind>) => void;

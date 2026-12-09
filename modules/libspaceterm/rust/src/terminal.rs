@@ -428,15 +428,9 @@ impl PaneTerminal {
         kept
     }
 
-    /// The web address cell `column` of line `line` links to, as Open Link opens on Desktop: a
-    /// program's hyperlink or an address in the text. `None` where the screen carries no link.
-    pub fn link(&self, line: u64, column: u16) -> Option<String> {
-        let window = self.shared.lock().window.clone()?;
-        window.link(line, column)
-    }
-
-    /// The web link a tap on cell `column` of line `line` opens, with all the cells it covers.
-    /// `None` where the screen carries no link there.
+    /// The web link a tap on cell `column` of line `line` opens, as Open Link does on Desktop: a
+    /// program's hyperlink or an address in the text, with all the cells it covers. `None` where
+    /// the screen carries no link there.
     pub fn link_at(&self, line: u64, column: u16) -> Option<TerminalLink> {
         let window = self.shared.lock().window.clone()?;
         window.link_at(line, column)

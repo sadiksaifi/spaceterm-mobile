@@ -19,8 +19,8 @@ import uniffi.spaceterm_mobile.TerminalLine
 
 /**
  * Draws one of a terminal's lines onto a canvas whose origin is the line's top-left, as both the
- * live terminal and a Pane's snapshot draw theirs: backgrounds, Find's matches, underlines and
- * overlines, text, then strikethroughs, each in its cells. Lengths are in pixels.
+ * live terminal and a Pane's snapshot draw theirs: backgrounds, Find's matches, underlines with
+ * the links' and overlines, text, then strikethroughs, each in its cells. Lengths are in pixels.
  */
 class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   /** Where the first column starts. */
@@ -113,12 +113,12 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   /** Hidden in the blink's other half, as Desktop hides them. */
   private fun shows(blinking: Boolean) = !blinking || blinkVisible
 
-  /** The line's underlines and overlines, or with `over` its strikethroughs. */
+  /** The line's underlines, its links' among them, and overlines, or with `over` its strikethroughs. */
   private fun drawLines(line: TerminalLine, over: Boolean, canvas: Canvas) {
     val thickness = thickness
     // Low enough to clear the text, with room for a double or curly underline in the row.
     val underline = min(baseline + thickness, height - thickness * 3)
-    for (drawn in line.lines) {
+    for (drawn in if (over) line.lines else line.lines + line.links) {
       if ((drawn.kind == LineKind.STRIKETHROUGH) != over || !shows(drawn.blinking)) continue
       val cells = span(drawn.start.toInt(), drawn.len.toInt(), RectF())
       fill.color = argb(drawn.color)

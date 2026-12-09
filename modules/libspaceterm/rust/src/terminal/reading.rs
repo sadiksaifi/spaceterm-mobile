@@ -144,15 +144,6 @@ pub(crate) struct Window {
 }
 
 impl Window {
-    /// The web address cell `column` of line `line` links to, if any.
-    pub(crate) fn link(&self, line: u64, column: u16) -> Option<String> {
-        let row = self
-            .rows
-            .get(usize::try_from(line.checked_sub(self.first)?).ok()?)?;
-        let link = row.get(usize::from(column))?.hyperlink.as_deref()?;
-        links::address(link).map(str::to_owned)
-    }
-
     /// The web link on cell `column` of line `line`, with the cells around it that carry the same
     /// link, on through the rows it wraps onto that this window holds.
     pub(crate) fn link_at(&self, line: u64, column: u16) -> Option<links::TerminalLink> {

@@ -51,7 +51,6 @@ export const text = {
         : matches === 1
           ? "1 match"
           : `${matches} matches`,
-  openLink: cased("Open Link", "Open link"),
   /** What VoiceOver says of the work a Tab's program reports, in SpaceTerm Desktop's words. */
   progress: (progress: PaneProgress) =>
     progress.kind === "indeterminate"

@@ -9,6 +9,7 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sign
 import uniffi.spaceterm_mobile.PointerPhase
+import uniffi.spaceterm_mobile.TerminalLink
 
 /**
  * Sorts the touches on a terminal. Once a finger moves past the system's touch slop, a vertical
@@ -17,9 +18,11 @@ import uniffi.spaceterm_mobile.PointerPhase
  * finger came down, and a tap as a click. A touch and hold that stays put selects text, and so do
  * a double and a triple tap while taps are not the program's; a touch on a Selection's handle
  * drags it. A touch that lands while the view glides, or while rows coast, stops them and taps
- * nothing; one while there is a Selection or its toolbar only clears them. Other touches are left
- * to the views under it, so a plain tap still raises the keyboard. Touches that start at the
- * screen's edges are the system's, for Back.
+ * nothing; one while there is a Selection or its toolbar only clears them. A tap on a web link opens
+ * it, the whole link shown pressed while the finger is on it, whatever the program tracks; the
+ * finger moving or holding lets the link go, so the touch scrolls or selects as anywhere else.
+ * Other touches are left to the views under it, so a plain tap still raises the keyboard. Touches
+ * that start at the screen's edges are the system's, for Back.
  */
 class TerminalTouch(
   context: Context,
@@ -36,6 +39,10 @@ class TerminalTouch(
   var onTouch: (() -> Unit)? = null
   /** Told as the terminal takes a touch it left to the views under it so far, as a hold does. */
   var onTake: (() -> Unit)? = null
+  /** The web link under `x`, `y`, in the terminal's coordinates, if any. */
+  var linkAt: (Float, Float) -> TerminalLink? = { _, _ -> null }
+  /** Told of the link a tap opens. */
+  var onOpenLink: ((TerminalLink) -> Unit)? = null
 
   /**
    * Whether this touch stopped a glide or coasting rows, so it taps nothing: the terminal takes it
@@ -73,6 +80,8 @@ class TerminalTouch(
   private var clears = false
   /** Whether the keyboard was up as this touch came down, so a tap on the cursor offers Paste. */
   private var typing = false
+  /** The link this touch came down on, shown pressed until the finger lifts, moves or holds. */
+  private var link: TerminalLink? = null
   private val held = Runnable { held() }
   private val tappedCursor = Runnable { selection.offerPasteAtCursor() }
 
@@ -127,12 +136,20 @@ class TerminalTouch(
     }
     kind = if (glided && scroll.dragging) Kind.SCROLL else Kind.UNDECIDED
     owned = caught || clears
+    // A tap on a link opens it, rather than raising the keyboard or clicking for the program.
+    if (!owned) {
+      link = linkAt(downX, downY)?.also {
+        owned = true
+        selection.pressed = it
+      }
+    }
     if (!caught) host.postDelayed(held, ViewConfiguration.getLongPressTimeout().toLong())
   }
 
   /** A finger held in place: it selects the word under it, and the touch is the terminal's. */
   private fun held() {
     if (kind != Kind.UNDECIDED) return
+    releaseLink()
     kind = Kind.HOLD
     owned = true
     onTake?.invoke()
@@ -141,8 +158,9 @@ class TerminalTouch(
 
   /** Follows the finger at `index` from here on, as when the one followed lifts. */
   private fun follow(event: MotionEvent, index: Int) {
-    // A second finger is no touch and hold.
+    // A second finger is no touch and hold, nor a tap on a link.
     host.removeCallbacks(held)
+    releaseLink()
     if (index >= event.pointerCount) return
     pointer = event.getPointerId(index)
     lastX = event.getX(index)
@@ -167,6 +185,7 @@ class TerminalTouch(
       lastY = y
       if (max(abs(dx), abs(dy)) <= slop) return
       host.removeCallbacks(held)
+      releaseLink()
       decide(abs(dy) > abs(dx), x, y)
       // From the slop's edge, so the lines do not jump by it.
       if (kind == Kind.SCROLL || kind == Kind.SWIPE) lastY = downY + sign(dy) * slop
@@ -219,7 +238,10 @@ class TerminalTouch(
       }
       Kind.DRAG -> onPointer?.invoke(PointerPhase.RELEASE, x, y)
       Kind.HOLD, Kind.HANDLE -> selection.release(x, y, cancelled = false)
-      Kind.UNDECIDED -> if (!caught) tapped(event.eventTime, x, y)
+      Kind.UNDECIDED -> {
+        val link = link
+        if (link != null) onOpenLink?.invoke(link) else if (!caught) tapped(event.eventTime, x, y)
+      }
       Kind.OTHER -> Unit
     }
     finish()
@@ -259,7 +281,14 @@ class TerminalTouch(
     finish()
   }
 
+  private fun releaseLink() {
+    if (link == null) return
+    link = null
+    selection.pressed = null
+  }
+
   private fun finish() {
+    releaseLink()
     kind = Kind.UNDECIDED
     owned = false
     pointer = MotionEvent.INVALID_POINTER_ID

@@ -215,8 +215,13 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
   private let folder: URL?
   /** The picked file this app may read only while it asks, until the upload releases it. */
   private let scoped: URL?
+  /** Held while a read uses `handle`. */
   private let lock = NSLock()
+  /** Guards `released` alone, so a release never waits on a read the provider holds up. */
+  private let flag = NSLock()
   private var released = false
+
+  private var isReleased: Bool { flag.withLock { released } }
 
   private init(handle: FileHandle, folder: URL?, scoped: URL?) {
     self.handle = handle
@@ -230,7 +235,7 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
 
   func read(offset: UInt64, length: UInt32) throws -> Data {
     try lock.withLock {
-      guard !released else { throw AttachmentError.Unreadable }
+      guard !isReleased else { throw AttachmentError.Unreadable }
       do {
         try handle.seek(toOffset: offset)
         return try handle.read(upToCount: Int(length)) ?? Data()
@@ -242,7 +247,7 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
 
   func size() throws -> UInt64 {
     try lock.withLock {
-      guard !released else { throw AttachmentError.Unreadable }
+      guard !isReleased else { throw AttachmentError.Unreadable }
       do {
         return try handle.seekToEnd()
       } catch {
@@ -251,13 +256,21 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
     }
   }
 
-  /** The upload is done with the file: it closes, and its copy goes. */
+  /**
+   * The upload is done with the file: its copy goes at once, and it closes once a read under
+   * way returns, without holding up the caller.
+   */
   func release() {
-    lock.withLock {
-      guard !released else { return }
-      released = true
-      try? handle.close()
-      if let folder { try? FileManager.default.removeItem(at: folder) }
+    let first = flag.withLock {
+      defer { released = true }
+      return !released
+    }
+    guard first else { return }
+    if let folder { try? FileManager.default.removeItem(at: folder) }
+    // Captures what it closes rather than self, as this also runs from deinit.
+    let (lock, handle, scoped) = (self.lock, self.handle, self.scoped)
+    DispatchQueue.global(qos: .utility).async {
+      lock.withLock { try? handle.close() }
       scoped?.stopAccessingSecurityScopedResource()
     }
   }

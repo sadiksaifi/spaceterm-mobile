@@ -613,8 +613,28 @@ impl Uploads {
     }
 
     /// Dismiss: a failure Try Again cannot mend leaves, and the upload shows the rest, if any.
+    /// The rest of a pick with such a failure goes too, as its paths could never paste.
     pub(crate) fn dismiss(&self) {
-        self.lock().board.dismiss();
+        let dismissed = {
+            let mut state = self.lock();
+            let state = &mut *state;
+            let failed = state.board.unmendable();
+            let picks: Vec<u64> = state
+                .transfers
+                .iter()
+                .filter(|running| failed.contains(&running.id))
+                .map(|running| running.pick)
+                .collect();
+            let (dismissed, kept) = std::mem::take(&mut state.transfers)
+                .into_iter()
+                .partition::<Vec<_>, _>(|running| picks.contains(&running.pick));
+            state.transfers = kept;
+            let mut gone = failed;
+            gone.extend(dismissed.iter().map(|running| running.id));
+            state.board.forget(&gone);
+            dismissed
+        };
+        Self::release(dismissed);
         self.changed();
     }
 
@@ -741,7 +761,13 @@ impl Uploads {
                     }
                 },
                 TransferEvent::Failed(error) => match failure(error) {
-                    Some(failure) => state.board.failed(id, failure, true, now),
+                    Some((failure, retryable)) => {
+                        if !retryable {
+                            // Nothing reads them again, so the platform may let them go.
+                            state.transfers[index].files = Vec::new();
+                        }
+                        state.board.failed(id, failure, retryable, now)
+                    }
                     // The person cancelled it, and the upload left already.
                     None => drop(state.transfers.remove(index)),
                 },
@@ -1020,14 +1046,19 @@ fn refused(error: Error) -> UploadFailure {
 
 /// Why a transfer stopped, as far as the person can act on it. `None` when the person
 /// cancelled it.
-fn failure(error: TransferError) -> Option<UploadFailure> {
+/// What the upload shows for `error`, and whether Try Again could mend it; `None` for a cancel.
+fn failure(error: TransferError) -> Option<(UploadFailure, bool)> {
     Some(match error {
         TransferError::Cancelled => return None,
-        TransferError::Core(error) => refused(error),
-        TransferError::Source(_) => UploadFailure::Unreadable,
-        TransferError::Sink(_) => UploadFailure::Failed,
-        TransferError::Unsupported => UploadFailure::Unsupported,
-        TransferError::Disconnected | TransferError::Route(_) => UploadFailure::ConnectionLost,
+        // The file is no longer what was picked, so only a fresh pick reads it again.
+        TransferError::Source(Error::SourceChanged) => (UploadFailure::Unreadable, false),
+        TransferError::Core(error) => (refused(error), true),
+        TransferError::Source(_) => (UploadFailure::Unreadable, true),
+        TransferError::Sink(_) => (UploadFailure::Failed, true),
+        TransferError::Unsupported => (UploadFailure::Unsupported, true),
+        TransferError::Disconnected | TransferError::Route(_) => {
+            (UploadFailure::ConnectionLost, true)
+        }
     })
 }
 
@@ -1203,9 +1234,24 @@ impl Board {
 
     /// The failures Try Again cannot mend leave. The upload shows what remains, and leaves once
     /// nothing does.
-    fn dismiss(&mut self) {
+    /// The failed transfers Try Again cannot start over.
+    fn unmendable(&self) -> Vec<u64> {
         self.uploads
-            .retain(|upload| upload.retryable || !matches!(upload.phase, Phase::Failed(_)));
+            .iter()
+            .filter(|upload| !upload.retryable && matches!(upload.phase, Phase::Failed(_)))
+            .map(|upload| upload.id)
+            .collect()
+    }
+
+    /// Dismiss: the failures Try Again cannot mend leave.
+    #[cfg(test)]
+    fn dismiss(&mut self) {
+        self.forget(&self.unmendable());
+    }
+
+    /// Transfers `ids` leave, and the upload shows the rest, if any.
+    fn forget(&mut self, ids: &[u64]) {
+        self.uploads.retain(|upload| !ids.contains(&upload.id));
         let Some(timer) = &mut self.timer else {
             return;
         };
@@ -1272,7 +1318,7 @@ impl Board {
         let placed = self
             .uploads
             .iter()
-            .filter(|upload| upload.phase == Phase::Sending)
+            .filter(|upload| !matches!(upload.phase, Phase::Done | Phase::Failed(_)))
             .all(|upload| upload.placed);
         let fraction = if total == 0 {
             if sending && placed { 1.0 } else { 0.0 }
@@ -1498,6 +1544,62 @@ mod tests {
             (status.phase, status.total, status.fraction),
             (UploadPhase::Uploading, 0, 1.0)
         );
+        // Another pick, still preparing, has yet to send anything.
+        board.begin(2, Instant::now());
+        assert_eq!(board.status().unwrap().fraction, 0.0);
+    }
+
+    #[test]
+    fn a_file_that_changed_since_it_was_picked_is_not_tried_again() {
+        assert_eq!(
+            failure(TransferError::Source(Error::SourceChanged)),
+            Some((UploadFailure::Unreadable, false))
+        );
+        assert_eq!(
+            failure(TransferError::Source(Error::Unavailable)),
+            Some((UploadFailure::Unreadable, true))
+        );
+        assert_eq!(failure(TransferError::Cancelled), None);
+    }
+
+    #[test]
+    fn dismiss_lets_go_of_the_pick_a_failure_ended() {
+        let uploads = Uploads::new([0; 32], Box::new(|_| None));
+        let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let running = |id: u64, pick: u64| Running {
+            id,
+            pick,
+            session: [1; 32],
+            places: vec![0],
+            files: vec![File {
+                name: "a.txt".to_owned(),
+                size: 1,
+                held: Arc::new(Held::new(Arc::new(Counted(Arc::clone(&released))))),
+            }],
+            staged: vec![None],
+            finished: false,
+            attempt: 0,
+            transfer: None,
+        };
+        {
+            let now = Instant::now();
+            let mut state = uploads.lock();
+            state.transfers = vec![running(1, 1), running(2, 1), running(3, 3)];
+            for id in [1, 2, 3] {
+                state.board.begin(id, now);
+            }
+            state.board.failed(1, UploadFailure::Unreadable, false, now);
+        }
+        uploads.dismiss();
+        let left: Vec<u64> = uploads.lock().transfers.iter().map(|r| r.id).collect();
+        assert_eq!(left, [3], "the rest of the failed pick could never paste");
+        for _ in 0..50 {
+            if released.load(std::sync::atomic::Ordering::SeqCst) == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]

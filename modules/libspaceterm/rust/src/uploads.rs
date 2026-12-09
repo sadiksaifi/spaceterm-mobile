@@ -5,7 +5,7 @@
 //!   transfer stages its files side by side. A Pane may run several at once, and they show as
 //!   one upload.
 //! - Once every transfer of a pick placed its files, the pick pastes all its staged paths, quoted
-//!   for a POSIX shell, in the order picked and separated by spaces. A paste waits while the
+//!   for a POSIX shell, in the order picked, each followed by a space. A paste waits while the
 //!   terminal is not live. While a transfer of the pick failed, nothing is pasted until Try
 //!   Again places it.
 //! - The upload shows once work has run for [`SHOW_AFTER`], so a quick one never shows, and at
@@ -546,8 +546,8 @@ fn batches(names: &[&str]) -> Vec<Vec<usize>> {
     batches.into_iter().map(|(_, batch)| batch).collect()
 }
 
-/// Paths on the Machine quoted for a POSIX shell and separated by spaces. `None` unless each is
-/// absolute and free of NUL.
+/// Paths on the Machine quoted for a POSIX shell, each followed by a space, so what is typed or
+/// attached next stays a word of its own. `None` unless each is absolute and free of NUL.
 fn remote_paths(paths: &[&str]) -> Option<String> {
     if paths.is_empty()
         || !paths
@@ -558,9 +558,9 @@ fn remote_paths(paths: &[&str]) -> Option<String> {
     }
     let words = paths
         .iter()
-        .map(|path| format!("'{}'", path.replace('\'', "'\"'\"'")))
-        .collect::<Vec<_>>();
-    Some(words.join(" "))
+        .map(|path| format!("'{}' ", path.replace('\'', "'\"'\"'")))
+        .collect::<String>();
+    Some(words)
 }
 
 fn refused(error: Error) -> UploadFailure {
@@ -1001,7 +1001,7 @@ mod tests {
     fn staged_paths_paste_quoted_for_a_shell() {
         assert_eq!(
             remote_paths(&["/u/a b.png", "/u/it's.txt"]).as_deref(),
-            Some(r#"'/u/a b.png' '/u/it'"'"'s.txt'"#)
+            Some(r#"'/u/a b.png' '/u/it'"'"'s.txt' "#)
         );
         assert_eq!(remote_paths(&["relative"]), None);
         assert_eq!(remote_paths(&[]), None);

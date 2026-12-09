@@ -583,18 +583,21 @@ impl Uploads {
     /// files. A transfer cancelled while its Machine is not connected stops at once all the same,
     /// as on Desktop: SpaceTerm Core keeps what it sent until its own sweep.
     fn release(cancelled: Vec<Running>) {
-        Self::let_go(&cancelled);
+        Self::let_go(
+            cancelled
+                .iter()
+                .flat_map(|running| &running.files)
+                .cloned()
+                .collect(),
+        );
         drop(cancelled);
     }
 
-    /// Releases the picked files of `cancelled` once their transfers let go of them, or after
+    /// Releases the picked `files` once their transfers let go of them, or after
     /// [`RELEASE_AFTER`] even if they have not, as a read the platform's provider holds up
     /// would keep them. Nothing reads them for those transfers after.
-    fn let_go(cancelled: &[Running]) {
-        let held: Vec<Arc<Held>> = cancelled
-            .iter()
-            .flat_map(|running| running.files.iter().map(|file| Arc::clone(&file.held)))
-            .collect();
+    fn let_go(files: Vec<File>) {
+        let held: Vec<Arc<Held>> = files.into_iter().map(|file| file.held).collect();
         if held.is_empty() {
             return;
         }
@@ -700,6 +703,7 @@ impl Uploads {
         let now = Instant::now();
         let mut ready = None;
         let mut abandoned = Vec::new();
+        let mut unread = Vec::new();
         {
             let mut state = self.lock();
             let state = &mut *state;
@@ -765,8 +769,9 @@ impl Uploads {
                     Some((failure, retryable)) => {
                         state.board.failed(id, failure, retryable, now);
                         if !retryable {
-                            // Nothing reads them again, so the platform may let them go.
-                            state.transfers[index].files = Vec::new();
+                            // Nothing reads them again, so the platform may let them go, even
+                            // while a read the transfer started is still held up.
+                            unread = std::mem::take(&mut state.transfers[index].files);
                             // The pick can never paste, so the rest of it goes too, and Try
                             // Again does not send it again.
                             let pick = state.transfers[index].pick;
@@ -784,6 +789,7 @@ impl Uploads {
                 },
             }
         }
+        Self::let_go(unread);
         Self::release(abandoned);
         if let Some(terminal) = ready {
             (terminal.ready)();
@@ -1614,7 +1620,8 @@ mod tests {
     }
 
     fn wait_for(released: &AtomicUsize, count: usize) {
-        for _ in 0..50 {
+        let until = Instant::now() + RELEASE_AFTER + Duration::from_secs(1);
+        while Instant::now() < until {
             if released.load(Ordering::SeqCst) == count {
                 break;
             }
@@ -1640,6 +1647,8 @@ mod tests {
                 .board
                 .failed(2, UploadFailure::InsufficientSpace, true, now);
         }
+        // A read of the failed transfer the provider holds up keeps its file.
+        let stalled = Arc::clone(&uploads.lock().transfers[0].files[0].held);
         uploads.event(
             1,
             0,
@@ -1652,6 +1661,7 @@ mod tests {
         assert!(!state.board.status().unwrap().retryable);
         drop(state);
         wait_for(&released, 2);
+        drop(stalled);
     }
 
     #[test]

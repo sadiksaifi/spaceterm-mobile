@@ -76,19 +76,17 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     let pick = self.pick
     // Cancel reaches it from here, however long the files take.
     pick.selected()
-    let reads = Reads(pick)
+    let reads = Reads(pick, count: urls.count)
     // A file in iCloud Drive downloads before it opens, which waits off the main thread.
     DispatchQueue.global(qos: .userInitiated).async {
-      var files: [Attachment] = []
-      for url in urls {
+      for (place, url) in urls.enumerated() {
         let coordinator = NSFileCoordinator()
         guard reads.add({ coordinator.cancel() }) else { break }
-        if let file = FileAttachment.open(url, coordinator: coordinator) { files.append(file) }
+        if let file = FileAttachment.open(url, coordinator: coordinator) {
+          reads.put(file, at: place)
+        }
       }
-      DispatchQueue.main.async {
-        reads.finish()
-        pick.attach(files: files, unreadable: files.count < urls.count)
-      }
+      DispatchQueue.main.async { reads.deliver() }
     }
   }
 
@@ -99,8 +97,7 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
     guard !results.isEmpty else { return }
     // Cancel reaches it from here, however long the photos take.
     pick.selected()
-    let picked = Picked(count: results.count)
-    let reads = Reads(pick)
+    let reads = Reads(pick, count: results.count)
     let group = DispatchGroup()
     for (place, result) in results.enumerated() {
       let provider = result.itemProvider
@@ -114,14 +111,11 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
           ? UTType(type)?.preferredFilenameExtension ?? "" : url.pathExtension
         let stem = provider.suggestedName ?? url.deletingPathExtension().lastPathComponent
         let name = ext.isEmpty ? stem : "\(stem).\(ext)"
-        picked.put(FileAttachment.copy(url, name: name), at: place)
+        if let file = FileAttachment.copy(url, name: name) { reads.put(file, at: place) }
       }
       _ = reads.add { load.cancel() }
     }
-    group.notify(queue: .main) {
-      reads.finish()
-      pick.attach(files: picked.all, unreadable: picked.missing)
-    }
+    group.notify(queue: .main) { reads.deliver() }
   }
 
   /**
@@ -138,19 +132,23 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
 }
 
 /**
- * The reads of a pick's files, which stop once Cancel ends the pick: it is asked a few times a
- * second until they finish. What was read by then goes to `attach`, which lets it go.
+ * The reads of one pick's `count` files, kept in the order picked as they finish in any order.
+ * Once Cancel ends the pick, which it is asked a few times a second, they stop, and what was read
+ * goes to `attach` at once, which lets it go, without waiting for a read the provider holds up.
+ * What is read after that is let go as it comes. `attach` hears once.
  */
 private final class Reads: @unchecked Sendable {
   private let pick: AttachmentPick
   private let lock = NSLock()
   private var stops: [() -> Void] = []
   private var stopped = false
-  private var finished = false
+  private var items: [Attachment?]
+  private var delivered = false
 
   @MainActor
-  init(_ pick: AttachmentPick) {
+  init(_ pick: AttachmentPick, count: Int) {
     self.pick = pick
+    items = Array(repeating: nil, count: count)
     watch()
   }
 
@@ -167,45 +165,42 @@ private final class Reads: @unchecked Sendable {
     return added
   }
 
-  /** Every read finished: Cancel stops nothing more. */
-  func finish() {
-    lock.withLock {
-      finished = true
-      stops = []
+  /** The file read for `place`, let go at once if `attach` heard already. */
+  func put(_ item: Attachment, at place: Int) {
+    let late = lock.withLock {
+      if !delivered { items[place] = item }
+      return delivered
     }
+    if late { item.file.release() }
+  }
+
+  /** Hands `attach` what was read, once: Cancel stops nothing more. */
+  @MainActor
+  func deliver() {
+    let read: [Attachment?]? = lock.withLock {
+      guard !delivered else { return nil }
+      delivered = true
+      stops = []
+      return items
+    }
+    guard let read else { return }
+    let files = read.compactMap { $0 }
+    pick.attach(files: files, unreadable: files.count < read.count)
   }
 
   @MainActor
   private func watch() {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [self] in
-      guard !lock.withLock({ finished }) else { return }
+      guard !lock.withLock({ delivered }) else { return }
       guard pick.cancelled() else { return watch() }
       let stops = lock.withLock {
         stopped = true
         return self.stops
       }
       stops.forEach { $0() }
+      deliver()
     }
   }
-}
-
-/** The photos and videos loaded so far, in the order picked, as their loads finish in any order. */
-private final class Picked: @unchecked Sendable {
-  private let lock = NSLock()
-  private var items: [Attachment?]
-
-  init(count: Int) {
-    items = Array(repeating: nil, count: count)
-  }
-
-  func put(_ item: Attachment?, at place: Int) {
-    lock.withLock { items[place] = item }
-  }
-
-  var all: [Attachment] { lock.withLock { items.compactMap { $0 } } }
-
-  /** Whether any could not be loaded. */
-  var missing: Bool { lock.withLock { items.contains { $0 == nil } } }
 }
 
 /** A picked file this app holds a copy of, read where the upload asks. */

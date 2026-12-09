@@ -261,8 +261,8 @@ final class TerminalView: ExpoView {
     }
     // The pick binds to the Pane and Session as the picker opens, not as the files arrive.
     input.onPick = { [weak self] in
-      guard let self, let pick = terminal?.pick(claim: canvas.screen?.claim) else { return nil }
-      return { files, unreadable in pick.attach(files: files, unreadable: unreadable) }
+      guard let self else { return nil }
+      return terminal?.pick(claim: canvas.screen?.claim)
     }
     input.onFocus = { [weak self] focused in
       guard let self else { return }

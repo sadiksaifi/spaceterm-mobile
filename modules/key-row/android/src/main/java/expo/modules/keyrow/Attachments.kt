@@ -20,6 +20,7 @@ import java.util.concurrent.Executors
 import uniffi.spaceterm_mobile.Attachment
 import uniffi.spaceterm_mobile.AttachmentException
 import uniffi.spaceterm_mobile.AttachmentFile
+import uniffi.spaceterm_mobile.AttachmentPick
 
 /** The words of the key row's Attach button and its menu. */
 data class AttachText(val attach: String = "", val chooseFiles: String = "", val photoLibrary: String = "")
@@ -40,7 +41,8 @@ enum class AttachmentSource { FILES, PHOTOS }
  * another Pane by then, and is dropped unread.
  */
 object AttachmentPicker {
-  private val reader = Executors.newSingleThreadExecutor { Thread(it, "SpaceTerm attachments") }
+  // One thread for each pick being read, so one a slow provider holds up keeps no other waiting.
+  private val reader = Executors.newCachedThreadPool { Thread(it, "SpaceTerm attachments") }
   private val main = Handler(Looper.getMainLooper())
   private val files = ActivityResultContracts.OpenMultipleDocuments()
   private val photos = ActivityResultContracts.PickMultipleVisualMedia()
@@ -54,23 +56,21 @@ object AttachmentPicker {
   private var picks = 0
 
   /**
-   * Shows the picker for `source` over `activity`. `closed` hears as it closes, then `done` hears
-   * what was picked, if anything, and whether any of it could not be read.
+   * Shows the picker for `source` over `activity`. `closed` hears as it closes. `pick` hears that
+   * the person picked something as the picker returns it, then gets the files once they are read,
+   * with whether any could not be; it hears nothing when the person cancelled.
    */
-  fun pick(
-    activity: Activity,
-    source: AttachmentSource,
-    closed: () -> Unit,
-    done: (List<Attachment>, Boolean) -> Unit
-  ) {
+  fun pick(activity: Activity, source: AttachmentSource, closed: () -> Unit, pick: AttachmentPick) {
     // The application's, not the activity's, which may be gone by the time the result comes.
     val app = activity.applicationContext
     val picked = { uris: List<Uri> ->
       closed()
       if (uris.isNotEmpty()) {
+        // Cancel reaches it from here, however long the provider takes.
+        pick.selected()
         reader.execute {
-          val attachments = uris.mapNotNull { open(app.contentResolver, it, app.cacheDir) }
-          main.post { done(attachments, attachments.size < uris.size) }
+          val attachments = uris.mapNotNull { open(app.contentResolver, it, copies(app.cacheDir)) }
+          main.post { pick.attach(attachments, attachments.size < uris.size) }
         }
       }
     }
@@ -105,8 +105,29 @@ object AttachmentPicker {
   private const val FIRST_REQUEST = 0x5370
   private const val REQUESTS = 256
 
-  /** The picked file at `uri`, read in place, or from a copy where it cannot be read at an offset. */
-  private fun open(resolver: ContentResolver, uri: Uri, cache: File): Attachment? {
+  /** This process's folder for copies, under the app's cache. */
+  private val own = UUID.randomUUID().toString()
+  private var swept = false
+
+  private fun copies(cache: File) = File(cache, "Attachments/$own")
+
+  /**
+   * Clears the copies an earlier process left, as one stopped mid-upload, once in this process.
+   * Call it on the main thread.
+   */
+  fun sweep(cache: File) {
+    if (swept) return
+    swept = true
+    reader.execute {
+      File(cache, "Attachments").listFiles()?.filter { it.name != own }?.forEach { it.deleteRecursively() }
+    }
+  }
+
+  /**
+   * The picked file at `uri`, read in place, or from a copy in a folder of its own under `copies`
+   * where it cannot be read at an offset.
+   */
+  private fun open(resolver: ContentResolver, uri: Uri, copies: File): Attachment? {
     var name: String? = null
     try {
       resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
@@ -126,7 +147,7 @@ object AttachmentPicker {
     }
     descriptor?.close()
     // A stream is copied so it can be read at any offset, and its size is what was copied.
-    val folder = File(cache, "Attachments/${UUID.randomUUID()}")
+    val folder = File(copies, UUID.randomUUID().toString())
     return try {
       folder.mkdirs()
       val copy = File(folder, "file")

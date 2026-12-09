@@ -32,7 +32,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
-import uniffi.spaceterm_mobile.Attachment
+import uniffi.spaceterm_mobile.AttachmentPick
 import uniffi.spaceterm_mobile.Key
 import uniffi.spaceterm_mobile.KeyInput
 import uniffi.spaceterm_mobile.Latch
@@ -55,10 +55,10 @@ class KeyInputView(context: Context) : View(context), RowActions {
   var onTyped: ((Typed) -> Unit)? = null
 
   /**
-   * Asked as the key row's Attach button opens a picker: where the files picked go, together, in
-   * the order picked, with whether any picked with them could not be read. `null` opens none.
+   * Asked as the key row's Attach button opens a picker: the pick the files picked go to,
+   * together. `null` opens none.
    */
-  var onPick: (() -> ((List<Attachment>, Boolean) -> Unit)?)? = null
+  var onPick: (() -> AttachmentPick?)? = null
 
   /** The activity the view shows in, which shows the pickers for Attach. */
   var activity: () -> Activity? = { null }
@@ -165,6 +165,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) defaultFocusHighlightEnabled = false
     setOnClickListener { if (active && takesTap()) showKeyboard() }
     ViewCompat.setWindowInsetsAnimationCallback(this, KeyboardSlide())
+    AttachmentPicker.sweep(context.cacheDir)
   }
 
   // A button TalkBack activates, as a tap raises the keyboard.
@@ -520,7 +521,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
       activity,
       source,
       closed = { if (typing && isAttachedToWindow) showKeyboard() },
-      done = attach
+      pick = attach
     )
   }
 

@@ -177,6 +177,12 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                       onGetDesktop: () => {},
                     }}
                     bottom={bottom + BAR_HEIGHT}
+                    // The Machine's state covers the upload's own controls, so it offers its Cancel.
+                    extra={
+                      terminal?.cancelUpload
+                        ? { label: text.upload.cancel, onPress: terminal.cancelUpload }
+                        : null
+                    }
                   />
                 )}
               </Box>

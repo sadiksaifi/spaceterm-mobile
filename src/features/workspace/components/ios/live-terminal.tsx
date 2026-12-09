@@ -2,7 +2,7 @@ import { Host } from "@expo/ui";
 import { ProgressView } from "@expo/ui/swift-ui";
 import { accessibilityLabel, controlSize, padding } from "@expo/ui/swift-ui/modifiers";
 import { openBrowserAsync } from "expo-web-browser";
-import { use, useRef, useState } from "react";
+import { use, useRef } from "react";
 import { StyleSheet, View } from "react-native";
 
 import { Centered, StateActions } from "@/features/home/components/ios/states/layout";
@@ -50,8 +50,6 @@ export function LiveTerminal({
   const top = use(HeaderInset);
   const terminal = useRef<TerminalHandle>(null);
   const cover = useTerminalCover(paneId);
-  // The cover hides the upload's own controls, so it offers its Cancel.
-  const [uploading, setUploading] = useState(false);
   const controls = useMenuControls(paneId, terminal);
   return (
     <>
@@ -87,7 +85,7 @@ export function LiveTerminal({
           controls.onState(event);
         }}
         onUnsent={cover.onUnsent}
-        onUpload={({ nativeEvent }) => setUploading(nativeEvent.uploading)}
+        onUpload={controls.onUpload}
         onPasteboard={controls.onPasteboard}
       />
       {cover.shown !== null && (
@@ -102,7 +100,8 @@ export function LiveTerminal({
                 : () => void terminal.current?.start()
           }
           onClosePane={cover.shown.kind === "connecting" ? null : onClosePane}
-          onCancelUpload={uploading ? () => void terminal.current?.cancelUpload() : null}
+          // The cover hides the upload's own controls, so it offers its Cancel.
+          onCancelUpload={controls.cancelUpload}
         />
       )}
     </>

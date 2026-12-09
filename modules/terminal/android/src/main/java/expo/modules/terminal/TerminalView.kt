@@ -263,9 +263,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     input.onAttachMenu = { syncBack() }
     // The pick binds to the Pane and Session as the picker opens, not as the files arrive: this
     // view may be gone by then.
-    input.onPick = {
-      terminal?.pick(canvas.screen?.claim)?.let { pick -> { files, unreadable -> pick.attach(files, unreadable) } }
-    }
+    input.onPick = { terminal?.pick(canvas.screen?.claim) }
     upload.onCancel = { terminal?.cancelUpload() }
     upload.onDismiss = { terminal?.dismissUpload() }
     upload.onRetry = { terminal?.retryUpload() }

@@ -33,6 +33,7 @@ use crate::record_file::{publish_private, read_private};
 use crate::uploads::{AttachmentPick, Terminal as UploadsShown, UploadStatus, Uploads};
 use spaceterm_client::DirectConnections;
 use spaceterm_client::DirectRouteId;
+use spaceterm_client::PairedMachine;
 use spaceterm_client::attachments::Attachment;
 use spaceterm_client::connection::link::{
     ChannelEvent, ChannelHandle, ChannelSink, CoreLink, Health, RequestError,
@@ -709,8 +710,17 @@ pub(crate) fn uploads(
     let connections = connections.clone();
     Uploads::new(
         pane,
-        Box::new(move |policy| Some(connections.core(&route)?.transfers(policy))),
+        Box::new(move |policy| {
+            let core = connections.core(&route)?;
+            Some((core.transfers(policy), connection(&core)))
+        }),
     )
+}
+
+/// The identity of the connection `core` reaches its Machine through, which Disconnect and
+/// Connect replace. It stays unique while anything holds the connection.
+pub(crate) fn connection(core: &PairedMachine) -> usize {
+    Arc::as_ptr(core.work()) as usize
 }
 
 /// How `this` terminal shows its Pane's uploads: its worker pastes their paths, and it tells its

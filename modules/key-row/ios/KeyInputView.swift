@@ -10,9 +10,9 @@ import UIKit
 public final class KeyInputView: UIView, UITextInput {
   /** What each key typed, for the terminal to send. */
   public var onTyped: ((Typed) -> Void)?
-  /** Asked as the key row's Attach button opens a picker: where the files picked go, together,
-   * in the order picked, with whether any picked with them could not be read. `nil` opens none. */
-  public var onPick: (() -> (([Attachment], Bool) -> Void)?)?
+  /** Asked as the key row's Attach button opens a picker: the pick the files picked go to,
+   * together. `nil` opens none. */
+  public var onPick: (() -> AttachmentPick?)?
   /** The words of the key row's Attach button and its menu. */
   public var attachText = AttachText() {
     didSet { row.attachText = attachText }
@@ -72,6 +72,7 @@ public final class KeyInputView: UIView, UITextInput {
     // One element VoiceOver can find and activate, as a tap raises the keyboard.
     isAccessibilityElement = true
     accessibilityTraits = .button
+    FileAttachment.sweep()
   }
 
   required init?(coder: NSCoder) {
@@ -92,7 +93,7 @@ public final class KeyInputView: UIView, UITextInput {
         guard let self, typing, active, window != nil else { return }
         raise()
       },
-      picked: attach)
+      pick: attach)
     presenter.present(picker.controller(for: source), animated: true)
   }
 

@@ -27,18 +27,19 @@ enum AttachmentSource {
  * at a time. Photos come as they are stored, not converted, in the order picked, each a private
  * copy until its upload lets it go. Files are read where they are, in the order the Files browser
  * gives, which says nothing of the order they were picked in: its copies of files that share a
- * name would share a place. `closed` hears as the picker closes. `picked`
- * hears once the files are ready, which for photos still downloading from iCloud is later, with
- * whether any could not be read; it hears nothing when the person cancelled.
+ * name would share a place. `closed` hears as the picker closes. `pick` hears that the person
+ * picked something as the picker returns it, then gets the files once they are ready, which for
+ * photos still downloading from iCloud is later, with whether any could not be read; it hears
+ * nothing when the person cancelled.
  */
 @MainActor
 final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewControllerDelegate {
   private let closed: () -> Void
-  private let picked: ([Attachment], Bool) -> Void
+  private let pick: AttachmentPick
 
-  init(closed: @escaping () -> Void, picked: @escaping ([Attachment], Bool) -> Void) {
+  init(closed: @escaping () -> Void, pick: AttachmentPick) {
     self.closed = closed
-    self.picked = picked
+    self.pick = pick
   }
 
   /** The picker for `source`, to present. It holds this picker until it finishes. */
@@ -72,19 +73,23 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
     closed()
     guard !urls.isEmpty else { return }
-    let done = picked
+    let pick = self.pick
+    // Cancel reaches it from here, however long the files take.
+    pick.selected()
     // A file in iCloud Drive downloads before it opens, which waits off the main thread.
     DispatchQueue.global(qos: .userInitiated).async {
       let files = urls.compactMap { FileAttachment.open($0) }
-      DispatchQueue.main.async { done(files, files.count < urls.count) }
+      DispatchQueue.main.async { pick.attach(files: files, unreadable: files.count < urls.count) }
     }
   }
 
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
     let closed = self.closed
     picker.dismiss(animated: true) { closed() }
-    let done = self.picked
+    let pick = self.pick
     guard !results.isEmpty else { return }
+    // Cancel reaches it from here, however long the photos take.
+    pick.selected()
     let picked = Picked(count: results.count)
     let group = DispatchGroup()
     for (place, result) in results.enumerated() {
@@ -102,7 +107,7 @@ final class AttachmentPicker: NSObject, UIDocumentPickerDelegate, PHPickerViewCo
         picked.put(FileAttachment.copy(url, name: name), at: place)
       }
     }
-    group.notify(queue: .main) { done(picked.all, picked.missing) }
+    group.notify(queue: .main) { pick.attach(files: picked.all, unreadable: picked.missing) }
   }
 
   /**
@@ -204,11 +209,32 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
     return attachment
   }
 
+  /**
+   * The folder this process copies into. The copies an earlier process left, as one that was
+   * force-quit mid-upload, go once this is first read.
+   */
+  private static let copies: URL = {
+    let parent = FileManager.default.temporaryDirectory
+      .appendingPathComponent("Attachments", isDirectory: true)
+    let own = UUID().uuidString
+    DispatchQueue.global(qos: .utility).async {
+      let left = (try? FileManager.default.contentsOfDirectory(
+        at: parent, includingPropertiesForKeys: nil)) ?? []
+      for folder in left where folder.lastPathComponent != own {
+        try? FileManager.default.removeItem(at: folder)
+      }
+    }
+    return parent.appendingPathComponent(own, isDirectory: true)
+  }()
+
+  /** Clears the copies an earlier process left. */
+  static func sweep() {
+    _ = copies
+  }
+
   /** Copies `url` into a private folder of its own, under `name`. */
   static func copy(_ url: URL, name: String) -> Attachment? {
-    let folder = FileManager.default.temporaryDirectory
-      .appendingPathComponent("Attachments", isDirectory: true)
-      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let folder = copies.appendingPathComponent(UUID().uuidString, isDirectory: true)
     let copy = folder.appendingPathComponent(name.replacingOccurrences(of: "/", with: "_"))
     do {
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

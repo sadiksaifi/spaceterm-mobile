@@ -151,6 +151,7 @@ describe("moreMenu", () => {
       paste: vi.fn(),
       find: vi.fn(),
       finding: null,
+      cancelUpload: null,
     });
     const shown = session(tab("a"));
     const ready = controls(true, true);

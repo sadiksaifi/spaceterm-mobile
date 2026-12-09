@@ -18,10 +18,13 @@ export function Unreachable({
   view,
   actions,
   bottom,
+  extra = null,
 }: {
   view: Extract<HomeView, { kind: "unreachable" }>;
   actions: HomeActions;
   bottom: number;
+  /** One more action, as the Cancel of an upload this state covers. */
+  extra?: { label: string; onPress: () => void } | null;
 }) {
   const { title, body } = unreachableText(view.state, view.machine?.name ?? null);
   const reconnecting = view.state === "reconnecting";
@@ -46,6 +49,11 @@ export function Unreachable({
         <TextButton onClick={machineSettings.onPress} enabled={!!machineSettings.onPress}>
           <Text>{text.machineSettings}</Text>
         </TextButton>
+        {extra !== null && (
+          <TextButton onClick={extra.onPress}>
+            <Text>{extra.label}</Text>
+          </TextButton>
+        )}
       </StateActions>
     </Centered>
   );

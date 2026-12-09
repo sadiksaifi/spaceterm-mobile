@@ -34,7 +34,6 @@ class TerminalModule : Module() {
       Prop("pasteTooLargeText") { view: TerminalView, text: PasteTooLargeText -> view.pasteTooLargeText = text }
       Prop("copyTooLargeText") { view: TerminalView, text: CopyTooLargeText -> view.copyTooLargeText = text }
       Prop("copyFailedText") { view: TerminalView, text: CopyFailedText -> view.copyFailedText = text }
-      Prop("openLinkTitle") { view: TerminalView, title: String -> view.openLinkTitle = title }
 
       Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onFind", "onTakesBack")
 

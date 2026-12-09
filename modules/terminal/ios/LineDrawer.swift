@@ -4,8 +4,8 @@ import UIKit
 
 /**
  * Draws one of a terminal's lines into a context whose origin is the line's top-left, as both the
- * live terminal and a Pane's snapshot draw theirs: backgrounds, Find's matches, underlines and
- * overlines, text, then strikethroughs, each in its cells.
+ * live terminal and a Pane's snapshot draw theirs: backgrounds, Find's matches, underlines with
+ * the links' and overlines, text, then strikethroughs, each in its cells.
  */
 struct LineDrawer {
   let metrics: CellMetrics
@@ -97,12 +97,13 @@ struct LineDrawer {
     !blinking || blinkVisible
   }
 
-  /** The line's underlines and overlines, or with `over` its strikethroughs. */
+  /** The line's underlines, its links' among them, and overlines, or with `over` its strikethroughs. */
   private func drawLines(_ line: TerminalLine, over: Bool, in context: CGContext) {
     let thickness = thickness
     // Low enough to clear the text, with room for a double or curly underline in the row.
     let underline = min(baseline + thickness, height - thickness * 3)
-    for drawn in line.lines where (drawn.kind == .strikethrough) == over && shows(drawn.blinking) {
+    let lines = over ? line.lines : line.lines + line.links
+    for drawn in lines where (drawn.kind == .strikethrough) == over && shows(drawn.blinking) {
       let rect = span(drawn.start, drawn.len)
       context.setFillColor(cgColor(drawn.color))
       // Desktop's styles, in its proportions to the line's thickness.

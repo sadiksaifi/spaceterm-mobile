@@ -5,6 +5,17 @@ use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::protocol::limits::MAX_LINK_BYTES;
 use std::sync::Arc;
 
+/// A web address a tap opens, and the cells it covers from its first to its last, both included,
+/// across the rows it wraps onto.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalLink {
+    pub address: String,
+    pub start_line: u64,
+    pub start_column: u16,
+    pub end_line: u64,
+    pub end_column: u16,
+}
+
 /// `link` as a cell keeps it: a web address Desktop would open, or `None`.
 pub(crate) fn resolve(link: &Hyperlink) -> Option<Arc<Hyperlink>> {
     let Hyperlink::Url(value) = link else {

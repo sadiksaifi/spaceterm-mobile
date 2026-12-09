@@ -18,8 +18,8 @@ final class TerminalSwipe: NSObject, UIGestureRecognizerDelegate {
   var onTap: ((CGPoint) -> Void)?
   /** Told of each drag for the program as it presses, moves and lets go, and where. */
   var onDrag: ((PointerPhase, CGPoint) -> Void)?
-  /** Told of each finger that comes down. */
-  var onTouch: (() -> Void)?
+  /** Told of each finger that comes down, and where, in the view's coordinates. */
+  var onTouch: ((CGPoint) -> Void)?
   /** The height of a row, in points. */
   var rowHeight: () -> CGFloat = { 1 }
   /** Whether swipes make rows. A touch is told of either way. */
@@ -57,7 +57,7 @@ final class TerminalSwipe: NSObject, UIGestureRecognizerDelegate {
     landed = at
     caught = coast != nil
     stopCoasting(ended: true)
-    onTouch?()
+    onTouch?(at)
   }
   /** The pan under way is a drag for the program, not a swipe. */
   private var dragging = false

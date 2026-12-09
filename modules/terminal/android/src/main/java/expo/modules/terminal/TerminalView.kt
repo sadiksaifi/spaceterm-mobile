@@ -114,13 +114,6 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   var copyTooLargeText: CopyTooLargeText? = null
   var copyFailedText: CopyFailedText? = null
 
-  /** What the toolbar calls Open Link. */
-  var openLinkTitle: String
-    get() = selection.openLinkTitle
-    set(value) {
-      selection.openLinkTitle = value
-    }
-
   /** What TalkBack calls the terminal, whose lines it reads. */
   var terminalLabel: CharSequence?
     get() = canvas.contentDescription
@@ -159,7 +152,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    * changes.
    */
   val onPasteboard by EventDispatcher()
-  /** Open Link on a Selection made on a link, with its web address. */
+  /** A tap on a web link, with its address. */
   val onOpenLink by EventDispatcher()
   /** Whether Terminal Find is open, and what it found, each time that changes: see `findEvent`. */
   val onFind by EventDispatcher()
@@ -291,9 +284,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     }
     selection.select = { line, column, clicks -> terminal?.select(line, column, clicks) }
     selection.keep = { selected -> terminal?.keep(selected) }
-    selection.link = { line, column -> terminal?.link(line, column) }
     selection.onChange = { terminal?.selectionChanged() }
-    selection.onOpenLink = { address -> onOpenLink(mapOf("url" to address)) }
     selection.onCopy = { copied -> terminal?.copy(copied) }
     selection.onPaste = { paste() }
     selection.onAutoscroll = { pixels -> scroll.nudge(pixels) }
@@ -316,6 +307,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       terminal?.touched()
     }
     touch.onTake = { parent?.requestDisallowInterceptTouchEvent(true) }
+    touch.linkAt = { x, y ->
+      selection.cellIn(x, y)?.let { cell -> terminal?.linkAt(cell.line.toULong(), cell.column.toUShort()) }
+    }
+    touch.onOpenLink = { link -> onOpenLink(mapOf("url" to link.address)) }
     // Moving the lines takes down the keyboard Find's query has, as in a find on a page.
     scroll.onDrag = { if (findTyping()) hideFindKeyboard() }
   }

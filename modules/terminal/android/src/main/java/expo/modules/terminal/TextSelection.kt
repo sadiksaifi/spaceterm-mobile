@@ -23,6 +23,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import uniffi.spaceterm_mobile.TerminalLink
 import uniffi.spaceterm_mobile.TerminalScreen
 import uniffi.spaceterm_mobile.TerminalSelection
 
@@ -31,13 +32,13 @@ import uniffi.spaceterm_mobile.TerminalSelection
  * hold selects the word under it and a drag from there extends the Selection; a double tap selects
  * a word and a triple tap the logical line, wrapped rows included. The Selection's handles drag
  * its ends, with the system's magnifier over the finger, and a drag near the top or bottom scrolls
- * on. The floating toolbar offers Copy and Paste once the finger lifts, and Open Link on a
- * Selection made on a link, as Desktop's context menu does on one. A tap away clears the
+ * on. The floating toolbar offers Copy and Paste once the finger lifts. A tap away clears the
  * Selection. As on iOS, a touch and hold on no word, or a tap on the cursor while the keyboard is
  * up, offers Paste. While the program takes taps as clicks, only a touch and hold selects, as Shift
  * does on Desktop while a program tracks the mouse.
  *
- * It draws over `canvas`'s lines, in their coordinates, and keeps the Selection on its lines as
+ * It draws over `canvas`'s lines, in their coordinates, with a link a finger is on shown pressed,
+ * and keeps the Selection on its lines as
  * they move, until they are numbered anew or the terminal no longer keeps it, as once `clear`
  * erases its text.
  */
@@ -49,13 +50,8 @@ class TextSelection(private val canvas: TerminalCanvas) {
    * or its lines went.
    */
   var keep: ((TerminalSelection) -> TerminalSelection?)? = null
-  /** The web address a cell links to, if any. */
-  var link: ((ULong, UShort) -> String?)? = null
   /** The person starts moving an end of the Selection. */
   var onChange: (() -> Unit)? = null
-  /** Open Link, with what the toolbar calls it. */
-  var onOpenLink: ((String) -> Unit)? = null
-  var openLinkTitle = ""
   var onCopy: ((TerminalSelection) -> Unit)? = null
   var onPaste: (() -> Unit)? = null
   /** Scrolls the lines by pixels, positive toward newer lines. */
@@ -69,6 +65,14 @@ class TextSelection(private val canvas: TerminalCanvas) {
    * tap on the cursor offers no Paste.
    */
   var programTaps = false
+
+  /** The link a finger is on, shown pressed over its cells, or `null`. */
+  var pressed: TerminalLink? = null
+    set(value) {
+      if (value == field) return
+      field = value
+      canvas.invalidate()
+    }
 
   /** Whether there is a Selection. */
   val active: Boolean
@@ -120,8 +124,6 @@ class TextSelection(private val canvas: TerminalCanvas) {
   private val slop = ViewConfiguration.get(canvas.context).scaledTouchSlop
   /** A touch and hold on no word, which offers Paste where it lifts. */
   private var holdingBlank = false
-  /** The cell the touch that made the Selection was on, whose link Open Link opens. */
-  private var touched: Spot? = null
   private var magnifier: Magnifier? = null
   private var autoscrolling = false
   private var lastFrame = 0L
@@ -138,6 +140,11 @@ class TextSelection(private val canvas: TerminalCanvas) {
   private var toolbarSuspended = false
 
   private val highlight = Paint().apply { style = Paint.Style.FILL }
+  /** A pressed link's highlight, in Material's on-surface color. */
+  private val pressedPaint = Paint().apply {
+    style = Paint.Style.FILL
+    isAntiAlias = true
+  }
   private var startHandle: Drawable? = null
   private var endHandle: Drawable? = null
   /** The night mode the colors and handles were made for. */
@@ -181,7 +188,6 @@ class TextSelection(private val canvas: TerminalCanvas) {
   fun clear() {
     dismissToolbar()
     selection = null
-    touched = null
     anchor = null
     dragging = null
     holdingBlank = false
@@ -220,6 +226,13 @@ class TextSelection(private val canvas: TerminalCanvas) {
   fun cellAt(x: Float, y: Float): Spot {
     val column = floor((x - canvas.inset.left) / cellWidth).toInt()
     return Spot(lineAt(y), column.coerceIn(0, columns - 1))
+  }
+
+  /** The cell under `x`, `y`, or `null` off the grid's columns or the lines. */
+  fun cellIn(x: Float, y: Float): Spot? {
+    val column = floor((x - canvas.inset.left) / cellWidth).toInt()
+    val line = canvas.lineAt(y)
+    return if (column in 0 until columns && line in lines) Spot(line, column) else null
   }
 
   /** The boundary between cells nearest `x`, `y`. */
@@ -299,7 +312,6 @@ class TextSelection(private val canvas: TerminalCanvas) {
   /** Selects the word or line at `cell`. Whether there was one. */
   private fun selectAt(cell: Spot, clicks: Int): Boolean {
     val found = select?.invoke(cell.line.toULong(), cell.column.toUShort(), clicks.toUByte()) ?: return false
-    touched = cell
     epoch = found.epoch
     selection = Span(
       Spot(found.startLine.toLong(), found.startColumn.toInt()),
@@ -364,8 +376,6 @@ class TextSelection(private val canvas: TerminalCanvas) {
     gripX = x - x(spot.column)
     gripY = y - (y(spot.line) + rowHeight / 2)
     dismissToolbar()
-    // The Selection is the person's own now, not what the touch was on.
-    touched = null
     onChange?.invoke()
     lastAt = spot
     land(x, y)
@@ -580,7 +590,7 @@ class TextSelection(private val canvas: TerminalCanvas) {
       return true
     }
 
-    /** Copy and Paste in the system's words, then Open Link on a Selection made on a link. */
+    /** Copy and Paste in the system's words. */
     private fun fill(menu: Menu): Boolean {
       menu.clear()
       val pasteOnly = pasteTarget != null
@@ -589,9 +599,6 @@ class TextSelection(private val canvas: TerminalCanvas) {
       }
       if (pasteable()) {
         menu.add(Menu.NONE, android.R.id.paste, 1, android.R.string.paste).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-      }
-      if (!pasteOnly && linked() != null) {
-        menu.add(Menu.NONE, OPEN_LINK, 2, openLinkTitle).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
       }
       return menu.size() > 0
     }
@@ -606,10 +613,6 @@ class TextSelection(private val canvas: TerminalCanvas) {
         android.R.id.paste -> {
           clear()
           onPaste?.invoke()
-        }
-        OPEN_LINK -> linked()?.let { address ->
-          clear()
-          onOpenLink?.invoke(address)
         }
         else -> return false
       }
@@ -628,21 +631,32 @@ class TextSelection(private val canvas: TerminalCanvas) {
     }
   }
 
-  /** The web address the cell the Selection was made on links to. */
-  private fun linked(): String? {
-    if (selection == null) return null
-    val touched = touched ?: return null
-    return link?.invoke(touched.line.toULong(), touched.column.toUShort())
-  }
-
   // Drawing
 
-  /** Draws the Selection over the lines, below the top app bar's edge, with its handles. */
+  /**
+   * Draws the pressed link and the Selection over the lines, below the top app bar's edge, with the
+   * Selection's handles.
+   */
   fun draw(target: Canvas) {
-    val range = selection ?: return
+    val pressed = pressed
+    val range = selection
+    if (pressed == null && range == null) return
     val (start, end) = handles()
     target.save()
     target.clipRect(0f, canvas.clip, canvas.width.toFloat(), canvas.height.toFloat())
+    if (pressed != null) {
+      val link = Span(
+        Spot(pressed.startLine.toLong(), pressed.startColumn.toInt()),
+        Spot(pressed.endLine.toLong(), pressed.endColumn.toInt() + 1)
+      )
+      val outset = PRESSED_OUTSET * density
+      val corner = PRESSED_CORNER * density
+      for (row in rows(link)) {
+        row.inset(-outset, 0f)
+        target.drawRoundRect(row, corner, corner, pressedPaint)
+      }
+    }
+    if (range == null) return target.restore()
     for (row in rows(range)) target.drawRect(row, highlight)
     for ((handle, bounds) in listOf(start to handleBounds(End.START, range.from), end to handleBounds(End.END, range.to))) {
       if (handle == null || bounds == null) continue
@@ -676,6 +690,8 @@ class TextSelection(private val canvas: TerminalCanvas) {
       themedFor = mode
       val primary = appColorScheme(canvas.context, mode == Configuration.UI_MODE_NIGHT_YES).primary.toArgb()
       highlight.color = (primary and 0xffffff) or (SELECTION_ALPHA shl 24)
+      val onSurface = appColorScheme(canvas.context, mode == Configuration.UI_MODE_NIGHT_YES).onSurface.toArgb()
+      pressedPaint.color = (onSurface and 0xffffff) or (PRESSED_ALPHA shl 24)
       val attributes = canvas.context.obtainStyledAttributes(
         intArrayOf(android.R.attr.textSelectHandleLeft, android.R.attr.textSelectHandleRight)
       )
@@ -687,10 +703,13 @@ class TextSelection(private val canvas: TerminalCanvas) {
   }
 
   private companion object {
-    /** The toolbar's Open Link. */
-    const val OPEN_LINK = 1
     /** The Selection's highlight: Material's primary color at 40%. */
     const val SELECTION_ALPHA = 0x66
+    /** A pressed link's highlight: Material's on-surface color at 25%. */
+    const val PRESSED_ALPHA = 0x40
+    /** How far a pressed link's highlight reaches past its cells, and how round its corners are, in dp. */
+    const val PRESSED_OUTSET = 1f
+    const val PRESSED_CORNER = 3f
     /** How far a handle takes touches, at least, in density-independent pixels. */
     const val HANDLE_REACH = 48f
   }

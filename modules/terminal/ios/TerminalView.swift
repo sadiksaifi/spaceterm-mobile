@@ -12,7 +12,8 @@ import UniformTypeIdentifiers
  * its Pane's Active Client. A full-screen program fits what shows, as on any other client. The
  * lines slide with the keyboard as it comes and goes. A vertical swipe scrolls through history as
  * any iOS scroll view does, or goes to the program that asked for the wheel. A program that tracks
- * the mouse takes taps and other drags too, while a touch and hold still selects text.
+ * the mouse takes taps and other drags too, while a touch and hold still selects text. A tap on a
+ * web link opens it on this device, whatever the program tracks.
  */
 final class TerminalView: ExpoView {
   var machineId = ""
@@ -80,21 +81,21 @@ final class TerminalView: ExpoView {
   /** Whether the pasteboard has text to paste, from the first time the view shows, each time
    * that changes. */
   let onPasteboard = EventDispatcher()
-  /** Open Link on a Selection made on a link, with its web address. */
+  /** A tap on a web link, with its address. */
   let onOpenLink = EventDispatcher()
   /** What VoiceOver says of the line the cursor is on. */
   var cursorLabel = ""
-  /** What the edit menu calls Open Link. */
-  var openLinkTitle: String {
-    get { selection.openLinkTitle }
-    set { selection.openLinkTitle = newValue }
-  }
 
   let input = KeyInputView()
   private let canvas = TerminalCanvas()
   private let scroll = TerminalScroll()
   private let swipe = TerminalSwipe()
   private let selection = TextSelection()
+  private let linkTap = LinkTap()
+  /** The link a finger is on, shown pressed over the lines, in the text's coordinates. */
+  private let pressedLink = CAShapeLayer()
+  /** Whether the last touch came down on a link, so its tap opens the link and nothing else. */
+  private var touchedLink = false
   /** Where the keyboard's top is, moving with it as it slides. */
   private let keyboardEdge = UIView()
   /** Moves the lines along with the keyboard as it slides, from where its top `slideEdge` was. */
@@ -127,6 +128,9 @@ final class TerminalView: ExpoView {
   private var findSteps: UInt64 = 0
   /** The space between Find's bar and the keyboard or the bar under it. */
   private static let findGap: CGFloat = 8
+  /** How far a pressed link's highlight reaches past its cells, and how round its corners are. */
+  private static let pressedOutset: CGFloat = 1
+  private static let pressedCorner: CGFloat = 3
   /** Whether the app is in front, where the terminal's text and cursor may blink. */
   private var appActive = UIApplication.shared.applicationState == .active
   /**
@@ -200,9 +204,7 @@ final class TerminalView: ExpoView {
       self?.terminal?.select(line: line, column: column, clicks: clicks)
     }
     selection.keep = { [weak self] selected in self?.terminal?.keep(selection: selected) }
-    selection.link = { [weak self] line, column in self?.terminal?.link(line: line, column: column) }
     selection.onChange = { [weak self] in self?.terminal?.selectionChanged() }
-    selection.onOpenLink = { [weak self] address in self?.onOpenLink(["url": address]) }
     selection.onAutoscroll = { [weak self] points in self?.scroll.nudge(by: points) }
     // Below the bars that float over the lines, where a drag scrolls near the edges.
     selection.visible = { [weak self] in
@@ -212,6 +214,7 @@ final class TerminalView: ExpoView {
         by: UIEdgeInsets(top: shown.top, left: 0, bottom: shown.bottom, right: 0))
     }
     selection.typing = { [weak self] in self?.input.isFirstResponder ?? false }
+    selection.tapsLink = { [weak self] in self?.touchedLink ?? false }
     selection.attach(to: self)
     // A drag that starts on a Selection's handle moves it, not the lines.
     scroller.panGestureRecognizer.require(toFail: selection.handlePan)
@@ -273,14 +276,28 @@ final class TerminalView: ExpoView {
       pointer(.release, at: point)
     }
     swipe.onDrag = { [weak self] phase, point in self?.pointer(phase, at: point) }
-    swipe.onTouch = { [weak self] in
+    swipe.onTouch = { [weak self] point in
       guard let self else { return }
       // The scroll view catches a glide itself as the touch lands.
       tapTaken = scroll.gliding || swipe.caught || selection.takesTap
       touchClaim = shownClaim
       terminal?.touched()
+      // A tap on a link opens it, instead of raising the keyboard or clicking for the program.
+      // Find's bar floats over the lines and takes its own taps.
+      touchedLink = false
+      let onFind = hitTest(point, with: nil)?.isDescendant(of: findBar) ?? false
+      if !tapTaken, !onFind, let link = link(at: point) {
+        tapTaken = true
+        touchedLink = true
+        linkTap.press(link)
+      }
     }
     swipe.attach(to: self)
+    linkTap.onPressed = { [weak self] link in self?.showPressed(link) }
+    linkTap.onOpen = { [weak self] link in self?.onOpenLink(["url": link.address]) }
+    addGestureRecognizer(linkTap)
+    pressedLink.fillColor = UIColor.systemGray.withAlphaComponent(0.4).cgColor
+    selection.text.layer.insertSublayer(pressedLink, at: 0)
     let center = NotificationCenter.default
     center.addObserver(
       self, selector: #selector(findKeyboardLeft), name: UITextField.textDidEndEditingNotification,
@@ -419,6 +436,41 @@ final class TerminalView: ExpoView {
    * was on.
    */
   private var touchClaim: UInt64?
+
+  /** The web link on the cell under `point`, in the view's coordinates, if any. */
+  private func link(at point: CGPoint) -> TerminalLink? {
+    let text = selection.text
+    let at = convert(point, to: text)
+    guard at.x >= text.x(of: 0), at.x < text.x(of: text.columns),
+      at.y >= text.y(of: text.lines.lowerBound), at.y < text.y(of: text.lines.upperBound + 1)
+    else { return nil }
+    let cell = text.cell(at: at)
+    return terminal?.linkAt(line: cell.line, column: UInt16(cell.column))
+  }
+
+  /** Shows `link` pressed over the cells it covers, row by row, or with `nil` no link. */
+  private func showPressed(_ link: TerminalLink?) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    guard let link, link.startLine <= link.endLine else {
+      pressedLink.path = nil
+      return
+    }
+    let text = selection.text
+    let path = CGMutablePath()
+    for line in link.startLine...link.endLine {
+      let from = line == link.startLine ? Int(link.startColumn) : 0
+      let to = line == link.endLine ? Int(link.endColumn) + 1 : text.columns
+      let rect = CGRect(
+        x: text.x(of: from), y: text.y(of: line), width: text.x(of: to) - text.x(of: from),
+        height: text.cell.height)
+      path.addRoundedRect(
+        in: rect.insetBy(dx: -Self.pressedOutset, dy: 0), cornerWidth: Self.pressedCorner,
+        cornerHeight: Self.pressedCorner)
+    }
+    pressedLink.path = path
+  }
 
   /** Sends the program a touch at `point`, in the view's coordinates, as its mouse. */
   private func pointer(_ phase: PointerPhase, at point: CGPoint) {

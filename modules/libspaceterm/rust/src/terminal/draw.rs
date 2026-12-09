@@ -1,5 +1,6 @@
 //! Rows as the platform draws them: each row's backgrounds, text and lines in cell columns, with
 //! every color resolved.
+use super::links;
 use spaceterm_protocol::pane::PresentationStyle;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::protocol::screen::Colors as SessionColors;
@@ -21,6 +22,10 @@ pub struct TerminalLine {
     pub found: Vec<CellSpan>,
     pub text: Vec<TextRun>,
     pub lines: Vec<CellLine>,
+    /// A muted underline under each cell a tap opens, its text's color at `LINK_STRENGTH`, drawn
+    /// with the underlines: a phone has no pointer to hover a link and show it, as Desktop does.
+    /// None shows under a cell with an underline of its own.
+    pub links: Vec<CellLine>,
     /// Whether every cell of the screen's width has a background, as in a program's full-width band. Only then do the
     /// backgrounds at the row's ends color the margins beside it: a colored cell at an edge of an
     /// otherwise plain row, such as a program's own cursor, stays in its cell.
@@ -206,8 +211,22 @@ impl Painter {
         row: &[CellSnapshot<Hyperlink>],
         found: &[FindHighlight],
     ) -> TerminalLine {
-        let cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
-        line(&cells, &self.colors(), found, cells.len())
+        let mut cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
+        // A link whose text hides its address takes the theme's blue, so it reads as a link.
+        // Reverse video draws a cell's text in its background color, so the blue goes there then.
+        for (cell, hides) in cells.iter_mut().zip(hidden_links(row)) {
+            if !hides {
+                continue;
+            }
+            if cell.style.inverse ^ self.reversed {
+                cell.style.background = ColorSource::Palette(LINK_BLUE);
+            } else {
+                cell.style.foreground = ColorSource::Palette(LINK_BLUE);
+            }
+        }
+        let mut line = line(&cells, &self.colors(), found, cells.len());
+        line.links = link_lines(row, &line.text, pack(self.foreground));
+        line
     }
 
     /// A row of `cells`, one per column, with no Find matches, on a screen `columns` wide. The
@@ -334,8 +353,110 @@ fn line(
         found,
         text,
         lines,
+        links: Vec::new(),
         edge_to_edge: columns > 0 && covered.is_some_and(|end| end >= columns),
     }
+}
+
+/// The muted underline under the linked cells of `row`, whose text draws as `text`. A cell
+/// without text of its own, as a space inside a link, takes the color of the link's text before
+/// it, or else after it, or `foreground`. A wrap's spacer at the row's end, which shows nothing,
+/// has none.
+fn link_lines(row: &[CellSnapshot<Hyperlink>], text: &[TextRun], foreground: u32) -> Vec<CellLine> {
+    if row.iter().all(|cell| cell.hyperlink.is_none()) {
+        return Vec::new();
+    }
+    let mut colors: Vec<Option<u32>> = vec![None; row.len()];
+    for run in text {
+        let end = usize::from(run.column + run.width).min(row.len());
+        for color in colors
+            .get_mut(usize::from(run.column)..end)
+            .into_iter()
+            .flatten()
+        {
+            *color = Some(run.color);
+        }
+    }
+    let same_link = |a: usize, b: usize| {
+        row[a].hyperlink.is_some() && row[a].hyperlink.as_deref() == row[b].hyperlink.as_deref()
+    };
+    for at in 1..row.len() {
+        if colors[at].is_none() && same_link(at, at - 1) {
+            colors[at] = colors[at - 1];
+        }
+    }
+    for at in (0..row.len().saturating_sub(1)).rev() {
+        if colors[at].is_none() && same_link(at, at + 1) {
+            colors[at] = colors[at + 1];
+        }
+    }
+    let mut lines: Vec<CellLine> = Vec::new();
+    for (at, cell) in row.iter().enumerate() {
+        if cell.hyperlink.is_none()
+            || cell.spacer_head
+            || cell.invisible
+            || cell.text.starts_with('\u{10eeee}')
+            || cell.underline != TerminalUnderlineSnapshot::None
+        {
+            continue;
+        }
+        let color = muted(colors[at].unwrap_or(foreground));
+        match lines.last_mut() {
+            Some(last) if usize::from(last.start + last.len) == at && last.color == color => {
+                last.len += 1;
+            }
+            _ => lines.push(CellLine {
+                start: column(at),
+                len: 1,
+                color,
+                kind: LineKind::Underline,
+                blinking: false,
+            }),
+        }
+    }
+    lines
+}
+
+/// Whether each cell of `row` is in a link whose text, as far as it runs in the row, is no part of
+/// its address, as a program's hyperlink on words: an address the text shows, wrapped or not, is
+/// not hidden.
+fn hidden_links(row: &[CellSnapshot<Hyperlink>]) -> Vec<bool> {
+    let mut hidden = vec![false; row.len()];
+    let mut start = 0;
+    while start < row.len() {
+        let Some(link) = row[start].hyperlink.as_deref() else {
+            start += 1;
+            continue;
+        };
+        let end = row[start..]
+            .iter()
+            .position(|cell| cell.hyperlink.as_deref() != Some(link))
+            .map_or(row.len(), |len| start + len);
+        let text: String = row[start..end]
+            .iter()
+            .filter(|cell| !cell.spacer_tail)
+            .map(|cell| cell.text.as_str())
+            .collect();
+        let text = text.trim();
+        let hides =
+            !text.is_empty() && links::address(link).is_some_and(|address| !address.contains(text));
+        hidden[start..end].fill(hides);
+        start = end;
+    }
+    hidden
+}
+
+/// The ANSI color a link whose text hides its address takes, blue, in this device's theme.
+const LINK_BLUE: u8 = 4;
+
+/// How strong a link's underline is against its text, so it marks the link without reading as an
+/// underline the program drew.
+const LINK_STRENGTH: f32 = 0.4;
+
+/// `color`, packed, at `LINK_STRENGTH` of its alpha.
+fn muted(color: u32) -> u32 {
+    let alpha = (color & 0xff) as f32 * LINK_STRENGTH;
+    color & !0xff | alpha.round() as u32
 }
 
 fn cursor(
@@ -433,8 +554,8 @@ mod tests {
     use spaceterm_protocol::pane::Color as WireColor;
     use spaceterm_protocol::pane::PresentationStyle;
     use spaceterm_protocol::protocol::screen::{
-        Cells, Colors as WireColors, Cursor, CursorPosition, Geometry, Modes, Row, Run,
-        ScreenUpdate, Style, StyleRef,
+        Cells, Colors as WireColors, Cursor, CursorPosition, Geometry, LinkDefinition, Modes, Row,
+        Run, ScreenUpdate, Style, StyleRef,
     };
     use spaceterm_terminal_client::screen::ScreenDecoder;
 
@@ -453,10 +574,11 @@ mod tests {
         }
     }
 
-    /// This device's theme in the tests: white on black, a green cursor, red as ANSI red.
+    /// This device's theme in the tests: white on black, a green cursor, red and blue as ANSI's.
     fn theme() -> PresentationStyle {
         let mut palette = [[0x80; 3]; 16];
         palette[1] = [0xff, 0, 0];
+        palette[4] = [0, 0, 0xff];
         PresentationStyle {
             light: false,
             foreground: [0xff; 3],
@@ -472,6 +594,7 @@ mod tests {
     fn session_colors() -> WireColors {
         let mut palette = vec![[0x80; 3]; 256];
         palette[1] = [0xff, 0, 0];
+        palette[4] = [0, 0, 0xff];
         WireColors {
             foreground: [0xff; 3],
             background: [0; 3],
@@ -493,10 +616,26 @@ mod tests {
     }
 
     fn keyframe(rows: Vec<Row>, cursor: Cursor) -> Drawn {
-        keyframe_in(rows, cursor, session_colors())
+        keyframe_in(rows, cursor, session_colors(), Vec::new())
     }
 
-    fn keyframe_in(rows: Vec<Row>, cursor: Cursor, colors: WireColors) -> Drawn {
+    fn keyframe_in(
+        rows: Vec<Row>,
+        cursor: Cursor,
+        colors: WireColors,
+        links: Vec<LinkDefinition>,
+    ) -> Drawn {
+        keyframe_reversed(rows, cursor, colors, links, false)
+    }
+
+    /// A keyframe as `keyframe_in` draws it, with the program's reverse video or not.
+    fn keyframe_reversed(
+        rows: Vec<Row>,
+        cursor: Cursor,
+        colors: WireColors,
+        links: Vec<LinkDefinition>,
+        reversed: bool,
+    ) -> Drawn {
         let update = ScreenUpdate {
             cursor,
             geometry: Some(Geometry {
@@ -506,14 +645,15 @@ mod tests {
             }),
             modes: Some(Modes::default()),
             colors: Some(colors),
+            links,
             rows,
             ..ScreenUpdate::default()
         };
         update.validate().unwrap();
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
-        let decoded = decoder.apply(1, None, update, |_| None).unwrap();
+        let decoded = decoder.apply(1, None, update, links::resolve).unwrap();
         let snapshot = super::super::reading::snapshot(decoded, Default::default());
-        let painter = Painter::new(&decoded.colors, false, &theme());
+        let painter = Painter::new(&decoded.colors, reversed, &theme());
         Drawn {
             background: painter.background(),
             lines: snapshot
@@ -577,6 +717,7 @@ mod tests {
                 found: vec![],
                 text: vec![text(0, "ab", WHITE, false), text(2, "cd", RED, true)],
                 lines: vec![],
+                links: vec![],
                 edge_to_edge: false,
             }
         );
@@ -660,7 +801,7 @@ mod tests {
             blinking: false,
             shape: 0,
         };
-        let screen = keyframe_in(vec![row], cursor, colors);
+        let screen = keyframe_in(vec![row], cursor, colors, Vec::new());
 
         assert_eq!(screen.background, BLACK);
         let colors: Vec<_> = screen.lines[0]
@@ -713,5 +854,164 @@ mod tests {
             Some(0)
         );
         assert!(!screen.lines[1].edge_to_edge);
+    }
+
+    #[test]
+    fn a_link_is_underlined_muted_and_one_whose_text_hides_its_address_takes_the_themes_blue() {
+        let red = |underline| {
+            StyleRef::Inline(Style {
+                foreground: WireColor::Palette(1),
+                background: WireColor::Default,
+                underline_color: WireColor::Default,
+                flags: 0,
+                underline,
+            })
+        };
+        let linked = |text: &str, style, link| Run {
+            link: Some(link),
+            ..run(text, style, Cells::Narrow)
+        };
+        // "go ", then "a b", which hides its address, in red, its space too; then "cd" of the same
+        // link, underlined by the program; then a file link, which opens nothing from this device.
+        // Below, an address the text shows, wrapped from the row above.
+        let rows = vec![
+            Row {
+                index: 0,
+                wrapped: false,
+                runs: vec![
+                    run("go ", StyleRef::Default, Cells::Narrow),
+                    linked("a b", red(0), 1),
+                    linked("cd", red(1), 1),
+                    linked("ef", StyleRef::Default, 2),
+                ],
+            },
+            Row {
+                index: 1,
+                wrapped: false,
+                runs: vec![linked("ple.com", StyleRef::Default, 3)],
+            },
+        ];
+        let links = vec![
+            LinkDefinition {
+                id: 1,
+                link: Hyperlink::Url("https://example.com/a".into()),
+            },
+            LinkDefinition {
+                id: 2,
+                link: Hyperlink::File("/etc/hosts".into()),
+            },
+            LinkDefinition {
+                id: 3,
+                link: Hyperlink::Url("https://example.com".into()),
+            },
+        ];
+        let screen = keyframe_in(rows, Cursor::default(), session_colors(), links);
+        let underline = |start, len, color| CellLine {
+            start,
+            len,
+            color,
+            kind: LineKind::Underline,
+            blinking: false,
+        };
+        let colors = |line: &TerminalLine| -> Vec<_> {
+            line.text
+                .iter()
+                .map(|run| (run.text.clone(), run.color))
+                .collect()
+        };
+
+        // Each at 40% of its text's color.
+        assert_eq!(screen.lines[0].links, [underline(3, 3, 0x0000_ff66)]);
+        assert_eq!(
+            colors(&screen.lines[0]),
+            [
+                ("go".to_owned(), WHITE),
+                // One run: both are blue now.
+                ("a bcd".to_owned(), BLUE),
+                ("ef".to_owned(), WHITE),
+            ]
+        );
+        assert_eq!(screen.lines[1].links, [underline(0, 7, 0xffff_ff66)]);
+        assert_eq!(colors(&screen.lines[1]), [("ple.com".to_owned(), WHITE)]);
+    }
+
+    #[test]
+    fn a_links_underline_keeps_its_own_color_and_skips_a_wraps_spacer() {
+        let linked = |text: &str, style, link| Run {
+            link: Some(link),
+            ..run(text, style, Cells::Narrow)
+        };
+        let red = StyleRef::Inline(Style {
+            foreground: WireColor::Palette(1),
+            background: WireColor::Default,
+            underline_color: WireColor::Default,
+            flags: 0,
+            underline: 0,
+        });
+        // A red address the text shows, then another link starting with a space, which hides its
+        // address and so is blue; then text, and the spacer of a wide character that wrapped.
+        let row = Row {
+            index: 0,
+            wrapped: true,
+            runs: vec![
+                linked("x", red, 1),
+                linked(" ab", StyleRef::Default, 2),
+                run("cdefg", StyleRef::Default, Cells::Narrow),
+                Run {
+                    link: Some(2),
+                    ..run("", StyleRef::Default, Cells::SpacerHead)
+                },
+            ],
+        };
+        let links = vec![
+            LinkDefinition {
+                id: 1,
+                link: Hyperlink::Url("https://x.org".into()),
+            },
+            LinkDefinition {
+                id: 2,
+                link: Hyperlink::Url("https://example.com/q".into()),
+            },
+        ];
+        let screen = keyframe_in(vec![row], Cursor::default(), session_colors(), links);
+        let underline = |start, len, color| CellLine {
+            start,
+            len,
+            color,
+            kind: LineKind::Underline,
+            blinking: false,
+        };
+
+        assert_eq!(
+            screen.lines[0].links,
+            [underline(0, 1, 0xff00_0066), underline(1, 3, 0x0000_ff66)]
+        );
+    }
+
+    #[test]
+    fn under_reverse_video_a_link_that_hides_its_address_still_has_blue_text() {
+        let row = Row {
+            index: 0,
+            wrapped: false,
+            runs: vec![Run {
+                link: Some(1),
+                ..run("ab", StyleRef::Default, Cells::Narrow)
+            }],
+        };
+        let links = vec![LinkDefinition {
+            id: 1,
+            link: Hyperlink::Url("https://example.com".into()),
+        }];
+        let screen = keyframe_reversed(vec![row], Cursor::default(), session_colors(), links, true);
+
+        let line = &screen.lines[0];
+        assert_eq!(
+            line.text.iter().map(|run| run.color).collect::<Vec<_>>(),
+            [BLUE]
+        );
+        // No blue behind it: the cells show reverse video's background, the theme's foreground,
+        // as the whole screen does.
+        assert_eq!(screen.background, WHITE);
+        assert_eq!(line.backgrounds, []);
     }
 }

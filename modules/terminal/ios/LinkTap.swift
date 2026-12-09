@@ -37,8 +37,9 @@ final class LinkTap: UIGestureRecognizer {
     }
   }
 
+  // A second finger is no tap on a link, whether it comes with the first or after it.
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-    guard let touch = touches.first, landed == nil else { return release() }
+    guard touches.count == 1, let touch = touches.first, landed == nil else { return release() }
     landed = touch.location(in: view)
   }
 
@@ -48,7 +49,8 @@ final class LinkTap: UIGestureRecognizer {
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-    let link = pressed
+    let others = (event.allTouches ?? []).subtracting(touches)
+    let link = others.contains { $0.phase != .ended && $0.phase != .cancelled } ? nil : pressed
     release()
     if let link { onOpen?(link) }
     state = .failed

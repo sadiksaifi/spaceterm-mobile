@@ -143,6 +143,8 @@ class TerminalTouch(
     if (!owned) {
       link = linkAt(downX, downY)?.also {
         onLink = true
+        // A tap on a link starts no run of taps, nor counts in one.
+        taps = 0
         owned = true
         selection.pressed = it
       }

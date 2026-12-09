@@ -283,8 +283,10 @@ final class TerminalView: ExpoView {
       touchClaim = shownClaim
       terminal?.touched()
       // A tap on a link opens it, instead of raising the keyboard or clicking for the program.
+      // Find's bar floats over the lines and takes its own taps.
       touchedLink = false
-      if !tapTaken, let link = link(at: point) {
+      let onFind = hitTest(point, with: nil)?.isDescendant(of: findBar) ?? false
+      if !tapTaken, !onFind, let link = link(at: point) {
         tapTaken = true
         touchedLink = true
         linkTap.press(link)

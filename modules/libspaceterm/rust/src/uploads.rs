@@ -699,6 +699,7 @@ impl Uploads {
     fn event(&self, id: u64, attempt: u64, event: TransferEvent<MachinePath>) {
         let now = Instant::now();
         let mut ready = None;
+        let mut abandoned = Vec::new();
         {
             let mut state = self.lock();
             let state = &mut *state;
@@ -762,17 +763,28 @@ impl Uploads {
                 },
                 TransferEvent::Failed(error) => match failure(error) {
                     Some((failure, retryable)) => {
+                        state.board.failed(id, failure, retryable, now);
                         if !retryable {
                             // Nothing reads them again, so the platform may let them go.
                             state.transfers[index].files = Vec::new();
+                            // The pick can never paste, so the rest of it goes too, and Try
+                            // Again does not send it again.
+                            let pick = state.transfers[index].pick;
+                            let (rest, kept) = std::mem::take(&mut state.transfers)
+                                .into_iter()
+                                .partition::<Vec<_>, _>(|r| r.pick == pick && r.id != id);
+                            state.transfers = kept;
+                            let gone: Vec<u64> = rest.iter().map(|r| r.id).collect();
+                            state.board.forget(&gone);
+                            abandoned = rest;
                         }
-                        state.board.failed(id, failure, retryable, now)
                     }
                     // The person cancelled it, and the upload left already.
                     None => drop(state.transfers.remove(index)),
                 },
             }
         }
+        Self::release(abandoned);
         if let Some(terminal) = ready {
             (terminal.ready)();
         }
@@ -1093,6 +1105,9 @@ struct Upload {
     placed: bool,
 }
 
+/// The most an upload's share reaches before every transfer is placed.
+const ALMOST_WHOLE: f64 = 0.99;
+
 /// Every transfer one terminal holds as one upload, with when it shows. Time is an input, so
 /// the rules hold without a clock.
 ///
@@ -1322,8 +1337,12 @@ impl Board {
             .all(|upload| upload.placed);
         let fraction = if total == 0 {
             if sending && placed { 1.0 } else { 0.0 }
-        } else {
+        } else if placed {
             (done as f64 / total as f64).clamp(0.0, 1.0)
+        } else {
+            // What has yet to report its size adds nothing to `total`, so the share stays
+            // short of whole while anything waits to be placed.
+            (done as f64 / total as f64).clamp(0.0, ALMOST_WHOLE)
         };
         Some(UploadStatus {
             phase,
@@ -1421,6 +1440,7 @@ impl Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     #[derive(Clone, Copy, Debug)]
     enum Event {
@@ -1550,6 +1570,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_yet_to_report_its_size_keeps_progress_short_of_whole() {
+        let now = Instant::now();
+        let mut board = Board::default();
+        board.begin(1, now);
+        board.progress(1, 100, 100);
+        board.sent(1);
+        assert_eq!(board.status().unwrap().fraction, 1.0);
+        board.begin(2, now);
+        assert!(board.status().unwrap().fraction < 1.0);
+    }
+
+    #[test]
     fn a_file_that_changed_since_it_was_picked_is_not_tried_again() {
         assert_eq!(
             failure(TransferError::Source(Error::SourceChanged)),
@@ -1562,11 +1594,9 @@ mod tests {
         assert_eq!(failure(TransferError::Cancelled), None);
     }
 
-    #[test]
-    fn dismiss_lets_go_of_the_pick_a_failure_ended() {
-        let uploads = Uploads::new([0; 32], Box::new(|_| None));
-        let released = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let running = |id: u64, pick: u64| Running {
+    /// A transfer of pick `pick` whose file counts its release in `released`.
+    fn counted_running(id: u64, pick: u64, released: &Arc<AtomicUsize>) -> Running {
+        Running {
             id,
             pick,
             session: [1; 32],
@@ -1574,13 +1604,61 @@ mod tests {
             files: vec![File {
                 name: "a.txt".to_owned(),
                 size: 1,
-                held: Arc::new(Held::new(Arc::new(Counted(Arc::clone(&released))))),
+                held: Arc::new(Held::new(Arc::new(Counted(Arc::clone(released))))),
             }],
             staged: vec![None],
             finished: false,
             attempt: 0,
             transfer: None,
-        };
+        }
+    }
+
+    fn wait_for(released: &AtomicUsize, count: usize) {
+        for _ in 0..50 {
+            if released.load(Ordering::SeqCst) == count {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(released.load(Ordering::SeqCst), count);
+    }
+
+    #[test]
+    fn a_file_that_changed_ends_its_whole_pick() {
+        let uploads = Uploads::new([0; 32], Box::new(|_| None));
+        let released = Arc::new(AtomicUsize::new(0));
+        {
+            let now = Instant::now();
+            let mut state = uploads.lock();
+            state.transfers = [(1, 1), (2, 1), (3, 3)]
+                .map(|(id, pick)| counted_running(id, pick, &released))
+                .into();
+            for id in [1, 2, 3] {
+                state.board.begin(id, now);
+            }
+            state
+                .board
+                .failed(2, UploadFailure::InsufficientSpace, true, now);
+        }
+        uploads.event(
+            1,
+            0,
+            TransferEvent::Failed(TransferError::Source(Error::SourceChanged)),
+        );
+        let state = uploads.lock();
+        let left: Vec<u64> = state.transfers.iter().map(|r| r.id).collect();
+        assert_eq!(left, [1, 3], "the rest of the pick could never paste");
+        // Try Again would mend nothing in the pick, so Dismiss shows.
+        assert!(!state.board.status().unwrap().retryable);
+        drop(state);
+        wait_for(&released, 2);
+    }
+
+    #[test]
+    fn dismiss_lets_go_of_the_pick_a_failure_ended() {
+        let uploads = Uploads::new([0; 32], Box::new(|_| None));
+        let released = Arc::new(AtomicUsize::new(0));
+        let running = |id: u64, pick: u64| counted_running(id, pick, &released);
         {
             let now = Instant::now();
             let mut state = uploads.lock();
@@ -1593,13 +1671,7 @@ mod tests {
         uploads.dismiss();
         let left: Vec<u64> = uploads.lock().transfers.iter().map(|r| r.id).collect();
         assert_eq!(left, [3], "the rest of the failed pick could never paste");
-        for _ in 0..50 {
-            if released.load(std::sync::atomic::Ordering::SeqCst) == 2 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), 2);
+        wait_for(&released, 2);
     }
 
     #[test]

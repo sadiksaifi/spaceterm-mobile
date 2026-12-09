@@ -1,5 +1,6 @@
 //! Rows as the platform draws them: each row's backgrounds, text and lines in cell columns, with
 //! every color resolved.
+use super::links;
 use spaceterm_protocol::pane::PresentationStyle;
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::protocol::screen::Colors as SessionColors;
@@ -210,7 +211,13 @@ impl Painter {
         row: &[CellSnapshot<Hyperlink>],
         found: &[FindHighlight],
     ) -> TerminalLine {
-        let cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
+        let mut cells: Vec<Cell<'_>> = row.iter().map(cell).collect();
+        // A link whose text hides its address takes the theme's blue, so it reads as a link.
+        for (cell, hides) in cells.iter_mut().zip(hidden_links(row)) {
+            if hides && !cell.style.inverse {
+                cell.style.foreground = ColorSource::Palette(LINK_BLUE);
+            }
+        }
         let mut line = line(&cells, &self.colors(), found, cells.len());
         line.links = link_lines(row, &line.text, pack(self.foreground));
         line
@@ -388,6 +395,38 @@ fn link_lines(row: &[CellSnapshot<Hyperlink>], text: &[TextRun], foreground: u32
     lines
 }
 
+/// Whether each cell of `row` is in a link whose text, as far as it runs in the row, is no part of
+/// its address, as a program's hyperlink on words: an address the text shows, wrapped or not, is
+/// not hidden.
+fn hidden_links(row: &[CellSnapshot<Hyperlink>]) -> Vec<bool> {
+    let mut hidden = vec![false; row.len()];
+    let mut start = 0;
+    while start < row.len() {
+        let Some(link) = row[start].hyperlink.as_deref() else {
+            start += 1;
+            continue;
+        };
+        let end = row[start..]
+            .iter()
+            .position(|cell| cell.hyperlink.as_deref() != Some(link))
+            .map_or(row.len(), |len| start + len);
+        let text: String = row[start..end]
+            .iter()
+            .filter(|cell| !cell.spacer_tail)
+            .map(|cell| cell.text.as_str())
+            .collect();
+        let text = text.trim();
+        let hides =
+            !text.is_empty() && links::address(link).is_some_and(|address| !address.contains(text));
+        hidden[start..end].fill(hides);
+        start = end;
+    }
+    hidden
+}
+
+/// The ANSI color a link whose text hides its address takes, blue, in this device's theme.
+const LINK_BLUE: u8 = 4;
+
 /// How strong a link's underline is against its text, so it marks the link without reading as an
 /// underline the program drew.
 const LINK_STRENGTH: f32 = 0.4;
@@ -489,7 +528,6 @@ fn column(value: usize) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::links;
     use super::*;
     use spaceterm_protocol::pane::Color as WireColor;
     use spaceterm_protocol::pane::PresentationStyle;
@@ -514,10 +552,11 @@ mod tests {
         }
     }
 
-    /// This device's theme in the tests: white on black, a green cursor, red as ANSI red.
+    /// This device's theme in the tests: white on black, a green cursor, red and blue as ANSI's.
     fn theme() -> PresentationStyle {
         let mut palette = [[0x80; 3]; 16];
         palette[1] = [0xff, 0, 0];
+        palette[4] = [0, 0, 0xff];
         PresentationStyle {
             light: false,
             foreground: [0xff; 3],
@@ -533,6 +572,7 @@ mod tests {
     fn session_colors() -> WireColors {
         let mut palette = vec![[0x80; 3]; 256];
         palette[1] = [0xff, 0, 0];
+        palette[4] = [0, 0, 0xff];
         WireColors {
             foreground: [0xff; 3],
             background: [0; 3],
@@ -784,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn a_web_link_is_underlined_muted_in_its_texts_color_unless_underlined_already() {
+    fn a_link_is_underlined_muted_and_one_whose_text_hides_its_address_takes_the_themes_blue() {
         let red = |underline| {
             StyleRef::Inline(Style {
                 foreground: WireColor::Palette(1),
@@ -798,41 +838,67 @@ mod tests {
             link: Some(link),
             ..run(text, style, Cells::Narrow)
         };
-        // "go ", then "a b" linked in red, its space too; then "cd" of the same link, underlined
-        // by the program; then a file link, which opens nothing from this device.
-        let row = Row {
-            index: 0,
-            wrapped: false,
-            runs: vec![
-                run("go ", StyleRef::Default, Cells::Narrow),
-                linked("a b", red(0), 1),
-                linked("cd", red(1), 1),
-                linked("ef", StyleRef::Default, 2),
-            ],
-        };
+        // "go ", then "a b", which hides its address, in red, its space too; then "cd" of the same
+        // link, underlined by the program; then a file link, which opens nothing from this device.
+        // Below, an address the text shows, wrapped from the row above.
+        let rows = vec![
+            Row {
+                index: 0,
+                wrapped: false,
+                runs: vec![
+                    run("go ", StyleRef::Default, Cells::Narrow),
+                    linked("a b", red(0), 1),
+                    linked("cd", red(1), 1),
+                    linked("ef", StyleRef::Default, 2),
+                ],
+            },
+            Row {
+                index: 1,
+                wrapped: false,
+                runs: vec![linked("ple.com", StyleRef::Default, 3)],
+            },
+        ];
         let links = vec![
             LinkDefinition {
                 id: 1,
-                link: Hyperlink::Url("https://example.com".into()),
+                link: Hyperlink::Url("https://example.com/a".into()),
             },
             LinkDefinition {
                 id: 2,
                 link: Hyperlink::File("/etc/hosts".into()),
             },
+            LinkDefinition {
+                id: 3,
+                link: Hyperlink::Url("https://example.com".into()),
+            },
         ];
-        let screen = keyframe_in(vec![row], Cursor::default(), session_colors(), links);
+        let screen = keyframe_in(rows, Cursor::default(), session_colors(), links);
+        let underline = |start, len, color| CellLine {
+            start,
+            len,
+            color,
+            kind: LineKind::Underline,
+            blinking: false,
+        };
+        let colors = |line: &TerminalLine| -> Vec<_> {
+            line.text
+                .iter()
+                .map(|run| (run.text.clone(), run.color))
+                .collect()
+        };
 
+        // Each at 40% of its text's color.
+        assert_eq!(screen.lines[0].links, [underline(3, 3, 0x0000_ff66)]);
         assert_eq!(
-            screen.lines[0].links,
-            [CellLine {
-                start: 3,
-                len: 3,
-                // ANSI red at 40%.
-                color: 0xff00_0066,
-                kind: LineKind::Underline,
-                blinking: false,
-            }]
+            colors(&screen.lines[0]),
+            [
+                ("go".to_owned(), WHITE),
+                // One run: both are blue now.
+                ("a bcd".to_owned(), BLUE),
+                ("ef".to_owned(), WHITE),
+            ]
         );
-        assert_eq!(screen.lines[1].links, []);
+        assert_eq!(screen.lines[1].links, [underline(0, 7, 0xffff_ff66)]);
+        assert_eq!(colors(&screen.lines[1]), [("ple.com".to_owned(), WHITE)]);
     }
 }

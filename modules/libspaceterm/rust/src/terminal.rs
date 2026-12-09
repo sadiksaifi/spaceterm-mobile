@@ -18,6 +18,7 @@ mod requests;
 mod semantics;
 mod symbols;
 
+pub use links::TerminalLink;
 pub use requests::ClipboardAccess;
 
 use graphics::{ChunkRequest, Graphics, Library, TerminalPicture};
@@ -432,6 +433,13 @@ impl PaneTerminal {
     pub fn link(&self, line: u64, column: u16) -> Option<String> {
         let window = self.shared.lock().window.clone()?;
         window.link(line, column)
+    }
+
+    /// The web link a tap on cell `column` of line `line` opens, with all the cells it covers.
+    /// `None` where the screen carries no link there.
+    pub fn link_at(&self, line: u64, column: u16) -> Option<TerminalLink> {
+        let window = self.shared.lock().window.clone()?;
+        window.link_at(line, column)
     }
 
     /// Copies `selection` as Desktop does. What it copied comes to `TerminalListener::copied`,

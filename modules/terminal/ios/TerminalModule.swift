@@ -35,7 +35,6 @@ public class TerminalModule: Module {
       Prop("clipboardReadText") { (view: TerminalView, text: ClipboardReadText) in
         view.clipboardReadText = text
       }
-      Prop("openLinkTitle") { (view: TerminalView, title: String) in view.openLinkTitle = title }
       Prop("clipboard") { (view: TerminalView, access: ClipboardPermissions) in
         view.clipboard = ClipboardAccess(writes: access.writes, reads: access.reads)
       }

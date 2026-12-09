@@ -153,6 +153,58 @@ impl Window {
         links::address(link).map(str::to_owned)
     }
 
+    /// The web link on cell `column` of line `line`, with the cells around it that carry the same
+    /// link, on through the rows it wraps onto that this window holds.
+    pub(crate) fn link_at(&self, line: u64, column: u16) -> Option<links::TerminalLink> {
+        let row = usize::try_from(line.checked_sub(self.first)?).ok()?;
+        let link = self
+            .rows
+            .get(row)?
+            .get(usize::from(column))?
+            .hyperlink
+            .clone()?;
+        let address = links::address(&link)?.to_owned();
+        let same = |(row, column): (usize, usize)| {
+            self.rows
+                .get(row)
+                .and_then(|cells| cells.get(column))
+                .and_then(|cell| cell.hyperlink.as_deref())
+                == Some(&*link)
+        };
+        let last = usize::from(self.columns.max(1) - 1);
+        let wraps = |row: usize| self.wrapped.get(row).copied().unwrap_or(false);
+        let before = |(row, column): (usize, usize)| match column {
+            0 => row
+                .checked_sub(1)
+                .filter(|&above| wraps(above))
+                .map(|above| (above, last)),
+            _ => Some((row, column - 1)),
+        };
+        let after = |(row, column): (usize, usize)| {
+            if column < last {
+                Some((row, column + 1))
+            } else {
+                wraps(row).then_some((row + 1, 0))
+            }
+        };
+        let mut start = (row, usize::from(column));
+        while let Some(cell) = before(start).filter(|&cell| same(cell)) {
+            start = cell;
+        }
+        let mut end = (row, usize::from(column));
+        while let Some(cell) = after(end).filter(|&cell| same(cell)) {
+            end = cell;
+        }
+        let line = |row: usize| self.first + row as u64;
+        Some(links::TerminalLink {
+            address,
+            start_line: line(start.0),
+            start_column: u16::try_from(start.1).ok()?,
+            end_line: line(end.0),
+            end_column: u16::try_from(end.1).ok()?,
+        })
+    }
+
     /// `selection` as it stands on these rows, from `previous`, the rows it last stood on. As on
     /// Desktop, it goes once its last line is out of reach or the lines are numbered anew, and it
     /// starts no further back than a copy reads. It goes too once text it covered changed, as when
@@ -1340,7 +1392,9 @@ pub(crate) fn snapshot(
 mod tests {
     use super::*;
     use spaceterm_protocol::protocol::Page;
-    use spaceterm_protocol::protocol::screen::{Cells, Cursor, Row, Run, ScreenUpdate, StyleRef};
+    use spaceterm_protocol::protocol::screen::{
+        Cells, Cursor, LinkDefinition, Row, Run, ScreenUpdate, StyleRef,
+    };
     use spaceterm_terminal_client::screen::ScreenDecoder;
 
     /// A reading of a 10x4 screen with 5000 rows of history above it, in `modes`.
@@ -1387,6 +1441,19 @@ mod tests {
         rows: Vec<Row>,
         cursor: Cursor,
     ) -> Arc<ScreenSnapshot<Hyperlink>> {
+        let update = keyframe(history, height, modes, rows, cursor);
+        let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
+        reading.frame(decoder.apply(1, None, update, |_| None).unwrap())
+    }
+
+    /// A whole frame of a screen `height` rows tall below `history`, its top rows `rows`.
+    fn keyframe(
+        history: History,
+        height: u16,
+        modes: Modes,
+        rows: Vec<Row>,
+        cursor: Cursor,
+    ) -> ScreenUpdate {
         let update = ScreenUpdate {
             rows,
             cursor,
@@ -1412,8 +1479,7 @@ mod tests {
             ..ScreenUpdate::default()
         };
         update.validate().unwrap();
-        let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
-        reading.frame(decoder.apply(1, None, update, |_| None).unwrap())
+        update
     }
 
     fn theme() -> PresentationStyle {
@@ -1533,6 +1599,67 @@ mod tests {
 
         let copy = copied(reading.copy(selection((5000, 0), (5001, 6))));
         assert_eq!(copy.as_deref(), Some("ls ~/a.txt -l x/y"));
+    }
+
+    #[test]
+    fn a_tap_on_a_link_finds_all_its_cells_across_the_rows_it_wraps_onto() {
+        let linked = |text: &str, link| Run {
+            style: StyleRef::Default,
+            link: Some(link),
+            text: text.to_owned(),
+            cells: Cells::Narrow,
+        };
+        // Line 5000 wraps onto 5001, the link running across the wrap; 5002 starts another link to
+        // the same address, which is a link of its own, as no wrap joins it.
+        let rows = vec![
+            Row {
+                index: 0,
+                wrapped: true,
+                runs: vec![row(0, "go ", false).runs.remove(0), linked("abcdefg", 1)],
+            },
+            Row {
+                index: 1,
+                wrapped: false,
+                runs: vec![linked("hij", 1), row(1, " x", false).runs.remove(0)],
+            },
+            Row {
+                index: 2,
+                wrapped: false,
+                runs: vec![linked("abc", 1)],
+            },
+        ];
+        let mut reading = Reading::default();
+        reading.attach([1; 32]);
+        let history = History {
+            epoch: 1,
+            oldest: 0,
+            total: 5000,
+        };
+        let update = ScreenUpdate {
+            links: vec![LinkDefinition {
+                id: 1,
+                link: Hyperlink::Url("https://example.com/a".into()),
+            }],
+            ..keyframe(history, 4, Modes::default(), rows, Cursor::default())
+        };
+        update.validate().unwrap();
+        let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
+        reading.frame(decoder.apply(1, None, update, links::resolve).unwrap());
+        let (_, window) = reading.present(&theme()).unwrap();
+        let link = |start: (u64, u16), end: (u64, u16)| links::TerminalLink {
+            address: "https://example.com/a".to_owned(),
+            start_line: start.0,
+            start_column: start.1,
+            end_line: end.0,
+            end_column: end.1,
+        };
+
+        let wrapped = Some(link((5000, 3), (5001, 2)));
+        assert_eq!(window.link_at(5000, 3), wrapped);
+        assert_eq!(window.link_at(5001, 1), wrapped);
+        assert_eq!(window.link_at(5002, 0), Some(link((5002, 0), (5002, 2))));
+        assert_eq!(window.link_at(5000, 1), None);
+        assert_eq!(window.link_at(5001, 4), None);
     }
 
     #[test]

@@ -521,7 +521,6 @@ final class TerminalView: ExpoView {
     // The lines go with the keyboard frame by frame, rather than as the scroll view's bounds.
     UIView.performWithoutAnimation {
       if canvas.inset != shown { canvas.inset = shown }
-      // Rows stretch to fill the grid, so it starts and ends the same distance from the bars.
       scroll.rowHeight = canvas.rowHeight
       scroll.inset = shown
       scroll.layout()

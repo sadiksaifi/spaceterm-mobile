@@ -9,21 +9,12 @@ import {
   opacity,
   padding,
 } from "@expo/ui/swift-ui/modifiers";
-import { use } from "react";
-import { useWindowDimensions } from "react-native";
 
 import { TerminalSnapshot } from "@/modules/terminal";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 
-import { BarInset, HeaderInset } from "../../frame-model";
-import {
-  pageGridHeight,
-  paneTextScale,
-  STATE_TEXT,
-  TILE_TEXT,
-  type SnapshotText,
-} from "../../snapshot";
+import { paneTextScale, STATE_TEXT, TILE_TEXT, type SnapshotText } from "../../snapshot";
 import { useTerminalFontSize } from "../../terminal";
 import { sessionText } from "../../text";
 
@@ -50,9 +41,6 @@ export function PaneSnapshot({
   hidden?: boolean;
 }) {
   const fontSize = useTerminalFontSize();
-  const { height } = useWindowDimensions();
-  const header = use(HeaderInset);
-  const bar = use(BarInset);
   const part = (
     <Rectangle modifiers={[foregroundStyle({ type: "color", color: terminal.background })]} />
   );
@@ -92,7 +80,6 @@ export function PaneSnapshot({
       columns={screen.columns}
       colors={terminal}
       fontSize={fontSize}
-      gridHeight={pageGridHeight(height, header, bar)}
       // The page is `paneTextScale` times a tile's size.
       scale={paneTextScale(fontSize) / scale}
       inset={{ top: text.vertical * scale, left: text.horizontal * scale }}

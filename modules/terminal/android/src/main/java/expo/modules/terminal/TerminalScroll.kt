@@ -341,20 +341,25 @@ class TerminalScroll(private val host: View) {
 
   /** The rows that fit whole between the insets. */
   private val fits: Int
-    // Rounded, as stretched rows fill the room exactly.
-    get() = max(1, ((host.height - inset.top - inset.bottom) / rowHeight + 0.001f).toInt())
+    // A hair over, so a row that fits exactly still counts despite rounding.
+    get() = max(1, (room + 0.001).toInt())
+
+  /** How many rows the room between the insets holds, the part of one under the grid included. */
+  private val room: Double
+    get() = ((host.height - inset.top - inset.bottom) / rowHeight).toDouble()
 
   /**
    * The offsets the view may take: from the oldest line the view can show at its top to the
    * screen's last row at the grid's bottom, or the screen's top row at the grid's top when the
-   * screen is shorter than the grid.
+   * screen is shorter than the grid. The grid's bottom is its last whole row's, so the room under
+   * it stays the same as the Machine catches up with a grid of another size.
    */
   private fun bounds(): Pair<Double, Double> {
     val screen = screen ?: return 0.0 to 0.0
     val place = screen.place
     val lowest = (place.oldest - base).toLong().toDouble() * rowHeight
-    val rows = screen.rows.toDouble() * rowHeight + inset.top + inset.bottom
-    val end = (place.screen - base).toLong().toDouble() * rowHeight + max(rows, host.height.toDouble())
+    val rows = max(0, screen.rows.toInt() - fits).toDouble() * rowHeight
+    val end = (place.screen - base).toLong().toDouble() * rowHeight + rows + host.height
     return lowest to max(lowest, end - host.height)
   }
 
@@ -436,9 +441,9 @@ class TerminalScroll(private val host: View) {
   /** The offset that puts line `line` at the view's top. */
   private fun offsetOf(line: Double): Double = (line - base.toDouble()) * rowHeight
 
-  /** Whether lines `first` through `last` all show between the insets. */
+  /** Whether lines `first` through `last` all show between the insets, under the grid included. */
   fun shows(first: ULong, last: ULong): Boolean =
-    first.toDouble() >= floor(top) && last.toDouble() + 1 <= top + fits
+    first.toDouble() >= floor(top) && last.toDouble() + 1 <= top + room
 
   /**
    * Moves the view the least that shows lines `first` through `last`, or as many of them as fit

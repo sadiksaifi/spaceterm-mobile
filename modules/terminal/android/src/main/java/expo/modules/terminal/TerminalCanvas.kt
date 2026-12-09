@@ -179,14 +179,11 @@ class TerminalCanvas(context: Context) :
     get() = ((height - inset.top - inset.bottom) / metrics.height).toInt()
 
   /**
-   * A row's height: the font's, stretched by the fraction of a row the whole rows would leave, so
-   * the rows fill the room between the insets exactly and the grid ends where they do.
+   * A row's height: the font's, whatever room the insets leave, so the lines keep their place as
+   * the keyboard comes and goes. Room for less than a row stays under the grid.
    */
   val rowHeight: Float
-    get() {
-      val room = height - inset.top - inset.bottom
-      return if (lines >= 1) max(metrics.height, room / lines) else metrics.height
-    }
+    get() = metrics.height
 
   /** The grid that fits, or `null` without room for a terminal. */
   val grid: TerminalSize?
@@ -321,8 +318,7 @@ class TerminalCanvas(context: Context) :
     drawer.columns = screen.columns.toInt()
     drawer.right = width.toFloat()
     drawer.blinkVisible = blinkVisible
-    // The font's, centered in the stretched row on whole pixels.
-    drawer.baseline = metrics.baseline + floor((rowHeight - metrics.height) / 2)
+    drawer.baseline = metrics.baseline
     // The offset from the grid's top is whole pixels, so text stays sharp while it moves.
     val offset = rowStart(top)
     val cursor = screen.cursor

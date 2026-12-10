@@ -75,11 +75,12 @@ final class UploadPill: UIView {
     retry.setContentCompressionResistancePriority(.required, for: .horizontal)
     retry.addAction(UIAction { [weak self] _ in self?.onRetry?() }, for: .primaryActionTriggered)
 
+    // The circled cross a search field clears with, as wide as the ring at the other end.
     var cancelLook = UIButton.Configuration.plain()
     cancelLook.image = UIImage(
-      systemName: "xmark",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-    cancelLook.baseForegroundColor = .label
+      systemName: "xmark.circle.fill",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 15.5, weight: .regular))
+    cancelLook.baseForegroundColor = .secondaryLabel
     cancelLook.contentInsets = .zero
     cancel.configuration = cancelLook
     cancel.addAction(

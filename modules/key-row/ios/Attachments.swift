@@ -335,10 +335,13 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
     _ = copies
   }
 
-  /** Copies `url` into a private folder of its own, under `name`. */
+  /**
+   * Copies `url` into a private folder of its own, to go as `name`. The copy has a short name of
+   * its own, as `name` may be as long as the file system allows, and a package's archive longer.
+   */
   static func copy(_ url: URL, name: String) -> Attachment? {
     let folder = copies.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    let copy = folder.appendingPathComponent(name.replacingOccurrences(of: "/", with: "_"))
+    let copy = folder.appendingPathComponent("copy")
     do {
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       try FileManager.default.copyItem(at: url, to: copy)

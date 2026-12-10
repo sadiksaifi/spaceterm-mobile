@@ -295,13 +295,20 @@ final class FileAttachment: AttachmentFile, @unchecked Sendable {
    */
   static func open(_ url: URL, coordinator: NSFileCoordinator) -> Attachment? {
     let scoped = url.startAccessingSecurityScopedResource()
+    // A package, as a rich text document with pictures, is a folder the Files browser shows as
+    // one file: it goes as the zip archive the system makes of it, as a share sheet sends it.
+    let package = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
     var attachment: Attachment?
     var error: NSError?
-    coordinator.coordinate(readingItemAt: url, options: [], error: &error) { readable in
-      attachment = make(
-        url: readable, name: url.lastPathComponent, owned: false, scoped: scoped ? url : nil)
+    coordinator.coordinate(
+      readingItemAt: url, options: package ? .forUploading : [], error: &error
+    ) { readable in
+      attachment =
+        package
+        ? copy(readable, name: url.lastPathComponent + ".zip")
+        : make(url: readable, name: url.lastPathComponent, owned: false, scoped: scoped ? url : nil)
     }
-    if attachment == nil, scoped { url.stopAccessingSecurityScopedResource() }
+    if package || attachment == nil, scoped { url.stopAccessingSecurityScopedResource() }
     return attachment
   }
 

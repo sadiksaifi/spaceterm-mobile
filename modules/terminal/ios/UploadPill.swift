@@ -52,8 +52,6 @@ final class UploadPill: UIView {
     label.adjustsFontForContentSizeCategory = true
     label.textColor = .label
     label.numberOfLines = 2
-    // The words take the room, so the percentage and Cancel stay put as the phase changes.
-    label.setContentHuggingPriority(.defaultLow, for: .horizontal)
     percent.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
       for: .monospacedDigitSystemFont(ofSize: Self.textSize, weight: .regular))
     percent.adjustsFontForContentSizeCategory = true
@@ -75,7 +73,7 @@ final class UploadPill: UIView {
     retry.setContentCompressionResistancePriority(.required, for: .horizontal)
     retry.addAction(UIAction { [weak self] _ in self?.onRetry?() }, for: .primaryActionTriggered)
 
-    // The circled cross a search field clears with, as wide as the ring at the other end.
+    // The circled cross a search field clears with, as tall as the ring at the other end.
     var cancelLook = UIButton.Configuration.plain()
     cancelLook.image = UIImage(
       systemName: "xmark.circle.fill",

@@ -143,8 +143,10 @@ final class TerminalView: ExpoView {
   private var uploadTop: NSLayoutConstraint?
   /** The space between the header and the upload. */
   private static let uploadGap: CGFloat = 8
-  /** The upload's width where the terminal is wider, about a phone's in portrait less margins. */
-  private static let uploadWidth: CGFloat = 340
+  /** The narrowest the upload gets, so a short phase like Preparing still reads as a capsule. */
+  private static let uploadMinWidth: CGFloat = 240
+  /** The share of the terminal's width the upload grows to at most. */
+  private static let uploadMaxShare: CGFloat = 0.9
   private let bellFeedback = UIImpactFeedbackGenerator(style: .light)
   /** Keeps Find's bar above the bar under the lines while the keyboard is down. */
   private var findAboveBar: NSLayoutConstraint?
@@ -297,12 +299,10 @@ final class TerminalView: ExpoView {
     upload.translatesAutoresizingMaskIntoConstraints = false
     addSubview(upload)
     let top = upload.topAnchor.constraint(equalTo: topAnchor, constant: header + Self.uploadGap)
-    // One width whatever it says, so Cancel stays under the finger as the words change.
-    let width = upload.widthAnchor.constraint(equalToConstant: Self.uploadWidth)
-    width.priority = .defaultHigh
     NSLayoutConstraint.activate([
       top,
-      width,
+      upload.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.uploadMinWidth),
+      upload.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: Self.uploadMaxShare),
       upload.centerXAnchor.constraint(equalTo: centerXAnchor),
       upload.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
       upload.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),

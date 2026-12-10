@@ -217,6 +217,42 @@ pub struct TerminalStyle {
     pub cursor: u32,
     /// The 16 ANSI colors: normal, then bright.
     pub palette: Vec<u32>,
+    /// Faint text in each of the 8 normal ANSI colors. Any other length draws faint text at half
+    /// strength.
+    pub dim: Vec<u32>,
+    /// Faint text in the foreground color.
+    pub dim_foreground: u32,
+    /// Bold text in the foreground color.
+    pub bright_foreground: u32,
+}
+
+/// This device's Terminal Theme as the terminal draws it: what the Machine is told, and the colors
+/// of faint and bold text, which only this device draws with.
+#[derive(Debug, Clone)]
+pub(crate) struct Theme {
+    pub(crate) presentation: PresentationStyle,
+    pub(crate) dim: Option<[[u8; 3]; 8]>,
+    pub(crate) dim_foreground: [u8; 3],
+    pub(crate) bright_foreground: [u8; 3],
+}
+
+impl From<&TerminalStyle> for Theme {
+    fn from(style: &TerminalStyle) -> Self {
+        let dim = <[u32; 8]>::try_from(style.dim.as_slice())
+            .ok()
+            .map(|dim| dim.map(rgb));
+        Self {
+            presentation: presentation(style),
+            dim,
+            dim_foreground: rgb(style.dim_foreground),
+            bright_foreground: rgb(style.bright_foreground),
+        }
+    }
+}
+
+fn rgb(color: u32) -> [u8; 3] {
+    let [_, r, g, b] = color.to_be_bytes();
+    [r, g, b]
 }
 
 /// One Pane's live terminal. Calls come from the platform's main thread and never wait for the
@@ -471,9 +507,10 @@ impl PaneTerminal {
     }
 
     pub fn set_style(&self, style: TerminalStyle) {
-        let style = presentation(&style);
+        let theme = Theme::from(&style);
+        let style = theme.presentation.clone();
         let mut view = self.shared.lock();
-        view.style = style.clone();
+        view.style = theme;
         view.styles += 1;
         if let Some(channel) = &view.channel
             && let Ok(number) = channel.channel()
@@ -802,7 +839,7 @@ pub(crate) fn open(
         revisions: revisions.clone(),
         view: Mutex::new(View {
             size: pane_size(size).unwrap_or(fallback),
-            style: presentation(&style),
+            style: Theme::from(&style),
             styles: 0,
             frame_rate: frame_rate(display),
             visible: true,
@@ -877,7 +914,7 @@ struct Shared {
 /// What the platform's calls and the worker share.
 struct View {
     size: PaneSize,
-    style: PresentationStyle,
+    style: Theme,
     /// Counts the platform's changes to `style`.
     styles: u64,
     /// The most screens a second the Machine sends: see `frame_rate`.
@@ -1592,7 +1629,7 @@ fn claim(shared: &Arc<Shared>, link: &CoreLink, number: u64, claim: AttachmentCl
     };
     let (size, style, styles) = {
         let view = shared.lock();
-        (view.size, view.style.clone(), view.styles)
+        (view.size, view.style.presentation.clone(), view.styles)
     };
     // Submitted under the fence, and only while the terminal is not released: a terminal
     // released before its claim went cannot take the Pane from the one opened after it.
@@ -1651,7 +1688,7 @@ fn live(
         {
             let _ = channel.request(Operation::Style {
                 channel: number,
-                style: view.style.clone(),
+                style: view.style.presentation.clone(),
             });
         }
         view.sent = Some(size);
@@ -2339,10 +2376,6 @@ fn pane_size(size: TerminalSize) -> Option<PaneSize> {
 }
 
 pub(crate) fn presentation(style: &TerminalStyle) -> PresentationStyle {
-    let rgb = |color: u32| {
-        let [_, r, g, b] = color.to_be_bytes();
-        [r, g, b]
-    };
     let mut palette = [[0; 3]; 16];
     for (slot, color) in palette.iter_mut().zip(&style.palette) {
         *slot = rgb(*color);
@@ -2356,7 +2389,8 @@ pub(crate) fn presentation(style: &TerminalStyle) -> PresentationStyle {
         palette,
         cursor: rgb(style.cursor),
         cursor_text: None,
-        bold_as_bright: false,
+        // Bold text in the 8 normal colors takes their bright ones, as Desktop draws it by default.
+        bold_as_bright: true,
     }
 }
 

@@ -29,6 +29,9 @@ export const desktopPalettes: Readonly<Record<ThemeAppearance, TerminalColors>> 
       "#258f98",
       "#242424",
     ],
+    dim: ["#9c9c9c", "#7a3038", "#33603c", "#664a22", "#34547f", "#5f4468", "#2f5d62", "#606060"],
+    dimForeground: "#686868",
+    brightForeground: "#111111",
   },
   dark: {
     background: "#191919",
@@ -54,6 +57,9 @@ export const desktopPalettes: Readonly<Record<ThemeAppearance, TerminalColors>> 
       "#82d3d9",
       "#f0f0f0",
     ],
+    dim: ["#1f1f1f", "#a24c4e", "#5e895a", "#a38443", "#4a78ae", "#8c64a0", "#468a90", "#8a8a8a"],
+    dimForeground: "#8a8a8a",
+    brightForeground: "#f0f0f0",
   },
 };
 

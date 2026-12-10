@@ -34,6 +34,9 @@ const added = (name: string, appearance: "light" | "dark"): TerminalTheme => ({
       "#000000",
       "#000000",
     ],
+    dim: ["#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000", "#000000"],
+    dimForeground: "#ffffff",
+    brightForeground: "#ffffff",
   },
 });
 

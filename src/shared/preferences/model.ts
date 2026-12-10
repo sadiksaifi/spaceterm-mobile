@@ -14,6 +14,12 @@ export type TerminalColors = {
   cursor: string;
   normal: AnsiColors;
   bright: AnsiColors;
+  /** Faint text in each normal color. */
+  dim: AnsiColors;
+  /** Faint text in the foreground color. */
+  dimForeground: string;
+  /** Bold text in the foreground color. Bold text in a normal color takes its bright one. */
+  brightForeground: string;
 };
 
 /** Where a theme came from, which decides whether it can be removed and what its row says. */

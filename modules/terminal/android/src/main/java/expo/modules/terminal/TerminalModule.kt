@@ -72,12 +72,16 @@ data class TerminalColors(
   @Field val foreground: String = "#ffffff",
   @Field val cursor: String = "#ffffff",
   @Field val normal: List<String> = emptyList(),
-  @Field val bright: List<String> = emptyList()
+  @Field val bright: List<String> = emptyList(),
+  @Field val dim: List<String> = emptyList(),
+  @Field val dimForeground: String = "#808080",
+  @Field val brightForeground: String = "#ffffff"
 ) : Record {
   val style: TerminalStyle
     get() = TerminalStyle(
       foreground = rgb(foreground), background = rgb(background), cursor = rgb(cursor),
-      palette = (normal + bright).map(::rgb)
+      palette = (normal + bright).map(::rgb), dim = dim.map(::rgb),
+      dimForeground = rgb(dimForeground), brightForeground = rgb(brightForeground)
     )
 }
 

@@ -5,11 +5,12 @@
 //!
 //! The platform scrolls point by point, so a screen carries the lines around the view as well:
 //! a screen's worth above and below it, drawn before the finger gets there.
+use super::Theme;
 use super::draw::{Painter, TerminalCursor, TerminalLine};
 use super::graphics::TerminalImage;
 use super::links;
 use spaceterm_protocol::pane::effects::Hyperlink;
-use spaceterm_protocol::pane::{self, Pointer, PresentationStyle, Wheel, WheelPhase};
+use spaceterm_protocol::pane::{self, Pointer, Wheel, WheelPhase};
 use spaceterm_protocol::protocol::Page;
 use spaceterm_protocol::protocol::screen::{Colors, Geometry, History, Modes};
 use spaceterm_terminal_client::find::{FindDirection, FindQueryGeneration};
@@ -919,10 +920,7 @@ impl Reading {
 
     /// The lines to draw in `theme`: the view's, and a screen's worth above and below it, with
     /// their rows.
-    pub(crate) fn present(
-        &mut self,
-        theme: &PresentationStyle,
-    ) -> Option<(TerminalScreen, Window)> {
+    pub(crate) fn present(&mut self, theme: &Theme) -> Option<(TerminalScreen, Window)> {
         self.restore_current();
         let frame = self.frame.as_ref()?;
         let painter = Painter::new(&frame.colors, frame.modes.reversed, theme);
@@ -1487,15 +1485,20 @@ mod tests {
         update
     }
 
-    fn theme() -> PresentationStyle {
-        PresentationStyle {
-            light: false,
-            foreground: [0xff; 3],
-            background: [0; 3],
-            palette: [[0x80; 3]; 16],
-            cursor: [0xff; 3],
-            cursor_text: None,
-            bold_as_bright: false,
+    fn theme() -> Theme {
+        Theme {
+            presentation: spaceterm_protocol::pane::PresentationStyle {
+                light: false,
+                foreground: [0xff; 3],
+                background: [0; 3],
+                palette: [[0x80; 3]; 16],
+                cursor: [0xff; 3],
+                cursor_text: None,
+                bold_as_bright: true,
+            },
+            dim: None,
+            dim_foreground: [0x80; 3],
+            bright_foreground: [0xff; 3],
         }
     }
 

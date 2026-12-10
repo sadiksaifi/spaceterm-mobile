@@ -44,7 +44,9 @@ struct TerminalSnapshotView: ExpoSwiftUI.View {
 struct Snapshot: Equatable {
   var rows: [[ScreenRun]] = []
   var columns: UInt16 = 0
-  var style = TerminalStyle(foreground: 0, background: 0, cursor: 0, palette: [])
+  var style = TerminalStyle(
+    foreground: 0, background: 0, cursor: 0, palette: [], dim: [], dimForeground: 0,
+    brightForeground: 0)
   /** The live terminal's font size, in the page's points. */
   var fontSize: CGFloat = 13
   /** How many of the page's points one of the view's is. */

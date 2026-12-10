@@ -1,4 +1,5 @@
 import { builtInThemes } from "./built-in-themes";
+import { derivedColors } from "./derived-colors";
 import type {
   Appearance,
   Preferences,
@@ -183,7 +184,7 @@ function read(stored: string | null): Kept {
       light: typeof chosen.light === "string" ? chosen.light : initial.chosen.light,
       dark: typeof chosen.dark === "string" ? chosen.dark : initial.chosen.dark,
     },
-    added: Array.isArray(value.added) ? oncePerId(value.added.filter(isTheme)) : [],
+    added: Array.isArray(value.added) ? oncePerId(value.added.filter(isTheme).map(complete)) : [],
   });
 }
 
@@ -211,6 +212,27 @@ const isColor = (value: unknown) => typeof value === "string" && /^#[0-9a-f]{6}$
 const isAnsi = (value: unknown) =>
   Array.isArray(value) && value.length === 8 && value.every(isColor);
 
+/**
+ * A kept theme with every color: one added before themes had faint and bold colors takes those
+ * Desktop would give it.
+ */
+function complete(theme: TerminalTheme): TerminalTheme {
+  const { colors } = theme;
+  const derived = derivedColors(colors);
+  return {
+    ...theme,
+    colors: {
+      ...colors,
+      dim: isAnsi(colors.dim) ? colors.dim : derived.dim,
+      dimForeground: isColor(colors.dimForeground) ? colors.dimForeground : derived.dimForeground,
+      brightForeground: isColor(colors.brightForeground)
+        ? colors.brightForeground
+        : derived.brightForeground,
+    },
+  };
+}
+
+/** A kept theme, faint and bold colors aside: see `complete`. */
 function isTheme(value: unknown): value is TerminalTheme {
   if (!isRecord(value) || !isRecord(value.colors) || !isRecord(value.source)) return false;
   const { colors, source } = value;

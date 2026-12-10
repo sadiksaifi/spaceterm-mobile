@@ -1,4 +1,5 @@
 import { desktopPalettes } from "@/shared/preferences/built-in-themes";
+import { derivedColors } from "@/shared/preferences/derived-colors";
 import type { AnsiColors, TerminalTheme, ThemeAppearance } from "@/shared/preferences/model";
 
 /** Where a Zed theme file came from: an extension in Zed's store, or a file the person picked. */
@@ -105,8 +106,18 @@ function terminalColors(style: Record<string, unknown>, appearance: ThemeAppeara
       (name, index) => first(background, `terminal.ansi.${prefix}${name}`) ?? colors[index],
     ) as unknown as AnsiColors;
   const normal = ansi("", fallback.normal);
-  // A theme with its own normal colors keeps their hues where it leaves out a bright one.
-  return { background, foreground, cursor, normal, bright: ansi("bright_", normal) };
+  // A theme with its own normal colors keeps their hues where it leaves out a bright or faint one.
+  const derived = derivedColors({ background, foreground, normal });
+  return {
+    background,
+    foreground,
+    cursor,
+    normal,
+    bright: ansi("bright_", normal),
+    dim: ansi("dim_", derived.dim),
+    dimForeground: first(background, "terminal.dim_foreground") ?? derived.dimForeground,
+    brightForeground: first(background, "terminal.bright_foreground") ?? derived.brightForeground,
+  };
 }
 
 type Color = { rgb: readonly [number, number, number]; alpha: number };

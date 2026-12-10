@@ -1,7 +1,7 @@
 //! A Pane's visible terminal text as its card draws it, read from the Machine without a channel.
 use crate::record_file::hex;
 use crate::terminal::draw::{Painter, TerminalLine};
-use crate::terminal::{TerminalStyle, presentation};
+use crate::terminal::{TerminalStyle, Theme};
 use spaceterm_protocol::pane::Color;
 use spaceterm_protocol::protocol::preview::{PanePreview, Screen, State};
 use spaceterm_protocol::protocol::screen::{Cells, Colors, Row, Run, StyleRef, flags};
@@ -86,14 +86,15 @@ pub struct DrawnScreen {
 /// this device's Terminal Theme: palette entries past the theme's 16 are xterm's.
 #[uniffi::export]
 pub fn draw_screen(rows: Vec<Vec<ScreenRun>>, columns: u16, style: TerminalStyle) -> DrawnScreen {
-    let theme = presentation(&style);
+    let theme = Theme::from(&style);
+    let own = &theme.presentation;
     let mut palette: Vec<[u8; 3]> = (0..=255).map(xterm).collect();
-    palette[..16].copy_from_slice(&theme.palette);
+    palette[..16].copy_from_slice(&own.palette);
     let colors = Colors {
-        foreground: theme.foreground,
-        background: theme.background,
-        cursor: theme.cursor,
-        cursor_text: theme.background,
+        foreground: own.foreground,
+        background: own.background,
+        cursor: own.cursor,
+        cursor_text: own.background,
         palette,
         foreground_overridden: false,
         background_overridden: false,
@@ -575,6 +576,9 @@ mod tests {
             background: 0x00_0000,
             cursor: 0x00_ff00,
             palette,
+            dim: Vec::new(),
+            dim_foreground: 0x80_8080,
+            bright_foreground: 0xff_ffff,
         }
     }
 

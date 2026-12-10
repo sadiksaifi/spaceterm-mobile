@@ -1,6 +1,10 @@
 import type { TerminalTheme, ThemeAppearance } from "./model";
 
-/** SpaceTerm's own palettes, the same as SpaceTerm Desktop's. */
+/**
+ * SpaceTerm's own palettes, the same as SpaceTerm Desktop's except for the background. Desktop
+ * stops short of pure black and white for the displays it meets; phones mostly have OLED screens,
+ * where pure black and white look their best.
+ */
 export const builtInThemes: Readonly<Record<ThemeAppearance, TerminalTheme>> = {
   light: {
     id: "spaceterm-light",
@@ -8,7 +12,7 @@ export const builtInThemes: Readonly<Record<ThemeAppearance, TerminalTheme>> = {
     appearance: "light",
     source: { kind: "built-in" },
     colors: {
-      background: "#fdfdfd",
+      background: "#ffffff",
       foreground: "#242424",
       cursor: "#3a3a3a",
       normal: [
@@ -39,7 +43,7 @@ export const builtInThemes: Readonly<Record<ThemeAppearance, TerminalTheme>> = {
     appearance: "dark",
     source: { kind: "built-in" },
     colors: {
-      background: "#191919",
+      background: "#000000",
       foreground: "#d8d8d8",
       cursor: "#d8d8d8",
       normal: [

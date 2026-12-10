@@ -1,3 +1,4 @@
+import CoreText
 import Libspaceterm
 import UIKit
 
@@ -39,6 +40,8 @@ final class UploadPill: UIView {
   private let failed = UINotificationFeedbackGenerator()
   /** The failure last shown, so it is told once. */
   private var toldFailure: UploadFailure?
+  /** What the capsule says, which `layoutSubviews` breaks into the label's lines. */
+  private var words = ""
   /** Whether the close button dismisses a failure Try Again cannot mend, rather than cancelling. */
   private var dismisses = false
   /** When Cancel was tapped, until the upload tells it ended. */
@@ -61,6 +64,7 @@ final class UploadPill: UIView {
       textStyle: .subheadline, scale: .large)
     warning.setContentHuggingPriority(.required, for: .horizontal)
     warning.setContentCompressionResistancePriority(.required, for: .horizontal)
+    warning.contentMode = .center
     warning.isAccessibilityElement = false
     label.font = Self.font(.semibold)
     label.adjustsFontForContentSizeCategory = true
@@ -76,7 +80,8 @@ final class UploadPill: UIView {
     percent.isAccessibilityElement = false
 
     var retryLook = UIButton.Configuration.plain()
-    retryLook.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+    // Its words sit a gap from what is beside them, as every part does; `hitTest` gives it its room.
+    retryLook.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
     retryLook.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
       var attributes = $0
       attributes.font = Self.font(.semibold)
@@ -110,19 +115,19 @@ final class UploadPill: UIView {
 
     row.axis = .horizontal
     row.alignment = .center
-    row.spacing = 10
+    row.spacing = Self.gap
     row.translatesAutoresizingMaskIntoConstraints = false
     for view in [ring, warning, label, percent, retry, cancel] as [UIView] {
       row.addArrangedSubview(view)
     }
-    row.setCustomSpacing(4, after: percent)
-    row.setCustomSpacing(0, after: retry)
     // A part leaving folds away inside the capsule rather than spilling past its end.
-    for part in [warning, percent, retry, glass.contentView] as [UIView] {
+    for part in [warning, retry, glass.contentView] as [UIView] {
       part.clipsToBounds = true
     }
-    // Its words keep their place as the capsule grows or shrinks around them.
+    // Its words and share keep their place as the capsule grows or shrinks around them, rather
+    // than showing cut off until it has room for them.
     label.contentMode = .left
+    percent.contentMode = .left
     glass.contentView.addSubview(row)
 
     NSLayoutConstraint.activate([
@@ -139,23 +144,52 @@ final class UploadPill: UIView {
         equalTo: glass.contentView.trailingAnchor, constant: -Self.trailing),
       ring.widthAnchor.constraint(equalToConstant: 20),
       ring.heightAnchor.constraint(equalToConstant: 20),
-      cancel.widthAnchor.constraint(equalToConstant: 32),
-      cancel.heightAnchor.constraint(equalToConstant: 32),
+      // As wide as the circles they draw, not the symbols' images around them, so the gaps reach
+      // them.
+      cancel.widthAnchor.constraint(equalToConstant: 20),
+      warning.widthAnchor.constraint(equalToConstant: 20),
     ])
 
     // VoiceOver reads what it is doing, then its buttons.
     label.isAccessibilityElement = true
     label.accessibilityTraits = .updatesFrequently
-    accessibilityElements = [label, cancel]
+    accessibilityElements = [label, retry, cancel]
   }
 
   override func layoutSubviews() {
-    // Words on two lines measure only against a set width, so they get what the rest leaves.
+    // Words that wrap are broken into lines here, each as wide as its words: a label left to wrap
+    // them measures the space it breaks a line at, which leaves a gap after the words.
     if widest > 0 {
       let wrap = max(0, widest - Self.insets - besideLabel())
-      if label.preferredMaxLayoutWidth != wrap { label.preferredMaxLayoutWidth = wrap }
+      let (lines, longest) = Self.lines(words, font: label.font, within: wrap)
+      let shown = lines.joined(separator: "\n")
+      if label.text != shown { label.text = shown }
+      // A point over, so the label never breaks a line it is given whole.
+      let width = min(wrap, longest.rounded(.up) + 1)
+      if label.preferredMaxLayoutWidth != width { label.preferredMaxLayoutWidth = width }
     }
     super.layoutSubviews()
+  }
+
+  /** `words` broken into the lines that fit `within`, and the widest of them, without spaces. */
+  private static func lines(_ words: String, font: UIFont, within: CGFloat) -> ([String], CGFloat) {
+    let text = NSAttributedString(string: words, attributes: [.font: font])
+    let setter = CTFramesetterCreateWithAttributedString(text)
+    let path = CGPath(rect: CGRect(x: 0, y: 0, width: within, height: 10_000), transform: nil)
+    let frame = CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil)
+    guard let found = CTFrameGetLines(frame) as? [CTLine] else { return ([words], 0) }
+    let all = words as NSString
+    var lines: [String] = []
+    var longest: CGFloat = 0
+    for line in found {
+      let range = CTLineGetStringRange(line)
+      lines.append(
+        all.substring(with: NSRange(location: range.location, length: range.length))
+          .trimmingCharacters(in: .whitespacesAndNewlines))
+      let width = CTLineGetTypographicBounds(line, nil, nil, nil) - CTLineGetTrailingWhitespaceWidth(line)
+      longest = max(longest, CGFloat(width))
+    }
+    return (lines, longest)
   }
 
   /** The room in the row the words do not take: the other parts that show and the gaps. */
@@ -174,30 +208,34 @@ final class UploadPill: UIView {
     return width
   }
 
+  /** The space between each part the capsule shows, and between the capsule's ends and them. */
+  private static let gap: CGFloat = 14
   /** The row's insets from the capsule's ends. */
-  private static let leading: CGFloat = 14
-  private static let trailing: CGFloat = 6
+  private static let leading = gap
+  private static let trailing = gap
   private static var insets: CGFloat { leading + trailing }
 
   /**
-   * Cancel takes the capsule's end and Try Again the room beside it, each across the capsule's
-   * height and a little past its edge, so neither needs a precise finger.
+   * Cancel takes the capsule's end, from what is before it, and Try Again the room beside it up to
+   * the middle of the gap between them, each across the capsule's height and a little past its
+   * edge, so neither needs a precise finger.
    */
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     if shown {
       let height = CGRect(x: 0, y: -Self.slop, width: 0, height: bounds.height + Self.slop * 2)
+      let retrying = !retry.isHidden
       if !cancel.isHidden {
-        let start = convert(cancel.bounds, from: cancel).minX - Self.trailing
+        let start = convert(cancel.bounds, from: cancel).minX - (retrying ? Self.gap / 2 : Self.gap)
         var target = height
         target.origin.x = start
         target.size.width = bounds.maxX + Self.slop - start
         if target.contains(point) { return cancel }
       }
-      if !retry.isHidden {
+      if retrying {
         let frame = convert(retry.bounds, from: retry)
         var target = height
-        target.origin.x = frame.minX - Self.trailing
-        target.size.width = frame.width + Self.trailing
+        target.origin.x = frame.minX - Self.gap
+        target.size.width = frame.width + Self.gap * 1.5
         if target.contains(point) { return retry }
       }
     }
@@ -261,7 +299,10 @@ final class UploadPill: UIView {
     if shown, !UIAccessibility.isReduceMotionEnabled {
       morph(to: words, share: share, parts: parts)
     } else {
+      self.words = words
       label.text = words
+      label.accessibilityLabel = words
+      setNeedsLayout()
       label.alpha = 1
       percent.text = share
       for (part, shows) in parts {
@@ -273,7 +314,7 @@ final class UploadPill: UIView {
     label.accessibilityValue = failing ? nil : percent.text
     if let failure, failure != toldFailure {
       failed.notificationOccurred(.error)
-      UIAccessibility.post(notification: .announcement, argument: label.text)
+      UIAccessibility.post(notification: .announcement, argument: words)
     }
     toldFailure = failure
     present(true)
@@ -285,13 +326,16 @@ final class UploadPill: UIView {
     // The old words stay as a picture that fades, as the new ones would show cut off while the
     // capsule grows to fit them.
     var ghost: UIView?
-    if words != label.text, let picture = label.snapshotView(afterScreenUpdates: false) {
+    if words != self.words, let picture = label.snapshotView(afterScreenUpdates: false) {
       picture.frame = label.convert(label.bounds, to: glass.contentView)
       glass.contentView.addSubview(picture)
       ghost = picture
       label.alpha = 0
     }
+    self.words = words
     label.text = words
+    // VoiceOver reads the words whole, not the lines `layoutSubviews` breaks them into.
+    label.accessibilityLabel = words
     percent.text = share
     let options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction]
     UIView.animate(withDuration: 0.12, delay: 0, options: options) {

@@ -322,15 +322,23 @@ final class TerminalView: ExpoView {
     swipe.onDrag = { [weak self] phase, point in self?.pointer(phase, at: point) }
     swipe.onTouch = { [weak self] point in
       guard let self else { return }
+      let over = hitTest(point, with: nil)
+      // A touch on the upload is the upload's alone: it neither taps the terminal nor takes it
+      // from the client that has it.
+      if over?.isDescendant(of: upload) == true {
+        tapTaken = true
+        touchClaim = nil
+        touchedLink = false
+        return
+      }
       // The scroll view catches a glide itself as the touch lands.
       tapTaken = scroll.gliding || swipe.caught || selection.takesTap
       touchClaim = shownClaim
       terminal?.touched()
       // A tap on a link opens it, instead of raising the keyboard or clicking for the program.
-      // Find's bar and the upload float over the lines and take their own taps.
+      // Find's bar floats over the lines and takes its own taps.
       touchedLink = false
-      let over = hitTest(point, with: nil)
-      let onBar = [findBar, upload].contains { bar in over?.isDescendant(of: bar) ?? false }
+      let onBar = over?.isDescendant(of: findBar) ?? false
       if !tapTaken, !onBar, let link = link(at: point) {
         tapTaken = true
         touchedLink = true

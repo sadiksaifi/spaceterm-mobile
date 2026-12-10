@@ -403,7 +403,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
    */
   private fun placeUpload() {
     val view = upload.view
-    if (view.parent == null) return
+    // Compose measures only in a window, which a view added as this one attaches joins only after
+    // this view's onAttachedToWindow returns.
+    if (!view.isAttachedToWindow) return
     val top = (inset.top * density).roundToInt() + (UPLOAD_GAP * density).roundToInt()
     val room = (UPLOAD_ROOM * density).roundToInt()
     view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(room, MeasureSpec.EXACTLY))
@@ -470,7 +472,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     accessibilityManager.addTouchExplorationStateChangeListener(touchExploration)
     // Over the lines, as the top app bar is. Compose finds its window only once on screen.
     if (upload.view.parent == null) addView(upload.view)
-    placeUpload()
+    // Placed once it is attached too, which happens after this returns, as React Native may not
+    // lay this view out again.
+    post { placeUpload() }
     connect()
     tellPasteboard()
     syncBlink()

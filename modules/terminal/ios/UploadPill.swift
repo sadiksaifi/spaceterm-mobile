@@ -288,6 +288,9 @@ final class UploadPill: UIView {
       share = nil
     }
     let failing = failure != nil
+    // A failure Try Again cannot mend is dismissed alone; Cancel would end the rest of the upload.
+    dismisses = failing && !status.retryable
+    cancel.accessibilityLabel = dismisses ? text.dismiss : text.cancel
     // The row's parts other than the words, and whether each shows in this state.
     let parts: [(UIView, Bool)] = [
       (ring, !failing), (warning, failing), (percent, !failing && share != nil),

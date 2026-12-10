@@ -2,13 +2,31 @@
 cocoapods = "1.17.0"
 java = "zulu-17.70.113.0"
 node = "26.13.1"
+"npm:agent-desktop" = { version = "1.4.1", os = ["macos"] }
+"npm:agent-device" = "0.21.48"
 "npm:eas-cli" = "27.10.0"
+"npm:expo-device-hub" = "0.27.0"
 pnpm = "12.21.0"
 ruby = "4.0.9"
 # libspaceterm's own toolchain, with the device and simulator targets the app ships.
 rust = { version = "1.98.1", profile = "minimal", targets = "aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-linux-android" }
 "cargo:cargo-ndk" = "4.1.2"
 
+[hooks]
+postinstall = { task = "mcp:setup" }
+
 [env]
-ANDROID_HOME = "{{env.HOME}}/Library/Android/sdk"
-_.path = ["{{env.ANDROID_HOME}}/emulator", "{{env.ANDROID_HOME}}/platform-tools"]
+ANDROID_HOME = """
+{%- if env.ANDROID_HOME | default(value='') -%}
+{{ env.ANDROID_HOME }}
+{%- elif os() == 'linux' -%}
+{{ env.HOME }}/Android/Sdk
+{%- else -%}
+{{ env.HOME }}/Library/Android/sdk
+{%- endif -%}
+"""
+_.path = [
+  "{{ env.ANDROID_HOME }}/emulator",
+  "{{ env.ANDROID_HOME }}/platform-tools",
+  "{{ env.ANDROID_HOME }}/cmdline-tools/latest/bin",
+]

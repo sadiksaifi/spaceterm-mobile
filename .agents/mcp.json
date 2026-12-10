@@ -1,0 +1,9 @@
+{
+  "$schema": "./mcp.schema.json",
+  "mcpServers": {
+    "agent-device": {
+      "command": "mise",
+      "args": ["exec", "--", "agent-device", "mcp"]
+    }
+  }
+}

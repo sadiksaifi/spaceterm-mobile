@@ -45,6 +45,9 @@ modules/*/android/build/
 
 # local agent state
 .snap/
+/.mcp.json
+/.codex/config.toml
+/.pi/mcp.json
 
 # libspaceterm builds and bindings, made by `mise run libspaceterm:ios` and `libspaceterm:android`
 modules/libspaceterm/rust/target/

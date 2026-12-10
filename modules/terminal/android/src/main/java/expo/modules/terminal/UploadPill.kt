@@ -250,7 +250,8 @@ internal class UploadPill(context: Context) {
           words,
           style = MaterialTheme.typography.titleSmall,
           color = colors.onSurface,
-          maxLines = 2,
+          // A third line only at the largest text sizes, rather than cutting off why it failed.
+          maxLines = 3,
           overflow = TextOverflow.Ellipsis,
           onTextLayout = { layout ->
             longest[0] = (0 until layout.lineCount).maxOf { ceil(layout.getLineRight(it) - layout.getLineLeft(it)).toInt() }

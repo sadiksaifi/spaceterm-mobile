@@ -69,7 +69,8 @@ final class UploadPill: UIView {
     label.font = Self.font(.semibold)
     label.adjustsFontForContentSizeCategory = true
     label.textColor = .label
-    label.numberOfLines = 2
+    // A third line only at the largest text sizes, rather than cutting off why it failed.
+    label.numberOfLines = 3
     percent.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
       for: .monospacedDigitSystemFont(ofSize: Self.textSize, weight: .regular))
     percent.adjustsFontForContentSizeCategory = true

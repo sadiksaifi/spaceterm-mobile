@@ -70,6 +70,29 @@ export const text = {
     message: "Paste up to {limit} at a time.",
     ok: "OK",
   },
+  /**
+   * Attaching files from the key row, and the upload that sends them to the Machine before their
+   * paths paste. `{size}` stands for every picked file's size. Each failure says why, as far as
+   * the person can act on it.
+   */
+  upload: {
+    attach: "Attach",
+    chooseFiles: cased("Choose Files", "Choose files"),
+    photoLibrary: cased("Photo Library", "Photo library"),
+    preparing: "Preparing",
+    uploading: "Uploading {size}",
+    cancel: cased("Cancel Upload", "Cancel upload"),
+    tryAgain: cased("Try Again", "Try again"),
+    dismiss: "Dismiss",
+    insufficientSpace: "Not enough storage.",
+    notPermitted: "Permission denied.",
+    inUse: "Uploading from another device.",
+    damaged: "Files arrived damaged.",
+    unreadable: "Couldn’t read the files.",
+    connectionLost: "Connection lost.",
+    unsupported: "Update SpaceTerm to send files.",
+    failed: "Upload failed.",
+  },
   /** A copy too large for the clipboard, which copies nothing. Android only: iOS takes any. */
   copyTooLargeAlert: {
     title: cased("Can’t Copy Text", "Can’t copy text"),

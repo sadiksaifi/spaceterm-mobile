@@ -37,6 +37,8 @@ export type TerminalControls = {
   find: () => void;
   /** Terminal Find while it is open on Android, where its field is the top app bar's. */
   finding: TerminalFinding | null;
+  /** Cancels the Pane's upload of attached files while it shows, for a cover over it to offer. */
+  cancelUpload: (() => void) | null;
 };
 
 /** Terminal Find, open, with what it found and what the top app bar's field and buttons do. */

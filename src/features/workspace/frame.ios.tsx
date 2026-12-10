@@ -61,7 +61,12 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const header = headerText(session);
   const [terminals, register] = useLiveTerminals();
   const page = session.zoomed ?? session.only;
-  const menu = moreMenu(session, page === null ? null : (terminals.get(page.id) ?? null));
+  const shown = page === null ? null : (terminals.get(page.id) ?? null);
+  const menu = moreMenu(session, shown);
+  // The Machine's state covers the upload's own controls, so it offers its Cancel: the upload of
+  // the Pane screen on top, which stays under it, or of the Pane the canvas shows whole.
+  const covering = session.onTop ?? page?.id ?? null;
+  const cancelUpload = (covering === null ? null : terminals.get(covering)?.cancelUpload) ?? null;
   const { view, sheet } = session;
   const covered = view.kind === "unreachable";
   const barShown = useBarShown();
@@ -202,6 +207,11 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                         onMachineSettings: session.onMachineSettings,
                         onGetDesktop: () => {},
                       }}
+                      extra={
+                        cancelUpload === null
+                          ? null
+                          : { label: text.upload.cancel, onPress: cancelUpload }
+                      }
                     />
                   </Host>
                 </View>

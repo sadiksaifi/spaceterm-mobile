@@ -10,6 +10,13 @@ import UIKit
 public final class KeyInputView: UIView, UITextInput {
   /** What each key typed, for the terminal to send. */
   public var onTyped: ((Typed) -> Void)?
+  /** Asked as the key row's Attach button opens a picker: the pick the files picked go to,
+   * together. `nil` opens none. */
+  public var onPick: (() -> AttachmentPick?)?
+  /** The words of the key row's Attach button and its menu. */
+  public var attachText = AttachText() {
+    didSet { row.attachText = attachText }
+  }
   /** Whether a tap now raises the keyboard. */
   public var takesTap: () -> Bool = { true }
   /** Told as the view takes the keys, with true, and as it lets them go. */
@@ -35,6 +42,8 @@ public final class KeyInputView: UIView, UITextInput {
     self?.send(typed)
   } hide: {
     [weak self] in _ = self?.resignFirstResponder()
+  } pick: { [weak self] source in
+    self?.pickAttachments(from: source)
   }
   /** What an input method is composing, with its selection, in UTF-16 units of the text. */
   private var composing: (text: String, selection: NSRange)?
@@ -63,10 +72,29 @@ public final class KeyInputView: UIView, UITextInput {
     // One element VoiceOver can find and activate, as a tap raises the keyboard.
     isAccessibilityElement = true
     accessibilityTraits = .button
+    FileAttachment.sweep()
   }
 
   required init?(coder: NSCoder) {
     fatalError("init(coder:) is not supported")
+  }
+
+  /** Shows the picker for `source` over the screen this view is on. */
+  private func pickAttachments(from source: AttachmentSource) {
+    commitComposing()
+    var responder: UIResponder? = self
+    while let next = responder, !(next is UIViewController) { responder = next.next }
+    guard var presenter = responder as? UIViewController, let attach = onPick?() else { return }
+    while let presented = presenter.presentedViewController { presenter = presented }
+    // The keyboard goes down under the picker, and comes back once it closes.
+    let typing = isFirstResponder
+    let picker = AttachmentPicker(
+      closed: { [weak self] in
+        guard let self, typing, active, window != nil else { return }
+        raise()
+      },
+      pick: attach)
+    presenter.present(picker.controller(for: source), animated: true)
   }
 
   // VoiceOver's activation raises the keyboard as a tap does.

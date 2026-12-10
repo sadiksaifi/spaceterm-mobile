@@ -92,6 +92,10 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const [terminals, register] = useLiveTerminals();
   const page = session.zoomed ?? session.only;
   const terminal = page === null ? null : (terminals.get(page.id) ?? null);
+  // The Machine's state covers the upload's own controls, so it offers its Cancel: the upload of
+  // the Pane screen on top, which stays under it, or of the Pane the canvas shows whole.
+  const covering = session.onTop ?? page?.id ?? null;
+  const cancelUpload = (covering === null ? null : terminals.get(covering)?.cancelUpload) ?? null;
   const covered = view.kind === "unreachable";
   // What the cover says, kept a moment after the Machine is back, so it leaves whole.
   const [cover, setCover] = useState(covered ? { state: view.state, machine: view.machine } : null);
@@ -177,6 +181,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
                       onGetDesktop: () => {},
                     }}
                     bottom={bottom + BAR_HEIGHT}
+                    extra={
+                      cancelUpload ? { label: text.upload.cancel, onPress: cancelUpload } : null
+                    }
                   />
                 )}
               </Box>

@@ -76,6 +76,7 @@ export function LiveTerminal({
         pasteText={copy.pasteAlert}
         pasteTooLargeText={copy.pasteTooLargeAlert}
         copyFailedText={copy.copyFailedAlert}
+        uploadText={copy.upload}
         clipboardReadText={copy.clipboardReadAlert}
         clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
         onOpenLink={({ nativeEvent }) => void openBrowserAsync(nativeEvent.url).catch(() => {})}
@@ -84,6 +85,7 @@ export function LiveTerminal({
           controls.onState(event);
         }}
         onUnsent={cover.onUnsent}
+        onUpload={controls.onUpload}
         onPasteboard={controls.onPasteboard}
       />
       {cover.shown !== null && (
@@ -98,6 +100,8 @@ export function LiveTerminal({
                 : () => void terminal.current?.start()
           }
           onClosePane={cover.shown.kind === "connecting" ? null : onClosePane}
+          // The cover hides the upload's own controls, so it offers its Cancel.
+          onCancelUpload={controls.cancelUpload}
         />
       )}
     </>
@@ -110,11 +114,13 @@ function Cover({
   missing,
   onAction,
   onClosePane,
+  onCancelUpload,
 }: {
   cover: TerminalCover;
   missing: Workspace["missing"];
   onAction: (() => void) | undefined;
   onClosePane: (() => void) | undefined | null;
+  onCancelUpload: (() => void) | null;
 }) {
   const colors = useColors();
   const bottom = use(BarInset);
@@ -147,6 +153,9 @@ function Cover({
           <StateActions top={connecting ? 24 : 20}>
             <ActionButton label={action} onPress={onAction} prominent={!connecting} />
             {onClosePane !== null && <ActionButton label={copy.closePane} onPress={onClosePane} />}
+            {onCancelUpload !== null && (
+              <ActionButton label={copy.upload.cancel} onPress={onCancelUpload} />
+            )}
           </StateActions>
         </Centered>
       </Host>

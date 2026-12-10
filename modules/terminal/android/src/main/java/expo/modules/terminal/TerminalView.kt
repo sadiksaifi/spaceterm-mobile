@@ -23,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
+import expo.modules.keyrow.AttachText
 import expo.modules.keyrow.KeyInputView
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
@@ -48,6 +49,7 @@ import uniffi.spaceterm_mobile.TerminalListener
 import uniffi.spaceterm_mobile.TerminalScreen
 import uniffi.spaceterm_mobile.TerminalState
 import uniffi.spaceterm_mobile.TerminalStyle
+import uniffi.spaceterm_mobile.UploadStatus
 
 /**
  * A Pane's live terminal. It claims the Pane while it is on screen, draws each screen the Machine
@@ -92,6 +94,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       if (value == field) return
       field = value
       placeGrid()
+      placeUpload()
     }
 
   /** The top app bar's color, as `0xRRGGBB`, which the lines fade into above the grid. */
@@ -113,6 +116,13 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   var pasteTooLargeText: PasteTooLargeText? = null
   var copyTooLargeText: CopyTooLargeText? = null
   var copyFailedText: CopyFailedText? = null
+
+  var uploadText = UploadText()
+    set(value) {
+      field = value
+      upload.text = value
+      input.attachText = AttachText(value.attach, value.chooseFiles, value.photoLibrary)
+    }
 
   /** What TalkBack calls the terminal, whose lines it reads. */
   var terminalLabel: CharSequence?
@@ -156,6 +166,10 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   val onOpenLink by EventDispatcher()
   /** Whether Terminal Find is open, and what it found, each time that changes: see `findEvent`. */
   val onFind by EventDispatcher()
+  /** Whether the Pane's upload shows, each time that changes, so a cover over the view can offer its Cancel. */
+  val onUpload by EventDispatcher()
+  /** What `onUpload` last told. */
+  private var toldUpload = false
   /**
    * Whether Back now takes a Selection or Find away, by `back`, rather than leave the screen, each
    * time that changes. React Native hears Back before the activity's dispatcher would tell a view.
@@ -163,6 +177,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   val onTakesBack by EventDispatcher()
 
   val input = KeyInputView(context)
+  /** The upload of attached files, under the top app bar. */
+  private val upload = UploadPill(context)
   private val canvas = TerminalCanvas(context)
   private val scroll = TerminalScroll(canvas)
   private val swipe = TerminalSwipe(canvas)
@@ -243,6 +259,14 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     addView(announcer)
     addView(canvas)
     addView(input)
+    input.activity = { appContext.currentActivity }
+    input.onAttachMenu = { syncBack() }
+    // The pick binds to the Pane and Session as the picker opens, not as the files arrive: this
+    // view may be gone by then.
+    input.onPick = { terminal?.pick(canvas.screen?.claim) }
+    upload.onCancel = { terminal?.cancelUpload() }
+    upload.onDismiss = { terminal?.dismissUpload() }
+    upload.onRetry = { terminal?.retryUpload() }
     accessibility.text = { first, last -> terminal?.text(first, last) }
     accessibility.onShowKeyboard = { input.showKeyboard() }
     input.onTyped = typed@{ typed ->
@@ -315,14 +339,23 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     scroll.onDrag = { if (findTyping()) hideFindKeyboard() }
   }
 
-  // Touch exploration finds the lines first, then the views over them, such as the keyboard's.
-  override fun dispatchHoverEvent(event: MotionEvent): Boolean =
-    accessibility.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+  // Touch exploration finds the upload's capsule first, then the lines, then the other views over
+  // them, such as the keyboard's.
+  override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+    if (upload.hits(event.x, event.y) && super.dispatchHoverEvent(event)) return true
+    return accessibility.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+  }
 
-  override fun onInterceptTouchEvent(event: MotionEvent): Boolean = take(event)
+  /** Whether the touch going on came down on the upload's capsule, which then has it all. */
+  private var touchOnUpload = false
+
+  override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) touchOnUpload = upload.hits(event.x, event.y)
+    return !touchOnUpload && take(event)
+  }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
-    take(event)
+    if (!touchOnUpload) take(event)
     return true
   }
 
@@ -361,6 +394,36 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     announcer.measure(MeasureSpec.makeMeasureSpec(1, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(1, MeasureSpec.EXACTLY))
     announcer.layout(0, 0, 1, 1)
     placeGrid()
+    placeUpload()
+  }
+
+  /**
+   * Lays the upload's view across the top, under the top app bar, with room for the capsule at
+   * its tallest, so it never needs laying out again as the capsule changes.
+   */
+  private fun placeUpload() {
+    val view = upload.view
+    // Compose measures only in a window, which a view added as this one attaches joins only after
+    // this view's onAttachedToWindow returns.
+    if (!view.isAttachedToWindow) return
+    val top = (inset.top * density).roundToInt() + (UPLOAD_GAP * density).roundToInt()
+    val room = (UPLOAD_ROOM * density).roundToInt()
+    view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(room, MeasureSpec.EXACTLY))
+    view.layout(0, top, width, top + room)
+  }
+
+  /** Shows what the upload of attached files does now. */
+  internal fun uploadChanged() {
+    showUpload(terminal?.upload())
+  }
+
+  private fun showUpload(status: UploadStatus?) {
+    upload.show(status)
+    val uploading = status != null
+    if (uploading != toldUpload) {
+      toldUpload = uploading
+      onUpload(mapOf("uploading" to uploading))
+    }
   }
 
   /**
@@ -407,6 +470,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     clipboardManager.addPrimaryClipChangedListener(clipChanged)
     viewTreeObserver.addOnGlobalFocusChangeListener(focusChanged)
     accessibilityManager.addTouchExplorationStateChangeListener(touchExploration)
+    // Over the lines, as the top app bar is. Compose finds its window only once on screen.
+    if (upload.view.parent == null) addView(upload.view)
+    // Placed once it is attached too, which happens after this returns, as React Native may not
+    // lay this view out again.
+    post { placeUpload() }
     connect()
     tellPasteboard()
     syncBlink()
@@ -420,6 +488,7 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     accessibilityManager.removeTouchExplorationStateChangeListener(touchExploration)
     close()
     frameRate.stop()
+    removeView(upload.view)
     super.onDetachedFromWindow()
   }
 
@@ -577,6 +646,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal?.retry()
   }
 
+  /** Cancels the Pane's upload, as the pill's Cancel does. */
+  fun cancelUpload() {
+    terminal?.cancelUpload()
+  }
+
   /**
    * Pastes the clipboard's text as Control-Alt-V does, asking first for a paste that could run
    * commands, also while the keyboard is down. One asked for from another window, as the More
@@ -661,13 +735,20 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     terminal?.setFocused(!findTyping() && hasWindowFocus())
   }
 
-  /** Clears a Selection, and its toolbar, first, as Android's text does, then closes Find. */
+  /**
+   * Closes Attach's menu first, then clears a Selection, and its toolbar, as Android's text does,
+   * then closes Find.
+   */
   fun back() {
-    if (selection.takesTap) selection.clear() else closeFind()
+    when {
+      input.attachMenuOpen -> input.attachMenuOpen = false
+      selection.takesTap -> selection.clear()
+      else -> closeFind()
+    }
   }
 
   private fun syncBack() {
-    val takes = selection.takesTap || finding
+    val takes = input.attachMenuOpen || selection.takesTap || finding
     if (takes == toldBack) return
     toldBack = takes
     onTakesBack(mapOf("takes" to takes))
@@ -689,6 +770,8 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       it.close()
     }
     terminal = null
+    // The Pane's uploads go on, and the next terminal on it shows them.
+    showUpload(null)
     opened = emptyList()
     told = null
     touchClaim = null
@@ -875,6 +958,11 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
   }
 }
 
+/** The space between the top app bar and the upload of attached files, in dp. */
+private const val UPLOAD_GAP = 8
+/** The room under the top app bar the upload's capsule may take at its tallest, in dp. */
+private const val UPLOAD_ROOM = 160
+
 /**
  * The most a clip may take on its way to the system, in bytes: half the room a call to it has, so
  * the calls of other apps in flight leave it enough.
@@ -981,6 +1069,10 @@ private class TerminalEvents(view: TerminalView) : TerminalListener {
 
   override fun unsent() {
     main.post { view.get()?.refused() }
+  }
+
+  override fun uploadChanged() {
+    main.post { view.get()?.uploadChanged() }
   }
 
   private fun schedule() {

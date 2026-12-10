@@ -103,6 +103,7 @@ export function LiveTerminal({
           pasteTooLargeText={copy.pasteTooLargeAlert}
           copyTooLargeText={copy.copyTooLargeAlert}
           copyFailedText={copy.copyFailedAlert}
+          uploadText={copy.upload}
           clipboardReadText={copy.clipboardReadAlert}
           clipboard={{ writes: privacy.programsCopyText, reads: privacy.programsReadClipboard }}
           // In a Custom Tab, over the app.
@@ -112,6 +113,7 @@ export function LiveTerminal({
             controls.onState(event);
           }}
           onUnsent={cover.onUnsent}
+          onUpload={controls.onUpload}
           onPasteboard={controls.onPasteboard}
           onFind={controls.onFind}
           onTakesBack={({ nativeEvent }) => setBack({ pane: paneId, takes: nativeEvent.takes })}
@@ -129,6 +131,8 @@ export function LiveTerminal({
                 : () => void terminal.current?.start()
           }
           onClosePane={cover.shown.kind === "connecting" ? null : onClosePane}
+          // The cover hides the upload's own controls, so it offers its Cancel.
+          onCancelUpload={controls.cancelUpload}
         />
       )}
     </>
@@ -141,11 +145,13 @@ function Cover({
   missing,
   onAction,
   onClosePane,
+  onCancelUpload,
 }: {
   cover: TerminalCover;
   missing: Workspace["missing"];
   onAction: (() => void) | undefined;
   onClosePane: (() => void) | undefined | null;
+  onCancelUpload: (() => void) | null;
 }) {
   const colors = useColors();
   const bottom = use(BarInset);
@@ -170,6 +176,11 @@ function Cover({
             {onClosePane !== null && (
               <OutlinedButton onClick={onClosePane} enabled={!!onClosePane}>
                 <Text>{copy.closePane}</Text>
+              </OutlinedButton>
+            )}
+            {onCancelUpload !== null && (
+              <OutlinedButton onClick={onCancelUpload}>
+                <Text>{copy.upload.cancel}</Text>
               </OutlinedButton>
             )}
           </StateActions>

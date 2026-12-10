@@ -1,5 +1,6 @@
 package expo.modules.terminal
 
+import expo.modules.keyrow.AttachmentPicker
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -14,6 +15,9 @@ class TerminalModule : Module() {
   override fun definition() = ModuleDefinition {
     // Expo module names share one namespace, so the name carries the app's.
     Name("SpaceTermTerminal")
+
+    // The key row's pickers hear their results here, as do those an activity recreated meanwhile.
+    OnActivityResult { _, result -> AttachmentPicker.delivered(result.requestCode, result.resultCode, result.data) }
 
     View(TerminalView::class) {
       Prop("machineId") { view: TerminalView, id: String -> view.machineId = id }
@@ -34,12 +38,14 @@ class TerminalModule : Module() {
       Prop("pasteTooLargeText") { view: TerminalView, text: PasteTooLargeText -> view.pasteTooLargeText = text }
       Prop("copyTooLargeText") { view: TerminalView, text: CopyTooLargeText -> view.copyTooLargeText = text }
       Prop("copyFailedText") { view: TerminalView, text: CopyFailedText -> view.copyFailedText = text }
+      Prop("uploadText") { view: TerminalView, text: UploadText -> view.uploadText = text }
 
-      Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onFind", "onTakesBack")
+      Events("onState", "onUnsent", "onPasteboard", "onOpenLink", "onFind", "onTakesBack", "onUpload")
 
       // The view lets go of its terminal on the main thread, so these reach it there too.
       AsyncFunction("start") { view: TerminalView -> view.start() }.runOnQueue(Queues.MAIN)
       AsyncFunction("retry") { view: TerminalView -> view.retry() }.runOnQueue(Queues.MAIN)
+      AsyncFunction("cancelUpload") { view: TerminalView -> view.cancelUpload() }.runOnQueue(Queues.MAIN)
       // It reads the clipboard and may show a dialog, on the main thread.
       AsyncFunction("paste") { view: TerminalView -> view.paste() }.runOnQueue(Queues.MAIN)
       // Terminal Find, whose field is the top app bar's.
@@ -104,6 +110,29 @@ data class CopyFailedText(
   @Field val title: String = "",
   @Field val message: String = "",
   @Field val ok: String = ""
+) : Record
+
+/**
+ * The words of attaching files and of their upload. `{size}` in `uploading` stands for every
+ * picked file's size.
+ */
+data class UploadText(
+  @Field val attach: String = "",
+  @Field val chooseFiles: String = "",
+  @Field val photoLibrary: String = "",
+  @Field val preparing: String = "",
+  @Field val uploading: String = "",
+  @Field val cancel: String = "",
+  @Field val tryAgain: String = "",
+  @Field val dismiss: String = "",
+  @Field val insufficientSpace: String = "",
+  @Field val notPermitted: String = "",
+  @Field val inUse: String = "",
+  @Field val damaged: String = "",
+  @Field val unreadable: String = "",
+  @Field val connectionLost: String = "",
+  @Field val unsupported: String = "",
+  @Field val failed: String = ""
 ) : Record
 
 /** What programs may do with the clipboard, as the person set it. */

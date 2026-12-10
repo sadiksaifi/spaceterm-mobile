@@ -1,5 +1,6 @@
 package expo.modules.keyrow
 
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import uniffi.spaceterm_mobile.AttachmentPick
 import uniffi.spaceterm_mobile.Key
 import uniffi.spaceterm_mobile.KeyInput
 import uniffi.spaceterm_mobile.Latch
@@ -51,6 +53,18 @@ import uniffi.spaceterm_mobile.Typed
 class KeyInputView(context: Context) : View(context), RowActions {
   /** What each key typed, for the terminal to send. */
   var onTyped: ((Typed) -> Unit)? = null
+
+  /**
+   * Asked as the key row's Attach button opens a picker: the pick the files picked go to,
+   * together. `null` opens none.
+   */
+  var onPick: (() -> AttachmentPick?)? = null
+
+  /** The activity the view shows in, which shows the pickers for Attach. */
+  var activity: () -> Activity? = { null }
+
+  /** The words of the key row's Attach button and its menu. */
+  override var attachText by mutableStateOf(AttachText())
 
   /** Whether a tap now raises the keyboard. */
   var takesTap: () -> Boolean = { true }
@@ -151,6 +165,7 @@ class KeyInputView(context: Context) : View(context), RowActions {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) defaultFocusHighlightEnabled = false
     setOnClickListener { if (active && takesTap()) showKeyboard() }
     ViewCompat.setWindowInsetsAnimationCallback(this, KeyboardSlide())
+    AttachmentPicker.sweep(context.cacheDir)
   }
 
   // A button TalkBack activates, as a tap raises the keyboard.
@@ -495,6 +510,32 @@ class KeyInputView(context: Context) : View(context), RowActions {
   }
 
   override fun hide() = hideKeyboard()
+
+  override fun attach(source: AttachmentSource) {
+    commitComposing()
+    val activity = activity() ?: return
+    val attach = onPick?.invoke() ?: return
+    // The keyboard goes down under the picker, and comes back once it closes.
+    val typing = hasFocus() && imeVisible()
+    AttachmentPicker.pick(
+      activity,
+      source,
+      closed = { if (typing && isAttachedToWindow) showKeyboard() },
+      pick = attach
+    )
+  }
+
+  override var attachMenuOpen: Boolean
+    get() = menuOpen
+    set(value) {
+      if (value == menuOpen) return
+      menuOpen = value
+      onAttachMenu?.invoke()
+    }
+  private var menuOpen by mutableStateOf(false)
+
+  /** Attach's menu opened or closed: see `attachMenuOpen`. */
+  var onAttachMenu: (() -> Unit)? = null
 
   override fun keyboardGone() {
     // A hardware keyboard keeps the row up with no system keyboard.

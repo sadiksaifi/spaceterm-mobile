@@ -42,6 +42,8 @@ export type TerminalHandle = {
   start(): Promise<void>;
   /** Claims the Pane again now while connecting. It never starts a shell. */
   retry(): Promise<void>;
+  /** Cancels the Pane's upload of attached files, as its Cancel does. */
+  cancelUpload(): Promise<void>;
   /**
    * Pastes the pasteboard's text as Command-V does on iOS and Control-Alt-V on Android, asking
    * first for a paste that could run commands. Reading the pasteboard may ask the person to allow
@@ -61,6 +63,26 @@ export type TerminalHandle = {
   closeFind(): Promise<void>;
   /** Android: does what Back does while `onTakesBack` says it takes it. */
   back(): Promise<void>;
+};
+
+export type UploadText = {
+  attach: string;
+  chooseFiles: string;
+  photoLibrary: string;
+  preparing: string;
+  uploading: string;
+  cancel: string;
+  tryAgain: string;
+  /** Cancel's label once the upload failed in a way Try Again cannot mend. */
+  dismiss: string;
+  insufficientSpace: string;
+  notPermitted: string;
+  inUse: string;
+  damaged: string;
+  unreadable: string;
+  connectionLost: string;
+  unsupported: string;
+  failed: string;
 };
 
 export type TerminalProps = Pick<ViewProps, "style"> & {
@@ -121,6 +143,12 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
    * opens the app's settings.
    */
   clipboardReadText: { title: string; message: string; settings: string; ok: string };
+  /**
+   * The words of attaching files from the key row and of the upload that sends them: the
+   * attach button and its two sources, the upload's phases with `{size}` standing for every
+   * picked file's size, its actions, and why it failed.
+   */
+  uploadText: UploadText;
   /** Each change of where the Pane's Terminal Session is, starting with the first. */
   onState?: (event: NativeSyntheticEvent<TerminalState>) => void;
   /**
@@ -132,11 +160,16 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   onPasteboard?: (event: NativeSyntheticEvent<{ text: boolean }>) => void;
   /** A tap on a link to `url`, a web address, to open. */
   onOpenLink?: (event: NativeSyntheticEvent<{ url: string }>) => void;
+  /**
+   * Whether the Pane's upload of attached files shows, each time that changes, so what covers
+   * the terminal can offer its Cancel.
+   */
+  onUpload?: (event: NativeSyntheticEvent<{ uploading: boolean }>) => void;
   /** Android: each change of Terminal Find, from `find` until it ends, as by Back. */
   onFind?: (event: NativeSyntheticEvent<TerminalFind>) => void;
   /**
-   * Android: whether Back now clears a Selection, then closes Find, rather than leave the screen,
-   * each time that changes. Back then calls `back`.
+   * Android: whether Back now closes Attach's menu, clears a Selection, then closes Find, rather
+   * than leave the screen, each time that changes. Back then calls `back`.
    */
   onTakesBack?: (event: NativeSyntheticEvent<{ takes: boolean }>) => void;
   ref?: Ref<TerminalHandle>;

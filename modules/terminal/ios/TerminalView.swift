@@ -49,6 +49,18 @@ final class TerminalView: ExpoView {
       setNeedsLayout()
     }
   }
+  /** What the header covers, which the upload of attached files shows just below. */
+  var header: CGFloat = 0 {
+    didSet { if header != oldValue { uploadTop?.constant = header + Self.uploadGap } }
+  }
+  var uploadText = UploadText() {
+    didSet {
+      upload.text = uploadText
+      input.attachText = AttachText(
+        attach: uploadText.attach, chooseFiles: uploadText.chooseFiles,
+        photoLibrary: uploadText.photoLibrary)
+    }
+  }
   var pasteText: PasteText?
   var pasteTooLargeText: PasteTooLargeText?
   var copyFailedText: CopyFailedText?
@@ -83,6 +95,11 @@ final class TerminalView: ExpoView {
   let onPasteboard = EventDispatcher()
   /** A tap on a web link, with its address. */
   let onOpenLink = EventDispatcher()
+  /** Whether the Pane's upload shows, each time that changes, so a cover over the view can offer
+   * its Cancel. */
+  let onUpload = EventDispatcher()
+  /** What `onUpload` last told. */
+  private var toldUpload = false
   /** What VoiceOver says of the line the cursor is on. */
   var cursorLabel = ""
 
@@ -121,6 +138,13 @@ final class TerminalView: ExpoView {
   /** What `onPasteboard` last told. */
   private var toldPasteboard: Bool?
   private let findBar = TerminalFindBar()
+  /** The upload of attached files, under the header. */
+  private let upload = UploadPill()
+  private var uploadTop: NSLayoutConstraint?
+  /** The space between the header and the upload. */
+  private static let uploadGap: CGFloat = 8
+  /** The share of the terminal's width the upload grows to at most. */
+  private static let uploadMaxShare: CGFloat = 0.9
   private let bellFeedback = UIImpactFeedbackGenerator(style: .light)
   /** Keeps Find's bar above the bar under the lines while the keyboard is down. */
   private var findAboveBar: NSLayoutConstraint?
@@ -235,6 +259,11 @@ final class TerminalView: ExpoView {
       }
       canvas.restartBlink()
     }
+    // The pick binds to the Pane and Session as the picker opens, not as the files arrive.
+    input.onPick = { [weak self] in
+      guard let self else { return nil }
+      return terminal?.pick(claim: canvas.screen?.claim)
+    }
     input.onFocus = { [weak self] focused in
       guard let self else { return }
       if !focused { keyboardLeaves(.terminal) }
@@ -264,6 +293,21 @@ final class TerminalView: ExpoView {
     findBar.onQuery = { [weak self] query in self?.terminal?.find(query: query) }
     findBar.onStep = { [weak self] step in self?.terminal?.findStep(step: step) }
     findBar.onClose = { [weak self] in self?.closeFind() }
+    // Over the lines and the bars, as the header's controls are.
+    upload.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(upload)
+    let top = upload.topAnchor.constraint(equalTo: topAnchor, constant: header + Self.uploadGap)
+    NSLayoutConstraint.activate([
+      top,
+      upload.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: Self.uploadMaxShare),
+      upload.centerXAnchor.constraint(equalTo: centerXAnchor),
+      upload.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+      upload.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+    ])
+    uploadTop = top
+    upload.onCancel = { [weak self] in self?.terminal?.cancelUpload() }
+    upload.onDismiss = { [weak self] in self?.terminal?.dismissUpload() }
+    upload.onRetry = { [weak self] in self?.terminal?.retryUpload() }
     swipe.rowHeight = { [weak self] in self?.canvas.rowHeight ?? 1 }
     swipe.onRows = { [weak self] rows, phase, point in
       guard let self, let claim = touchClaim else { return }
@@ -278,6 +322,15 @@ final class TerminalView: ExpoView {
     swipe.onDrag = { [weak self] phase, point in self?.pointer(phase, at: point) }
     swipe.onTouch = { [weak self] point in
       guard let self else { return }
+      let over = hitTest(point, with: nil)
+      // A touch on the upload is the upload's alone: it neither taps the terminal nor takes it
+      // from the client that has it.
+      if over?.isDescendant(of: upload) == true {
+        tapTaken = true
+        touchClaim = nil
+        touchedLink = false
+        return
+      }
       // The scroll view catches a glide itself as the touch lands.
       tapTaken = scroll.gliding || swipe.caught || selection.takesTap
       touchClaim = shownClaim
@@ -285,8 +338,8 @@ final class TerminalView: ExpoView {
       // A tap on a link opens it, instead of raising the keyboard or clicking for the program.
       // Find's bar floats over the lines and takes its own taps.
       touchedLink = false
-      let onFind = hitTest(point, with: nil)?.isDescendant(of: findBar) ?? false
-      if !tapTaken, !onFind, let link = link(at: point) {
+      let onBar = over?.isDescendant(of: findBar) ?? false
+      if !tapTaken, !onBar, let link = link(at: point) {
         tapTaken = true
         touchedLink = true
         linkTap.press(link)
@@ -505,6 +558,7 @@ final class TerminalView: ExpoView {
     let line = scroll.top
     let edge = keyboardEdge.layer.presentation()?.frame.minY ?? keyboardEdge.frame.minY
     super.layoutSubviews()
+    upload.widest = bounds.width * Self.uploadMaxShare
     // The grid fits above the keyboard, as it does above the bar.
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
     var shown = inset
@@ -610,6 +664,7 @@ final class TerminalView: ExpoView {
       var elements: [Any] = lineAccessibilityElements()
       elements.append(input)
       if !findBar.isHidden { elements.append(findBar) }
+      if upload.shown { elements.append(upload) }
       return elements
     }
     set {}
@@ -636,6 +691,11 @@ final class TerminalView: ExpoView {
   /** Claims the Pane again now while the terminal is connecting. */
   func retry() {
     terminal?.retry()
+  }
+
+  /** Cancels the Pane's upload, as the pill's Cancel does. */
+  func cancelUpload() {
+    terminal?.cancelUpload()
   }
 
   /**
@@ -674,6 +734,8 @@ final class TerminalView: ExpoView {
     swipe.stop()
     terminal?.release()
     terminal = nil
+    // The Pane's uploads go on, and the next terminal on it shows them.
+    show(upload: nil)
     opened = []
     told = nil
     touchClaim = nil
@@ -685,6 +747,20 @@ final class TerminalView: ExpoView {
     // Its paste went with its channel, and a copy that failed was of its Pane.
     pasteAlert?.dismiss(animated: false)
     copyAlert?.dismiss(animated: false)
+  }
+
+  /** Shows what the upload of attached files does now. */
+  fileprivate func uploadChanged() {
+    show(upload: terminal?.upload())
+  }
+
+  private func show(upload status: UploadStatus?) {
+    upload.show(status)
+    let uploading = status != nil
+    if uploading != toldUpload {
+      toldUpload = uploading
+      onUpload(["uploading": uploading])
+    }
   }
 
   /** Draws the terminal's latest screen. */
@@ -1035,6 +1111,10 @@ private final class TerminalEvents: TerminalListener, @unchecked Sendable {
 
   func unsent() {
     DispatchQueue.main.async { [weak self] in self?.view?.refused() }
+  }
+
+  func uploadChanged() {
+    DispatchQueue.main.async { [weak self] in self?.view?.uploadChanged() }
   }
 
   private func schedule() {

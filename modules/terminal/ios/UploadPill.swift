@@ -14,9 +14,18 @@ final class UploadPill: UIView {
   var onRetry: (() -> Void)?
   /** Whether it shows now. */
   private(set) var shown = false
+  /** The widest it may grow, which its words wrap within. */
+  var widest: CGFloat = 0 {
+    didSet { if widest != oldValue { setNeedsLayout() } }
+  }
 
   private static let height: CGFloat = 44
-  private let glass = UIVisualEffectView(effect: UIGlassEffect())
+  private let glass: UIVisualEffectView = {
+    // Glass that answers a finger as the system's own controls do.
+    let effect = UIGlassEffect()
+    effect.isInteractive = true
+    return UIVisualEffectView(effect: effect)
+  }()
   private let row = UIStackView()
   private let ring = ProgressRing()
   private let warning = UIImageView(
@@ -32,6 +41,10 @@ final class UploadPill: UIView {
   private var toldFailure: UploadFailure?
   /** Whether the close button dismisses a failure Try Again cannot mend, rather than cancelling. */
   private var dismisses = false
+  /** When Cancel was tapped, until the upload tells it ended. */
+  private var cancelledAt: Date?
+  /** How long the capsule stays away after Cancel for the upload to tell it ended. */
+  private static let cancelWait: TimeInterval = 2
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -47,6 +60,7 @@ final class UploadPill: UIView {
     warning.preferredSymbolConfiguration = UIImage.SymbolConfiguration(
       textStyle: .subheadline, scale: .large)
     warning.setContentHuggingPriority(.required, for: .horizontal)
+    warning.setContentCompressionResistancePriority(.required, for: .horizontal)
     warning.isAccessibilityElement = false
     label.font = Self.font(.semibold)
     label.adjustsFontForContentSizeCategory = true
@@ -84,7 +98,14 @@ final class UploadPill: UIView {
     cancel.addAction(
       UIAction { [weak self] _ in
         guard let self else { return }
-        if dismisses { onDismiss?() } else { onCancel?() }
+        if dismisses {
+          onDismiss?()
+        } else {
+          // It leaves as the finger lifts, not once the upload has told it ended.
+          cancelledAt = Date()
+          present(false)
+          onCancel?()
+        }
       }, for: .primaryActionTriggered)
 
     row.axis = .horizontal
@@ -96,6 +117,12 @@ final class UploadPill: UIView {
     }
     row.setCustomSpacing(4, after: percent)
     row.setCustomSpacing(0, after: retry)
+    // A part leaving folds away inside the capsule rather than spilling past its end.
+    for part in [warning, percent, retry, glass.contentView] as [UIView] {
+      part.clipsToBounds = true
+    }
+    // Its words keep their place as the capsule grows or shrinks around them.
+    label.contentMode = .left
     glass.contentView.addSubview(row)
 
     NSLayoutConstraint.activate([
@@ -107,8 +134,9 @@ final class UploadPill: UIView {
       row.topAnchor.constraint(greaterThanOrEqualTo: glass.contentView.topAnchor, constant: 6),
       row.bottomAnchor.constraint(lessThanOrEqualTo: glass.contentView.bottomAnchor, constant: -6),
       row.centerYAnchor.constraint(equalTo: glass.contentView.centerYAnchor),
-      row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 14),
-      row.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -6),
+      row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: Self.leading),
+      row.trailingAnchor.constraint(
+        equalTo: glass.contentView.trailingAnchor, constant: -Self.trailing),
       ring.widthAnchor.constraint(equalToConstant: 20),
       ring.heightAnchor.constraint(equalToConstant: 20),
       cancel.widthAnchor.constraint(equalToConstant: 32),
@@ -121,18 +149,70 @@ final class UploadPill: UIView {
     accessibilityElements = [label, cancel]
   }
 
-  /** Cancel takes touches across the capsule's height, as large as a button's least target. */
+  override func layoutSubviews() {
+    // Words on two lines measure only against a set width, so they get what the rest leaves.
+    if widest > 0 {
+      let wrap = max(0, widest - Self.insets - besideLabel())
+      if label.preferredMaxLayoutWidth != wrap { label.preferredMaxLayoutWidth = wrap }
+    }
+    super.layoutSubviews()
+  }
+
+  /** The room in the row the words do not take: the other parts that show and the gaps. */
+  private func besideLabel() -> CGFloat {
+    let parts = row.arrangedSubviews.filter { !$0.isHidden }
+    var width: CGFloat = 0
+    for (index, part) in parts.enumerated() {
+      if part !== label {
+        width += part.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
+      }
+      if index < parts.count - 1 {
+        let custom = row.customSpacing(after: part)
+        width += custom == UIStackView.spacingUseDefault ? row.spacing : custom
+      }
+    }
+    return width
+  }
+
+  /** The row's insets from the capsule's ends. */
+  private static let leading: CGFloat = 14
+  private static let trailing: CGFloat = 6
+  private static var insets: CGFloat { leading + trailing }
+
+  /**
+   * Cancel takes the capsule's end and Try Again the room beside it, each across the capsule's
+   * height and a little past its edge, so neither needs a precise finger.
+   */
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    if shown, !cancel.isHidden {
-      let target = convert(cancel.bounds, from: cancel).insetBy(
-        dx: -(Self.target - cancel.bounds.width) / 2, dy: -(Self.target - cancel.bounds.height) / 2)
-      if target.contains(point) { return cancel }
+    if shown {
+      let height = CGRect(x: 0, y: -Self.slop, width: 0, height: bounds.height + Self.slop * 2)
+      if !cancel.isHidden {
+        let start = convert(cancel.bounds, from: cancel).minX - Self.trailing
+        var target = height
+        target.origin.x = start
+        target.size.width = bounds.maxX + Self.slop - start
+        if target.contains(point) { return cancel }
+      }
+      if !retry.isHidden {
+        let frame = convert(retry.bounds, from: retry)
+        var target = height
+        target.origin.x = frame.minX - Self.trailing
+        target.size.width = frame.width + Self.trailing
+        if target.contains(point) { return retry }
+      }
     }
     return super.hitTest(point, with: event)
   }
 
-  /** The least side of a target a finger hits. */
-  private static let target: CGFloat = 44
+  /** How far past the capsule's edge its buttons still take a touch. */
+  private static let slop: CGFloat = 10
+
+  // A touch on the capsule is the capsule's, never the terminal's: no scroll, swipe or Selection
+  // begins under it.
+  override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+    recognizer.view?.isDescendant(of: self) ?? false
+  }
+
 
   @available(*, unavailable)
   required init?(coder: NSCoder) {
@@ -143,33 +223,52 @@ final class UploadPill: UIView {
   func show(_ status: UploadStatus?) {
     guard let status else {
       toldFailure = nil
+      cancelledAt = nil
       present(false)
       return
     }
+    // What the upload told before Cancel reached it does not bring the capsule back, unless the
+    // upload goes on long after.
+    if let cancelledAt, Date().timeIntervalSince(cancelledAt) < Self.cancelWait { return }
+    cancelledAt = nil
     retry.configuration?.title = text.tryAgain
     let failure: UploadFailure?
+    let words: String
+    let share: String?
     switch status.phase {
     case .preparing:
       failure = nil
-      label.text = text.preparing
-      percent.text = nil
+      words = text.preparing
+      share = nil
     case .uploading:
       failure = nil
-      label.text = text.uploading.replacingOccurrences(of: "{size}", with: Self.size(status.total))
-      percent.text = Self.percent(status.fraction)
+      words = text.uploading.replacingOccurrences(of: "{size}", with: Self.size(status.total))
+      share = Self.percent(status.fraction)
     case .failed(let why):
       failure = why
-      label.text = message(why)
+      words = message(why)
+      share = nil
     }
     let failing = failure != nil
-    ring.isHidden = failing
-    warning.isHidden = !failing
-    percent.isHidden = failing || percent.text == nil
-    // A file that could not be read cannot be tried again: the person picks again.
-    retry.isHidden = !failing || !status.retryable
-    dismisses = failing && !status.retryable
-    cancel.accessibilityLabel = dismisses ? text.dismiss : text.cancel
-    accessibilityElements = retry.isHidden ? [label, cancel] : [label, retry, cancel]
+    // The row's parts other than the words, and whether each shows in this state.
+    let parts: [(UIView, Bool)] = [
+      (ring, !failing), (warning, failing), (percent, !failing && share != nil),
+      // A file that could not be read cannot be tried again: the person picks again.
+      (retry, failing && status.retryable),
+    ]
+    // A capsule already showing morphs to its new size: what leaves fades first, the glass
+    // springs to fit, and what arrives fades in as it settles.
+    if shown, !UIAccessibility.isReduceMotionEnabled {
+      morph(to: words, share: share, parts: parts)
+    } else {
+      label.text = words
+      label.alpha = 1
+      percent.text = share
+      for (part, shows) in parts {
+        Self.show(part, shows)
+        part.alpha = shows ? 1 : 0
+      }
+    }
     ring.set(fraction: status.fraction, animated: shown)
     label.accessibilityValue = failing ? nil : percent.text
     if let failure, failure != toldFailure {
@@ -178,6 +277,46 @@ final class UploadPill: UIView {
     }
     toldFailure = failure
     present(true)
+  }
+
+  private func morph(to words: String, share: String?, parts: [(UIView, Bool)]) {
+    let leaving = parts.filter { !$0.1 && !$0.0.isHidden }.map(\.0)
+    let arriving = parts.filter { $0.1 && $0.0.isHidden }.map(\.0)
+    // The old words stay as a picture that fades, as the new ones would show cut off while the
+    // capsule grows to fit them.
+    var ghost: UIView?
+    if words != label.text, let picture = label.snapshotView(afterScreenUpdates: false) {
+      picture.frame = label.convert(label.bounds, to: glass.contentView)
+      glass.contentView.addSubview(picture)
+      ghost = picture
+      label.alpha = 0
+    }
+    label.text = words
+    percent.text = share
+    let options: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction]
+    UIView.animate(withDuration: 0.12, delay: 0, options: options) {
+      for part in leaving { part.alpha = 0 }
+      ghost?.alpha = 0
+    } completion: { _ in
+      ghost?.removeFromSuperview()
+    }
+    setNeedsLayout()
+    UIView.animate(springDuration: 0.45, bounce: 0.15, options: options) {
+      for (part, shows) in parts { Self.show(part, shows) }
+      self.layoutIfNeeded()
+      self.superview?.layoutIfNeeded()
+    }
+    // From where they are, not where they were showing, as the words were just hidden.
+    UIView.animate(withDuration: 0.2, delay: 0.18, options: .allowUserInteraction) {
+      for part in arriving { part.alpha = 1 }
+      self.label.alpha = 1
+    }
+  }
+
+  /** Shows or hides a part of the row, which the row makes or takes back room for. */
+  private static func show(_ part: UIView, _ shows: Bool) {
+    // A stack view counts each hide in an animation, so a part is hidden only once.
+    if part.isHidden == shows { part.isHidden = !shows }
   }
 
   private func present(_ show: Bool) {
@@ -191,7 +330,7 @@ final class UploadPill: UIView {
       layoutIfNeeded()
     }
     UIView.animate(
-      withDuration: show ? 0.45 : 0.3, delay: 0, usingSpringWithDamping: show ? 0.8 : 1,
+      withDuration: show ? 0.45 : 0.2, delay: 0, usingSpringWithDamping: show ? 0.8 : 1,
       initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction]
     ) {
       self.alpha = show ? 1 : 0

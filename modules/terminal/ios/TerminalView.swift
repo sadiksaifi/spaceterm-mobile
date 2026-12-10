@@ -143,8 +143,6 @@ final class TerminalView: ExpoView {
   private var uploadTop: NSLayoutConstraint?
   /** The space between the header and the upload. */
   private static let uploadGap: CGFloat = 8
-  /** The narrowest the upload gets, so a short phase like Preparing still reads as a capsule. */
-  private static let uploadMinWidth: CGFloat = 240
   /** The share of the terminal's width the upload grows to at most. */
   private static let uploadMaxShare: CGFloat = 0.9
   private let bellFeedback = UIImpactFeedbackGenerator(style: .light)
@@ -301,7 +299,6 @@ final class TerminalView: ExpoView {
     let top = upload.topAnchor.constraint(equalTo: topAnchor, constant: header + Self.uploadGap)
     NSLayoutConstraint.activate([
       top,
-      upload.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.uploadMinWidth),
       upload.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: Self.uploadMaxShare),
       upload.centerXAnchor.constraint(equalTo: centerXAnchor),
       upload.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
@@ -330,10 +327,11 @@ final class TerminalView: ExpoView {
       touchClaim = shownClaim
       terminal?.touched()
       // A tap on a link opens it, instead of raising the keyboard or clicking for the program.
-      // Find's bar floats over the lines and takes its own taps.
+      // Find's bar and the upload float over the lines and take their own taps.
       touchedLink = false
-      let onFind = hitTest(point, with: nil)?.isDescendant(of: findBar) ?? false
-      if !tapTaken, !onFind, let link = link(at: point) {
+      let over = hitTest(point, with: nil)
+      let onBar = [findBar, upload].contains { bar in over?.isDescendant(of: bar) ?? false }
+      if !tapTaken, !onBar, let link = link(at: point) {
         tapTaken = true
         touchedLink = true
         linkTap.press(link)
@@ -552,6 +550,7 @@ final class TerminalView: ExpoView {
     let line = scroll.top
     let edge = keyboardEdge.layer.presentation()?.frame.minY ?? keyboardEdge.frame.minY
     super.layoutSubviews()
+    upload.widest = bounds.width * Self.uploadMaxShare
     // The grid fits above the keyboard, as it does above the bar.
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
     var shown = inset

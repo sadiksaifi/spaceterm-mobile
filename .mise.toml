@@ -10,5 +10,17 @@ rust = { version = "1.98.1", profile = "minimal", targets = "aarch64-apple-ios,a
 "cargo:cargo-ndk" = "4.1.2"
 
 [env]
-ANDROID_HOME = "{{env.HOME}}/Library/Android/sdk"
-_.path = ["{{env.ANDROID_HOME}}/emulator", "{{env.ANDROID_HOME}}/platform-tools"]
+ANDROID_HOME = """
+{%- if env.ANDROID_HOME | default(value='') -%}
+{{ env.ANDROID_HOME }}
+{%- elif os() == 'linux' -%}
+{{ env.HOME }}/Android/Sdk
+{%- else -%}
+{{ env.HOME }}/Library/Android/sdk
+{%- endif -%}
+"""
+_.path = [
+  "{{ env.ANDROID_HOME }}/emulator",
+  "{{ env.ANDROID_HOME }}/platform-tools",
+  "{{ env.ANDROID_HOME }}/cmdline-tools/latest/bin",
+]

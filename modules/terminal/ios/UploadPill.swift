@@ -142,13 +142,17 @@ final class UploadPill: UIView {
       row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: Self.leading),
       row.trailingAnchor.constraint(
         equalTo: glass.contentView.trailingAnchor, constant: -Self.trailing),
-      ring.widthAnchor.constraint(equalToConstant: 20),
       ring.heightAnchor.constraint(equalToConstant: 20),
       // As wide as the circles they draw, not the symbols' images around them, so the gaps reach
       // them.
       cancel.widthAnchor.constraint(equalToConstant: 20),
-      warning.widthAnchor.constraint(equalToConstant: 20),
     ])
+    // The row folds a hidden part to nothing, which a width it must keep would fight.
+    for part in [ring, warning] as [UIView] {
+      let width = part.widthAnchor.constraint(equalToConstant: 20)
+      width.priority = .required - 1
+      width.isActive = true
+    }
 
     // VoiceOver reads what it is doing, then its buttons.
     label.isAccessibilityElement = true

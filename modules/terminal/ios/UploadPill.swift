@@ -221,25 +221,39 @@ final class UploadPill: UIView {
    * edge, so neither needs a precise finger.
    */
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    if shown {
-      let height = CGRect(x: 0, y: -Self.slop, width: 0, height: bounds.height + Self.slop * 2)
+    if shown, let parent = superview {
+      // Where the capsule and its buttons show now, which while it morphs is not yet where they
+      // are going, in its parent's coordinates.
+      let at = convert(point, to: parent)
+      let capsule = onScreen(self)
+      let height = capsule.insetBy(dx: 0, dy: -Self.slop)
       let retrying = !retry.isHidden
       if !cancel.isHidden {
-        let start = convert(cancel.bounds, from: cancel).minX - (retrying ? Self.gap / 2 : Self.gap)
-        var target = height
-        target.origin.x = start
-        target.size.width = bounds.maxX + Self.slop - start
-        if target.contains(point) { return cancel }
+        let start = onScreen(cancel).minX - (retrying ? Self.gap / 2 : Self.gap)
+        let target = CGRect(
+          x: start, y: height.minY, width: capsule.maxX + Self.slop - start, height: height.height)
+        if target.contains(at) { return cancel }
       }
       if retrying {
-        let frame = convert(retry.bounds, from: retry)
-        var target = height
-        target.origin.x = frame.minX - Self.gap
-        target.size.width = frame.width + Self.gap * 1.5
-        if target.contains(point) { return retry }
+        let frame = onScreen(retry)
+        let target = CGRect(
+          x: frame.minX - Self.gap, y: height.minY, width: frame.width + Self.gap * 1.5,
+          height: height.height)
+        if target.contains(at) { return retry }
       }
+      if capsule.contains(at) { return super.hitTest(point, with: event) ?? self }
     }
     return super.hitTest(point, with: event)
+  }
+
+  /** Where `view`, this or a part of it, shows on screen now, in the parent's coordinates. */
+  private func onScreen(_ view: UIView) -> CGRect {
+    guard let parent = superview?.layer else { return .null }
+    // Both from what shows, or both from where they are going, as the two cannot be mixed.
+    if let shows = view.layer.presentation(), let parent = parent.presentation() {
+      return shows.convert(shows.bounds, to: parent)
+    }
+    return view.layer.convert(view.layer.bounds, to: parent)
   }
 
   /** How far past the capsule's edge its buttons still take a touch. */

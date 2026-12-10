@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { builtInThemes } from "@/shared/preferences/built-in-themes";
+import { desktopPalettes } from "@/shared/preferences/built-in-themes";
 
 import { readZedThemes } from "./zed-theme";
 
@@ -109,8 +109,8 @@ describe("reading a Zed theme file", () => {
     // With no player, the cursor takes the text color.
     expect(paper?.colors.cursor).toBe("#484848");
     // With no ANSI colors, SpaceTerm's own normal palette for the appearance stands in.
-    expect(paper?.colors.normal).toEqual(builtInThemes.light.colors.normal);
-    expect(paper?.colors.bright).toEqual(builtInThemes.light.colors.normal);
+    expect(paper?.colors.normal).toEqual(desktopPalettes.light.normal);
+    expect(paper?.colors.bright).toEqual(desktopPalettes.light.normal);
   });
 
   it("falls back to the colors SpaceTerm Desktop falls back to", () => {
@@ -139,7 +139,7 @@ describe("reading a Zed theme file", () => {
     // A bright color the theme leaves out takes its own normal one, then SpaceTerm's.
     expect(partial?.colors.bright[1]).toBe("#ff0000");
     expect(partial?.colors.bright[2]).toBe("#00ff00");
-    expect(partial?.colors.bright[4]).toBe(builtInThemes.dark.colors.normal[4]);
+    expect(partial?.colors.bright[4]).toBe(desktopPalettes.dark.normal[4]);
   });
 
   it("passes over a color with space around it, as Desktop does", () => {
@@ -194,21 +194,25 @@ describe("reading a Zed theme file", () => {
     });
     const [glass] = readZedThemes(file, { kind: "file", fileName: "glass.json" });
 
-    // The clear terminal background is still the one chosen, laid over SpaceTerm's own.
-    const under = builtInThemes.dark.colors.background;
-    expect(glass?.colors.background).toBe(under);
+    // The clear terminal background is still the one chosen, laid over Desktop's own dark
+    // background, so an imported theme keeps the colors Desktop gives it.
+    expect(glass?.colors.background).toBe("#191919");
     // Half white and a quarter red, laid over it.
-    const mix = (channel: number, color: number, alpha: number) =>
-      Math.round(channel + (color - channel) * alpha);
-    const [r, g, b] = [1, 3, 5].map((at) => Number.parseInt(under.slice(at, at + 2), 16));
-    const hex = (...channels: number[]) =>
-      `#${channels.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
-    expect(glass?.colors.foreground).toBe(
-      hex(mix(r ?? 0, 255, 128 / 255), mix(g ?? 0, 255, 128 / 255), mix(b ?? 0, 255, 128 / 255)),
-    );
-    expect(glass?.colors.normal[1]).toBe(
-      hex(mix(r ?? 0, 255, 64 / 255), mix(g ?? 0, 0, 64 / 255), mix(b ?? 0, 0, 64 / 255)),
-    );
+    expect(glass?.colors.foreground).toBe("#8c8c8c");
+    expect(glass?.colors.normal[1]).toBe("#531313");
+  });
+
+  it("fills a missing background with Desktop's, not this device's pure black or white", () => {
+    const file = JSON.stringify({
+      themes: [
+        { name: "Bare Dark", appearance: "dark", style: {} },
+        { name: "Bare Light", appearance: "light", style: {} },
+      ],
+    });
+    const [dark, light] = readZedThemes(file, { kind: "file", fileName: "bare.json" });
+
+    expect(dark?.colors.background).toBe("#191919");
+    expect(light?.colors.background).toBe("#fdfdfd");
   });
 
   it("finds no theme in a file that is not a Zed theme", () => {

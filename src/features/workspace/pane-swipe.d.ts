@@ -11,6 +11,8 @@ import type { EdgeSwipeEvent } from "@/modules/edge-swipe";
  */
 export default function PaneSwipe(props: {
   pane: string;
+  /** How many times larger than in its tile the page draws the Pane's text: see `cardZoom`. */
+  zoom: number;
   edge: number | null;
   onSwipe: (event: EdgeSwipeEvent) => void;
   children: ReactNode;

@@ -141,6 +141,7 @@ jest.mock("./components/ios/pane-snapshot", () => ({ PaneSnapshot: () => null })
 jest.mock("./terminal", () => ({
   useTerminalColors: () => ({ background: "#fff" }),
   useTerminalFontSize: () => 13,
+  usePageCell: () => ({ width: 7.8, height: 19 }),
 }));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
@@ -324,6 +325,8 @@ it.each(["right", "down"])(
     // The tile's snapshot, 100 points above its place in the window, as the stage's content is.
     expect(slide).toMatchObject({ kind: "shrink", tile: { x: 16, y: 120 } });
     expect(slide?.kind === "shrink" && slide.tile!.width).toBeGreaterThan(0);
+    // It lands at the size the tile draws its text.
+    expect(slide).toMatchObject({ fit: { scale: session.tileZoom("a3") } });
   },
 );
 

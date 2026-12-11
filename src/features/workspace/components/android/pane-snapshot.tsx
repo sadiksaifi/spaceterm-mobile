@@ -14,39 +14,36 @@ import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
 
-import {
-  PAGE_TEXT_GAP,
-  PAGE_TEXT_SIDE,
-  paneTextScale,
-  STATE_TEXT,
-  TILE_TEXT,
-} from "../../snapshot";
+import { PAGE_TEXT_GAP, PAGE_TEXT_SIDE, largestZoom, STATE_TEXT, TILE_TEXT } from "../../snapshot";
 import { useTerminalFontSize } from "../../terminal";
 import { sessionText } from "../../text";
 
 /**
  * A Pane's last screen from the top-left, cropped where its frame ends, drawn as its live terminal
  * draws it on the page. On the `page`, under the top app bar, its rows lie where the live
- * terminal's grid has its rows, pixel for pixel; in a tile, it is that page made smaller, as the
- * mockups size a tile's text. A Pane with no screen says where its Terminal Session is instead, in
+ * terminal's grid has its rows, pixel for pixel; in a tile, it is that page made `zoom` times
+ * smaller, its `cardZoom`. A Pane with no screen says where its Terminal Session is instead, in
  * the middle. TalkBack reads its text, unless `hidden`.
  */
 export function PaneSnapshot({
   screen,
   terminal,
   page = false,
+  zoom,
   hidden = false,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
   page?: boolean;
+  /** In a tile, how many times larger the page draws: `largestZoom` unless given. */
+  zoom?: number;
   /** In a tile, whose Pane name speaks for it, TalkBack skips the text. */
   hidden?: boolean;
 }) {
   const fontSize = useTerminalFontSize();
   // The top app bar's, which the lines fade into above the grid.
   const { background: header } = useColors();
-  const scale = page ? 1 : paneTextScale(fontSize);
+  const scale = page ? 1 : (zoom ?? largestZoom(fontSize));
   const rows = screen?.rows ?? [];
   const state = screen !== undefined && rows.length === 0 ? sessionText(screen.session) : null;
   return (
@@ -81,7 +78,10 @@ export function PaneSnapshot({
       {state !== null && (
         <Text
           color={terminal.foreground}
-          style={{ textAlign: "center", fontSize: (fontSize / scale) * STATE_TEXT.scale }}
+          style={{
+            textAlign: "center",
+            fontSize: (page ? fontSize : TILE_TEXT.size) * STATE_TEXT.scale,
+          }}
           modifiers={[
             align("center"),
             alpha(STATE_TEXT.opacity),

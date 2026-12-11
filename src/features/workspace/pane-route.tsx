@@ -19,7 +19,7 @@ import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
-import { pageCorner, paneTextScale, textBottom, TILE_TEXT } from "./snapshot";
+import { largestZoom, pageCorner, paneTextScale, textBottom, TILE_TEXT } from "./snapshot";
 import { useTerminalFontSize } from "./terminal";
 import { EDGE_SWIPE, paneTransition, riseShows, zoomOutWay, type PaneLeaving } from "./zoom-out";
 
@@ -106,7 +106,10 @@ export default function PaneRoute() {
 
   const slide = useContentSlide();
   const header = use(HeaderInset);
-  const onPage = pageText(useTerminalFontSize());
+  const fontSize = useTerminalFontSize();
+  const onPage = pageText(fontSize);
+  // The page lands on its Pane's tile at the size the tile draws its text.
+  const tileZoom = () => session.tileZoom(paneId) ?? largestZoom(fontSize);
 
   // Whether the Workspace took this screen away, and not the person by a swipe.
   const popped = useRef(false);
@@ -159,7 +162,7 @@ export default function PaneRoute() {
     if (way !== "shrink") return;
     slide.zoomOut(
       paneId,
-      { anchor: onPage.corner(header, onPage.screen), scale: onPage.screen },
+      { anchor: onPage.corner(header, tileZoom()), scale: tileZoom() },
       (covered) => popAs(covered ? "zoom" : "fade"),
       session.paneMoved,
     );
@@ -297,7 +300,7 @@ export default function PaneRoute() {
   // a swipe under way ends as the screen stops taking one.
   const swipes = focused && !leaving && view.kind === "tabs" && !closed && !isSliding;
   return (
-    <PaneSwipe pane={paneId} edge={swipes ? EDGE_SWIPE : null} onSwipe={onSwipe}>
+    <PaneSwipe pane={paneId} zoom={tileZoom()} edge={swipes ? EDGE_SWIPE : null} onSwipe={onSwipe}>
       {leaving && zoomed !== null ? (
         <PaneScreen session={session} pane={zoomed} />
       ) : leaving ? (

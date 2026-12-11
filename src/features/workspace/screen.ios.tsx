@@ -34,8 +34,8 @@ import { useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
-import { pageCorner, paneTextScale, TILE_TEXT, type SnapshotText } from "./snapshot";
-import { useTerminalColors, useTerminalFontSize } from "./terminal";
+import { cardZoom, pageCorner, paneTextScale, TILE_TEXT, type SnapshotText } from "./snapshot";
+import { usePageCell, useTerminalColors, useTerminalFontSize } from "./terminal";
 import { text } from "./text";
 import { TILE_CORNER } from "./zoom-out";
 
@@ -49,7 +49,8 @@ const ZOOM_OUT = 600;
 /**
  * Where a tile of `width` by `height` lands on the Pane screen when the zoom has grown it: at the
  * top-left corner of the Pane screen's snapshot, at `pageCorner` under the `header`, `scale` times
- * larger, so the tile's text meets the Pane screen's and one screen shows on the way.
+ * larger, its `cardZoom`, so the tile's text meets the Pane screen's from the zoom's start to its
+ * end and one screen shows on the way.
  */
 function zoomAlignment(width: number, height: number, header: number, scale: number) {
   return {
@@ -160,6 +161,7 @@ function Snapshot({
   session,
   paneId,
   scale = 1,
+  zoom,
   text: type,
   hidden,
   framed = true,
@@ -168,6 +170,8 @@ function Snapshot({
   session: WorkspaceSession;
   paneId: string;
   scale?: number;
+  /** A tile's `cardZoom`. */
+  zoom?: number;
   text?: SnapshotText;
   /** In a tile, whose Pane name speaks for it. */
   hidden?: boolean;
@@ -203,6 +207,7 @@ function Snapshot({
           screen={session.screens[paneId]}
           terminal={terminal}
           scale={scale}
+          zoom={zoom}
           text={type}
           hidden={hidden}
         />
@@ -241,6 +246,10 @@ function Tile({
     return () => clearTimeout(timer);
   }, [touch]);
   const size = { width: tile.width, height: snapshotHeight };
+  // The Pane's text covers the tile, as large as it goes: see `cardZoom`.
+  const zoom = cardZoom(size, session.screens[pane.id], usePageCell(fontSize), fontSize);
+  const { tileZoomed } = session;
+  useEffect(() => tileZoomed(pane.id, zoom), [tileZoomed, pane.id, zoom]);
   // A Pane screen that came in another way than from this tile zooms out into it all the same,
   // and so does one a swipe takes away, which finds the tile by the Pane.
   const target = useZoomTarget(pane.id);
@@ -248,7 +257,14 @@ function Tile({
   const snapshot = (
     <View ref={target} style={size}>
       <EdgeSwipeTarget name={pane.id} style={styles.fill}>
-        <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden onDrawn={drawn} />
+        <Snapshot
+          session={session}
+          paneId={pane.id}
+          zoom={zoom}
+          text={TILE_TEXT}
+          hidden
+          onDrawn={drawn}
+        />
       </EdgeSwipeTarget>
     </View>
   );
@@ -257,7 +273,7 @@ function Tile({
   // gives its view time to draw before the zoom starts.
   const copy = (touch !== "none" || zooming) && picking === null && (
     <View style={[styles.copy, size]} pointerEvents="none" accessibilityElementsHidden>
-      <Snapshot session={session} paneId={pane.id} text={TILE_TEXT} hidden />
+      <Snapshot session={session} paneId={pane.id} zoom={zoom} text={TILE_TEXT} hidden />
     </View>
   );
   const body =
@@ -274,14 +290,7 @@ function Tile({
     ) : (
       <Link href={session.paneHref(pane)} asChild>
         <Link.Trigger>
-          <Link.AppleZoom
-            alignmentRect={zoomAlignment(
-              tile.width,
-              snapshotHeight,
-              header,
-              paneTextScale(fontSize),
-            )}
-          >
+          <Link.AppleZoom alignmentRect={zoomAlignment(tile.width, snapshotHeight, header, zoom)}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={pane.name}

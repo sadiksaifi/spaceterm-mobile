@@ -43,7 +43,8 @@ import { BarInset, closePaneAction } from "./frame-model";
 import { paneOpener } from "./open-pane";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
-import { useTerminalColors } from "./terminal";
+import { cardZoom } from "./snapshot";
+import { usePageCell, useTerminalColors, useTerminalFontSize } from "./terminal";
 import { text } from "./text";
 
 /** The tile's metrics from the mockups. */
@@ -134,6 +135,14 @@ function Tile({
   const colors = useColors();
   const material = useMaterialColors();
   const terminal = useTerminalColors();
+  const fontSize = useTerminalFontSize();
+  // The Pane's text covers the tile, as large as it goes: see `cardZoom`.
+  const zoom = cardZoom(
+    { width: tile.width, height: snapshotHeight },
+    session.screens[pane.id],
+    usePageCell(fontSize),
+    fontSize,
+  );
   const [held, setHeld] = useState(false);
   const closing = commands.closing(pane.id);
   const splits = session.canSplit(pane);
@@ -181,7 +190,12 @@ function Tile({
                 semantics({ contentDescription: pane.name }),
               ]}
             >
-              <PaneSnapshot screen={session.screens[pane.id]} terminal={terminal} hidden />
+              <PaneSnapshot
+                screen={session.screens[pane.id]}
+                terminal={terminal}
+                zoom={zoom}
+                hidden
+              />
               {half !== null && (
                 <Box
                   modifiers={[

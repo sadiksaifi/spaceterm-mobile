@@ -56,6 +56,13 @@ public class TerminalModule: Module {
     }
 
     ExpoUIView(TerminalSnapshotView.self)
+
+    // A cell of the live terminal at `fontSize`, in points: what a tile sizes its snapshot by.
+    // Made afresh, off the main thread the snapshots' shared metrics belong to.
+    Function("cellSize") { (fontSize: Double) -> [String: Double] in
+      let metrics = CellMetrics(size: CGFloat(max(fontSize, 1)))
+      return ["width": Double(metrics.width), "height": Double(metrics.height)]
+    }
   }
 }
 

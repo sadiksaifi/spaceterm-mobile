@@ -37,10 +37,45 @@ export function previewSize(window: Size, fontSize: number): PreviewSize {
   return { columns: fit(window.width, size * 0.5), rows: fit(window.height, size * 1.2) };
 }
 
+/** A cell of the live terminal on the page, in points, as the native view measures its font. */
+export type Cell = { width: number; height: number };
+
 /**
- * How many times larger than a tile's a Pane screen draws its text: in the live terminal's
- * `fontSize`, over the tile's. On iOS the zoom from a tile grows it by this factor, so the tile's
- * text lands on the Pane screen's and only one screen shows.
+ * How many times larger than in a tile the page draws a Pane's text when the tile has nothing to
+ * size it by, and at most: a tile's text, or the page's where that is smaller. `previewSize`
+ * reads as much as a tile up to the window's size shows at that text.
+ */
+export function largestZoom(fontSize: number) {
+  return Math.max(1, paneTextScale(fontSize));
+}
+
+/**
+ * How many times larger than in a tile `card` in size the page draws a Pane's text: as much as
+ * covers the card, after its text's inset, with the Pane's own `grid` both ways at once, so the
+ * screen is cut at the card's right edge or its bottom, never short of both. The Machine sends it
+ * from the top-left, as the card shows it. Never below 1, so a short or narrow Pane draws no larger
+ * than on the page, which leaves its card short; and never above `largestZoom`, which still covers
+ * the card, cut on both sides, while the read covers what it shows. `cell` is the page's.
+ */
+export function cardZoom(
+  card: Size,
+  grid: { sourceColumns: number; sourceRows: number } | undefined,
+  cell: Cell,
+  fontSize: number,
+  text: SnapshotText = TILE_TEXT,
+): number {
+  const most = largestZoom(fontSize);
+  if (grid === undefined || grid.sourceColumns === 0 || grid.sourceRows === 0) return most;
+  const across = (card.width - text.horizontal) / (grid.sourceColumns * cell.width);
+  const down = (card.height - text.vertical) / (grid.sourceRows * cell.height);
+  const covers = Math.max(across, down);
+  return covers > 0 ? Math.min(most, Math.max(1, 1 / covers)) : most;
+}
+
+/**
+ * How many times larger than `TILE_TEXT` a Pane screen draws its text: in the live terminal's
+ * `fontSize`, over its size. The page lays its snapshot out by `TILE_TEXT` at this scale, which
+ * puts its text in the same place at any scale. A tile draws at its own `cardZoom`.
  */
 export function paneTextScale(fontSize: number) {
   return fontSize / TILE_TEXT.size;

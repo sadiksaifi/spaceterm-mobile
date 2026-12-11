@@ -20,21 +20,24 @@ import { sessionText } from "../../text";
 
 /**
  * A Pane's last screen from the top-left, cropped where its frame ends, drawn as its live
- * terminal draws it on the page and `scale` times the size the mockups draw a tile's: at
- * `paneTextScale`, on the page, it lines up with the live terminal's grid. A Pane with no screen
- * says where its Terminal Session is instead, in the middle. VoiceOver reads its text, unless
- * `hidden`.
+ * terminal draws it on the page, `zoom` times smaller, then `scale` times larger: a tile draws at
+ * its `cardZoom`, and the page at `paneTextScale` both ways, where it lines up with the live
+ * terminal's grid. A Pane with no screen says where its Terminal Session is instead, in the
+ * middle. VoiceOver reads its text, unless `hidden`.
  */
 export function PaneSnapshot({
   screen,
   terminal,
   scale = 1,
+  zoom,
   text = TILE_TEXT,
   hidden = false,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
   scale?: number;
+  /** How many times larger than this snapshot before `scale` the page draws: `paneTextScale` unless given. */
+  zoom?: number;
   /** The text's metrics before `scale`: a tile's unless given. */
   text?: SnapshotText;
   /** In a tile, whose Pane name speaks for it, VoiceOver skips the text. */
@@ -83,8 +86,7 @@ export function PaneSnapshot({
       screenColors={colors}
       colors={terminal}
       fontSize={fontSize}
-      // The page is `paneTextScale` times a tile's size.
-      scale={paneTextScale(fontSize) / scale}
+      scale={(zoom ?? paneTextScale(fontSize)) / scale}
       inset={{ top: text.vertical * scale, left: text.horizontal * scale }}
       modifiers={[hidden ? accessibilityHidden() : accessibilityLabel(screenText(screen))]}
     />

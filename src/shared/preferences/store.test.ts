@@ -19,6 +19,9 @@ const colors: TerminalTheme["colors"] = {
   cursor: "#528bff",
   normal: ["#3f4451", "#e05561", "#8cc265", "#d18f52", "#4aa5f0", "#c162de", "#42b3c2", "#d7dae0"],
   bright: ["#4f5666", "#ff616e", "#a5e075", "#f0a45d", "#4dc4ff", "#de73ff", "#4cd1e0", "#e6e6e6"],
+  dim: ["#3f4451", "#e05561", "#8cc265", "#d18f52", "#4aa5f0", "#c162de", "#42b3c2", "#d7dae0"],
+  dimForeground: "#abb2bf",
+  brightForeground: "#abb2bf",
 };
 const oneDark: TerminalTheme = {
   id: "one-dark-pro/One Dark Pro",
@@ -72,6 +75,23 @@ describe("the preferences store", () => {
     expect(next.appearance).toBe("dark");
     expect(next.chosen.dark).toBe(oneDark.id);
     expect(next.themes.at(-1)).toEqual(oneDark);
+  });
+
+  it("gives a theme kept before themes had faint and bold colors the ones Desktop derives", () => {
+    const { background, foreground, cursor, normal, bright } = colors;
+    const earlier = { background, foreground, cursor, normal, bright };
+    const storage = memoryStorage({
+      preferences: JSON.stringify({ added: [{ ...oneDark, colors: earlier }] }),
+    });
+
+    const kept = createPreferencesStore(storage).getSnapshot().themes.at(-1);
+    // Its normal colors 35% of the way to its background, its text color 40%, and as it is.
+    expect(kept?.colors).toEqual({
+      ...earlier,
+      dim: ["#353a45", "#9e454f", "#678c52", "#946b45", "#3c79ac", "#8a4da0", "#37828e", "#989ba2"],
+      dimForeground: "#757a85",
+      brightForeground: "#abb2bf",
+    });
   });
 
   it("tells its subscribers about a change, with a new snapshot", () => {

@@ -66,11 +66,15 @@ struct TerminalColors: Record {
   @Field var cursor = "#ffffff"
   @Field var normal: [String] = []
   @Field var bright: [String] = []
+  @Field var dim: [String] = []
+  @Field var dimForeground = "#808080"
+  @Field var brightForeground = "#ffffff"
 
   var style: TerminalStyle {
     TerminalStyle(
       foreground: rgb(foreground), background: rgb(background), cursor: rgb(cursor),
-      palette: (normal + bright).map(rgb))
+      palette: (normal + bright).map(rgb), dim: dim.map(rgb),
+      dimForeground: rgb(dimForeground), brightForeground: rgb(brightForeground))
   }
 }
 

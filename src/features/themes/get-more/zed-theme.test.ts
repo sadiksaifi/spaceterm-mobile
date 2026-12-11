@@ -76,9 +76,49 @@ describe("reading a Zed theme file", () => {
             "#4cd1e0",
             "#e6e6e6",
           ],
+          // It has no faint colors, so its normal ones stand in, 35% of the way to its background.
+          dim: [
+            "#353a45",
+            "#9e454f",
+            "#678c52",
+            "#946b45",
+            "#3c79ac",
+            "#8a4da0",
+            "#37828e",
+            "#989ba2",
+          ],
+          // Its text color 40% of the way to its background, and as it is.
+          dimForeground: "#757a85",
+          brightForeground: "#abb2bf",
         },
       },
     ]);
+  });
+
+  it("takes a theme's own faint and bold colors, laid over its background", () => {
+    const file = JSON.stringify({
+      themes: [
+        {
+          name: "Shaded",
+          appearance: "dark",
+          style: {
+            "terminal.background": "#000000",
+            "terminal.foreground": "#ffffff",
+            "terminal.ansi.red": "#ff0000",
+            "terminal.ansi.dim_red": "#800000",
+            "terminal.ansi.dim_white": "#ffffff80",
+            "terminal.dim_foreground": "#999999",
+            "terminal.bright_foreground": "#eeeeee",
+          },
+        },
+      ],
+    });
+    const [shaded] = readZedThemes(file, { kind: "file", fileName: "shaded.json" });
+
+    expect(shaded?.colors.dim[1]).toBe("#800000");
+    expect(shaded?.colors.dim[7]).toBe("#808080");
+    expect(shaded?.colors.dimForeground).toBe("#999999");
+    expect(shaded?.colors.brightForeground).toBe("#eeeeee");
   });
 
   it("reads a file with comments and trailing commas, as Zed does", () => {

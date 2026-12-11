@@ -1,7 +1,6 @@
 //! Rows as the platform draws them: each row's backgrounds, text and lines in cell columns, with
 //! every color resolved.
-use super::links;
-use spaceterm_protocol::pane::PresentationStyle;
+use super::{Theme, links};
 use spaceterm_protocol::pane::effects::Hyperlink;
 use spaceterm_protocol::protocol::screen::Colors as SessionColors;
 use spaceterm_terminal_client::render::{
@@ -124,10 +123,20 @@ pub(crate) struct Painter {
     reversed: bool,
     cursor: Color,
     cursor_text: Color,
+    /// Faint text in each normal ANSI color, or `None` to draw it at half strength.
+    dim: Option<[Color; 8]>,
+    dim_foreground: Color,
+    bright_foreground: Color,
 }
 
 impl Painter {
-    pub(crate) fn new(session: &SessionColors, reversed: bool, theme: &PresentationStyle) -> Self {
+    pub(crate) fn new(session: &SessionColors, reversed: bool, theme: &Theme) -> Self {
+        let Theme {
+            presentation: theme,
+            dim,
+            dim_foreground,
+            bright_foreground,
+        } = theme;
         let rgba = |[r, g, b]: [u8; 3]| Color { r, g, b, a: 255 };
         let mut overrides = [false; 256];
         for (index, overridden) in overrides.iter_mut().enumerate() {
@@ -162,6 +171,9 @@ impl Painter {
                 session.cursor_text,
                 theme.cursor_text.unwrap_or(theme.background),
             ),
+            dim: dim.map(|dim| dim.map(rgba)),
+            dim_foreground: rgba(*dim_foreground),
+            bright_foreground: rgba(*bright_foreground),
         }
     }
 
@@ -179,10 +191,13 @@ impl Painter {
             palette: &self.palette,
             palette_overrides: &self.overrides,
             reversed: self.reversed,
-            bold_as_bright: false,
-            bright_foreground: self.foreground,
-            dim_foreground: half(self.foreground),
-            dim: std::array::from_fn(|index| half(self.palette[index])),
+            // As Desktop draws by default: bold text in a normal ANSI color takes its bright one.
+            bold_as_bright: true,
+            bright_foreground: self.bright_foreground,
+            dim_foreground: self.dim_foreground,
+            dim: self
+                .dim
+                .unwrap_or_else(|| std::array::from_fn(|index| half(self.palette[index]))),
             selection: highlight,
             find_match: HighlightColors {
                 background: found(82),
@@ -552,7 +567,6 @@ fn column(value: usize) -> u16 {
 mod tests {
     use super::*;
     use spaceterm_protocol::pane::Color as WireColor;
-    use spaceterm_protocol::pane::PresentationStyle;
     use spaceterm_protocol::protocol::screen::{
         Cells, Colors as WireColors, Cursor, CursorPosition, Geometry, LinkDefinition, Modes, Row,
         Run, ScreenUpdate, Style, StyleRef,
@@ -561,7 +575,7 @@ mod tests {
 
     const WHITE: u32 = 0xffff_ffff;
     const BLACK: u32 = 0x0000_00ff;
-    const RED: u32 = 0xff00_00ff;
+    const BRIGHT_RED: u32 = 0xff80_80ff;
     const BLUE: u32 = 0x0000_ffff;
     const CURSOR: u32 = 0x00ff_00ff;
 
@@ -574,19 +588,26 @@ mod tests {
         }
     }
 
-    /// This device's theme in the tests: white on black, a green cursor, red and blue as ANSI's.
-    fn theme() -> PresentationStyle {
+    /// This device's theme in the tests: white on black, a green cursor, red and blue as ANSI's,
+    /// with a lighter red as bright red.
+    fn theme() -> Theme {
         let mut palette = [[0x80; 3]; 16];
         palette[1] = [0xff, 0, 0];
         palette[4] = [0, 0, 0xff];
-        PresentationStyle {
-            light: false,
-            foreground: [0xff; 3],
-            background: [0; 3],
-            palette,
-            cursor: [0, 0xff, 0],
-            cursor_text: None,
-            bold_as_bright: false,
+        palette[9] = [0xff, 0x80, 0x80];
+        Theme {
+            presentation: spaceterm_protocol::pane::PresentationStyle {
+                light: false,
+                foreground: [0xff; 3],
+                background: [0; 3],
+                palette,
+                cursor: [0, 0xff, 0],
+                cursor_text: None,
+                bold_as_bright: true,
+            },
+            dim: None,
+            dim_foreground: [0x80; 3],
+            bright_foreground: [0xff; 3],
         }
     }
 
@@ -636,6 +657,18 @@ mod tests {
         links: Vec<LinkDefinition>,
         reversed: bool,
     ) -> Drawn {
+        keyframe_themed(rows, cursor, colors, links, reversed, &theme())
+    }
+
+    /// A keyframe as `keyframe_reversed` draws it, in `theme`.
+    fn keyframe_themed(
+        rows: Vec<Row>,
+        cursor: Cursor,
+        colors: WireColors,
+        links: Vec<LinkDefinition>,
+        reversed: bool,
+        theme: &Theme,
+    ) -> Drawn {
         let update = ScreenUpdate {
             cursor,
             geometry: Some(Geometry {
@@ -653,7 +686,7 @@ mod tests {
         let mut decoder: ScreenDecoder<Hyperlink> = ScreenDecoder::new();
         let decoded = decoder.apply(1, None, update, links::resolve).unwrap();
         let snapshot = super::super::reading::snapshot(decoded, Default::default());
-        let painter = Painter::new(&decoded.colors, reversed, &theme());
+        let painter = Painter::new(&decoded.colors, reversed, theme);
         Drawn {
             background: painter.background(),
             lines: snapshot
@@ -715,7 +748,8 @@ mod tests {
                     color: BLUE,
                 }],
                 found: vec![],
-                text: vec![text(0, "ab", WHITE, false), text(2, "cd", RED, true)],
+                // Bold red shows as bright red, as Desktop draws it by default.
+                text: vec![text(0, "ab", WHITE, false), text(2, "cd", BRIGHT_RED, true)],
                 lines: vec![],
                 links: vec![],
                 edge_to_edge: false,
@@ -736,6 +770,68 @@ mod tests {
                 blinking: false,
             })
         );
+    }
+
+    #[test]
+    fn faint_and_bold_text_take_the_themes_own_colors() {
+        use spaceterm_protocol::protocol::screen::flags::{BOLD, FAINT};
+        let styled = |foreground, flags| {
+            StyleRef::Inline(Style {
+                foreground,
+                background: WireColor::Default,
+                underline_color: WireColor::Default,
+                flags,
+                underline: 0,
+            })
+        };
+        let row = || Row {
+            index: 0,
+            wrapped: false,
+            runs: vec![
+                run("ab", styled(WireColor::Default, FAINT), Cells::Narrow),
+                run("cd", styled(WireColor::Palette(1), FAINT), Cells::Narrow),
+                run("ef", styled(WireColor::Default, BOLD), Cells::Narrow),
+            ],
+        };
+        let hidden = Cursor {
+            visible: false,
+            ..Cursor::default()
+        };
+        let mut dim = [[0x40; 3]; 8];
+        dim[1] = [0x90, 0x10, 0x10];
+        let themed = Theme {
+            dim: Some(dim),
+            dim_foreground: [0x70; 3],
+            bright_foreground: [0xf0; 3],
+            ..theme()
+        };
+        let colors = |screen: Drawn| -> Vec<u32> {
+            screen.lines[0].text.iter().map(|run| run.color).collect()
+        };
+
+        let drawn = keyframe_themed(
+            vec![row()],
+            hidden,
+            session_colors(),
+            Vec::new(),
+            false,
+            &themed,
+        );
+        assert_eq!(colors(drawn), vec![0x7070_70ff, 0x9010_10ff, 0xf0f0_f0ff]);
+
+        // A theme without faint colors draws faint text at half strength.
+        let drawn = keyframe_themed(
+            vec![row()],
+            hidden,
+            session_colors(),
+            Vec::new(),
+            false,
+            &Theme {
+                dim: None,
+                ..themed
+            },
+        );
+        assert_eq!(colors(drawn), vec![0x7070_70ff, 0xff00_0080, 0xf0f0_f0ff]);
     }
 
     #[test]

@@ -37,6 +37,9 @@ const colors: TerminalTheme["colors"] = {
   cursor: "#f5e0dc",
   normal: ["#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de"],
   bright: ["#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8"],
+  dim: ["#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de"],
+  dimForeground: "#cdd6f4",
+  brightForeground: "#cdd6f4",
 };
 const mocha: TerminalTheme = {
   id: "catppuccin/Catppuccin Mocha",

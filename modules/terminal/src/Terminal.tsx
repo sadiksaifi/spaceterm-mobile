@@ -2,13 +2,16 @@ import { requireNativeView } from "expo";
 import type { Ref } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
-/** The Terminal Theme, as `#rrggbb`: the 8 normal and 8 bright ANSI colors. */
+/** The Terminal Theme, as `#rrggbb`: the 8 normal, bright and faint ANSI colors among them. */
 export type TerminalColors = {
   background: string;
   foreground: string;
   cursor: string;
   normal: readonly string[];
   bright: readonly string[];
+  dim: readonly string[];
+  dimForeground: string;
+  brightForeground: string;
 };
 
 /** What ended a Pane's Terminal Session, in the bounded facts the Machine sends. */

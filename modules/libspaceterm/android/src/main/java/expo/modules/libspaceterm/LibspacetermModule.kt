@@ -12,6 +12,8 @@ import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import expo.modules.kotlin.records.Field
+import expo.modules.kotlin.records.Record
 import java.io.File
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
@@ -26,14 +28,17 @@ import uniffi.spaceterm_mobile.Machines
 import uniffi.spaceterm_mobile.MachinesException
 import uniffi.spaceterm_mobile.PairedMachine
 import uniffi.spaceterm_mobile.NewWorktreeBranch
+import uniffi.spaceterm_mobile.PanePreview
 import uniffi.spaceterm_mobile.PaneScreen
-import uniffi.spaceterm_mobile.PaneSession
 import uniffi.spaceterm_mobile.PaneSide
 import uniffi.spaceterm_mobile.PaneSummary
 import uniffi.spaceterm_mobile.GroupSummary
 import uniffi.spaceterm_mobile.MissingDirectory
+import uniffi.spaceterm_mobile.PreviewRead
+import uniffi.spaceterm_mobile.PreviewTarget
 import uniffi.spaceterm_mobile.RunColor
 import uniffi.spaceterm_mobile.RunUnderline
+import uniffi.spaceterm_mobile.ScreenColors
 import uniffi.spaceterm_mobile.ScreenRun
 import uniffi.spaceterm_mobile.TabSummary
 import uniffi.spaceterm_mobile.WorkspaceSummary
@@ -174,8 +179,15 @@ class LibspacetermModule : Module() {
       withContext(Dispatchers.IO) { machines().close(machineId, workspaceId, tabId, paneId, seen, asked) }
     }
 
-    AsyncFunction("panePreviews") Coroutine { machineId: String, panes: List<String> ->
-      withContext(Dispatchers.IO) { machines().panePreviews(machineId, panes).map { it.toMap() } }
+    AsyncFunction("panePreviewWindows") Coroutine { machineId: String, targets: List<PreviewAsk>, columns: Int, rows: Int ->
+      withContext(Dispatchers.IO) {
+        machines().panePreviewWindows(
+          machineId,
+          targets.map { PreviewTarget(it.pane, it.known) },
+          columns.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort(),
+          rows.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort()
+        ).map { it.toMap() }
+      }
     }
 
     AsyncFunction("worktreeContext") Coroutine { machineId: String, root: String ->
@@ -390,15 +402,40 @@ private fun TabSummary.toMap() = mapOf(
   "seen" to seen
 )
 
+/** A Pane to read, with the stamp of the screen JavaScript holds of it. */
+data class PreviewAsk(
+  @Field val pane: String = "",
+  @Field val known: String? = null
+) : Record
+
+private fun PanePreview.toMap(): Map<String, Any> = when (val read = read) {
+  is PreviewRead.Screen -> mapOf("pane" to pane, "read" to "screen", "screen" to read.screen.toMap())
+  PreviewRead.Unchanged -> mapOf("pane" to pane, "read" to "unchanged")
+  PreviewRead.Unavailable -> mapOf("pane" to pane, "read" to "unavailable")
+  PreviewRead.NotStarted -> mapOf("pane" to pane, "read" to "not-started")
+  PreviewRead.Ended -> mapOf("pane" to pane, "read" to "ended")
+}
+
 private fun PaneScreen.toMap() = mapOf(
-  "pane" to pane,
-  "session" to when (session) {
-    PaneSession.LIVE -> "live"
-    PaneSession.NOT_STARTED -> "not-started"
-    PaneSession.ENDED -> "ended"
-  },
+  "stamp" to stamp,
   "columns" to columns.toInt(),
-  "rows" to rows.map { row -> row.map { it.toMap() } }
+  "rowCount" to rowCount.toInt(),
+  "sourceColumns" to sourceColumns.toInt(),
+  "sourceRows" to sourceRows.toInt(),
+  "rows" to rows.map { row -> row.map { it.toMap() } },
+  "colors" to colors.toMap()
+)
+
+private fun ScreenColors.toMap() = mapOf(
+  "foreground" to foreground.toInt(),
+  "background" to background.toInt(),
+  "cursor" to cursor.toInt(),
+  "cursorText" to cursorText.toInt(),
+  "palette" to palette.map { it.toInt() },
+  "foregroundOverridden" to foregroundOverridden,
+  "backgroundOverridden" to backgroundOverridden,
+  "cursorOverridden" to cursorOverridden,
+  "paletteOverridden" to paletteOverridden.map { it.toInt() }
 )
 
 private fun ScreenRun.toMap() = mapOf(

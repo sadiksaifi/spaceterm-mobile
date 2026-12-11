@@ -3,7 +3,7 @@ import { createViewModifierEventListener } from "@expo/ui/swift-ui/modifiers";
 import { requireNativeView } from "expo";
 import type { ComponentType } from "react";
 
-import type { NativeScreenRun } from "@/modules/libspaceterm";
+import type { NativeScreenColors, NativeScreenRun } from "@/modules/libspaceterm";
 
 import type { TerminalColors } from "./Terminal";
 
@@ -12,6 +12,11 @@ export type TerminalSnapshotProps = CommonViewModifierProps & {
   rows: readonly (readonly NativeScreenRun[])[];
   /** The columns the Machine sent the screen at. */
   columns: number;
+  /** The Pane's own columns: a row's background reaches the edge only when every one was sent. */
+  sourceColumns: number;
+  /** The Session's colors, which show where its program chose them. */
+  screenColors: NativeScreenColors;
+  /** The Terminal Theme, which shows wherever the program chose no color. */
   colors: TerminalColors;
   /** The live terminal's font size, in the page's points. */
   fontSize: number;

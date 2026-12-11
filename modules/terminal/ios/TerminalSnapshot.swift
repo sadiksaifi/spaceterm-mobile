@@ -8,10 +8,34 @@ import UIKit
 final class TerminalSnapshotProps: UIBaseViewProps {
   @Field var rows: [[[String: Any]]] = []
   @Field var columns: Int = 0
+  @Field var sourceColumns: Int = 0
+  @Field var screenColors = SessionColors()
   @Field var colors = TerminalColors()
   @Field var fontSize: Double = 13
   @Field var scale: Double = 1
   @Field var inset = SnapshotInset()
+}
+
+/** The colors of a Pane's Terminal Session, as `LibspacetermModule` gives them to JavaScript. */
+struct SessionColors: Record {
+  @Field var foreground = 0
+  @Field var background = 0
+  @Field var cursor = 0
+  @Field var cursorText = 0
+  @Field var palette: [Int] = []
+  @Field var foregroundOverridden = false
+  @Field var backgroundOverridden = false
+  @Field var cursorOverridden = false
+  @Field var paletteOverridden: [Int] = []
+
+  var colors: ScreenColors {
+    ScreenColors(
+      foreground: UInt32(clamping: foreground), background: UInt32(clamping: background),
+      cursor: UInt32(clamping: cursor), cursorText: UInt32(clamping: cursorText),
+      palette: palette.map { UInt32(clamping: $0) }, foregroundOverridden: foregroundOverridden,
+      backgroundOverridden: backgroundOverridden, cursorOverridden: cursorOverridden,
+      paletteOverridden: paletteOverridden.map { UInt16(clamping: $0) })
+  }
 }
 
 struct SnapshotInset: Record {
@@ -31,6 +55,7 @@ struct TerminalSnapshotView: ExpoSwiftUI.View {
     SnapshotRepresentable(
       snapshot: Snapshot(
         rows: props.rows.map { $0.map(screenRun) }, columns: UInt16(clamping: props.columns),
+        sourceColumns: UInt16(clamping: props.sourceColumns), colors: props.screenColors.colors,
         style: props.colors.style, fontSize: CGFloat(props.fontSize),
         scale: CGFloat(max(props.scale, 0.01)),
         top: CGFloat(props.inset.top), left: CGFloat(props.inset.left))
@@ -43,7 +68,14 @@ struct TerminalSnapshotView: ExpoSwiftUI.View {
 /** Everything a snapshot is drawn from, so it is drawn again only when one of them changes. */
 struct Snapshot: Equatable {
   var rows: [[ScreenRun]] = []
+  /** The columns sent, of the Pane's `sourceColumns`. */
   var columns: UInt16 = 0
+  var sourceColumns: UInt16 = 0
+  /** The Session's colors, which show where its program chose them. */
+  var colors = ScreenColors(
+    foreground: 0, background: 0, cursor: 0, cursorText: 0, palette: [],
+    foregroundOverridden: false, backgroundOverridden: false, cursorOverridden: false,
+    paletteOverridden: [])
   var style = TerminalStyle(
     foreground: 0, background: 0, cursor: 0, palette: [], dim: [], dimForeground: 0,
     brightForeground: 0)
@@ -77,12 +109,17 @@ final class SnapshotCanvas: UIView {
   var snapshot = Snapshot() {
     didSet {
       guard snapshot != oldValue else { return }
-      if snapshot.rows != oldValue.rows || snapshot.columns != oldValue.columns
-        || snapshot.style != oldValue.style
+      if snapshot.rows != oldValue.rows || snapshot.sourceColumns != oldValue.sourceColumns
+        || snapshot.colors != oldValue.colors || snapshot.style != oldValue.style
       {
         drawn =
           snapshot.rows.isEmpty
-          ? nil : drawScreen(rows: snapshot.rows, columns: snapshot.columns, style: snapshot.style)
+          ? nil
+          : drawScreen(
+            rows: snapshot.rows, sourceColumns: snapshot.sourceColumns, colors: snapshot.colors,
+            style: snapshot.style)
+        // As the live terminal fills its own: the Session's background where its program chose one.
+        backgroundColor = drawn.map { UIColor(cgColor: cgColor($0.background)) } ?? .clear
       }
       setNeedsLayout()
       lines.setNeedsDisplay()

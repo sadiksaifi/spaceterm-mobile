@@ -12,6 +12,7 @@ import type {
   Pairing,
   PairingOutcome,
   Pane,
+  PaneRead,
   PaneScreen,
   RunColor,
   ScreenRun,
@@ -360,16 +361,19 @@ export function createMockClient(
       );
     },
 
-    panePreviews: (machineId, panes) => {
+    panePreviews: (machineId, asks) => {
       const target = machine(machineId);
       if (target?.connection !== "connected") return answer({});
-      const screens: Record<string, PaneScreen> = {};
+      const reads: Record<string, PaneRead> = {};
       for (const workspace of target.workspaces ?? []) {
         for (const pane of workspace.tabs.flatMap((tab) => tab.panes)) {
-          if (panes.includes(pane.id)) screens[pane.id] = promptScreen(workspace, pane);
+          const ask = asks.find((each) => each.pane === pane.id);
+          if (ask === undefined) continue;
+          const screen = promptScreen(workspace, pane);
+          reads[pane.id] = ask.known === screen.stamp ? "unchanged" : screen;
         }
       }
-      return answer(screens);
+      return answer(reads);
     },
 
     worktreeContext: (machineId, { root }) => {
@@ -643,12 +647,28 @@ function promptScreen(workspace: Workspace, pane: Pane): PaneScreen {
     overline: false,
     strikethrough: false,
   });
-  // Palette blue, magenta and green, which the Terminal Theme colors, as from a Work 1.7 Machine.
+  // Palette blue, magenta and green, which the Terminal Theme colors: no program chose them.
   const prompt = [run(`${workspace.directory} `, 4)];
   if (workspace.branch !== undefined) prompt.push(run(workspace.branch, 5));
+  const rows = [prompt, [run("❯ ", 2), run(pane.name)], [], prompt, [run("❯ ", 2)]];
   return {
     session: "live",
+    stamp: `${workspace.directory}/${workspace.branch ?? ""}/${pane.name}`,
     columns: 80,
-    rows: [prompt, [run("❯ ", 2), run(pane.name)], [], prompt, [run("❯ ", 2)]],
+    rowCount: 24,
+    sourceColumns: 80,
+    sourceRows: 24,
+    rows,
+    colors: {
+      foreground: 0xffffff,
+      background: 0,
+      cursor: 0xffffff,
+      cursorText: 0,
+      palette: [],
+      foregroundOverridden: false,
+      backgroundOverridden: false,
+      cursorOverridden: false,
+      paletteOverridden: [],
+    },
   };
 }

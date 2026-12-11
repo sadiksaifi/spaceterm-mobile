@@ -1,4 +1,6 @@
-import type { ScreenRun } from "@/shared/machines/model";
+import type { PreviewSize, ScreenRun } from "@/shared/machines/model";
+
+import type { Size } from "./canvas";
 
 /** Where a snapshot's text starts in its frame, and how large it is. */
 export type SnapshotText = {
@@ -19,6 +21,21 @@ export const TILE_TEXT: SnapshotText = {
   vertical: 12,
   horizontal: 10,
 };
+
+/**
+ * How much of each Pane's screen to read, read ahead included, in a window `window` in size: as
+ * many columns and rows as fit across it at a tile's text, or at the live terminal's `fontSize`
+ * where that is smaller, as the zoom into a Pane shows the same screen on its page. Only the
+ * native view knows the font's cells, so this takes them on the small side: a monospace cell is
+ * at least half its font size wide, and a row at least 1.2 times as tall. A screen larger than its
+ * card is cut at the card's edges. Rounded up to a multiple of 8, so a small change of layout asks
+ * for the same size.
+ */
+export function previewSize(window: Size, fontSize: number): PreviewSize {
+  const size = Math.min(TILE_TEXT.size, fontSize);
+  const fit = (room: number, cell: number) => Math.max(8, Math.ceil(room / cell / 8) * 8);
+  return { columns: fit(window.width, size * 0.5), rows: fit(window.height, size * 1.2) };
+}
 
 /**
  * How many times larger than a tile's a Pane screen draws its text: in the live terminal's

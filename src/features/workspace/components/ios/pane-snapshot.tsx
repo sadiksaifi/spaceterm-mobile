@@ -46,7 +46,8 @@ export function PaneSnapshot({
   );
   if (screen === undefined) return part;
   const size = text.size * scale;
-  if (screen.rows.length === 0) {
+  const { colors } = screen;
+  if (screen.rows.length === 0 || colors === null) {
     const state = sessionText(screen.session);
     if (state === null) return part;
     // Keyed apart from the screen below, so the state never shows in its place.
@@ -78,6 +79,8 @@ export function PaneSnapshot({
       key="screen"
       rows={screen.rows}
       columns={screen.columns}
+      sourceColumns={screen.sourceColumns}
+      screenColors={colors}
       colors={terminal}
       fontSize={fontSize}
       // The page is `paneTextScale` times a tile's size.

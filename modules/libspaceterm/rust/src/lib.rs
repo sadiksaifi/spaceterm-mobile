@@ -17,7 +17,7 @@ mod worktrees;
 use crate::uploads::Uploads;
 use edits::{Edits, Repeat};
 use inventories::Inventories;
-use previews::PaneScreen;
+use previews::{PanePreview, PreviewTarget};
 use record_file::{PrivateRecordFile, hex};
 use spaceterm_client::direct::{DirectError, Endpoint, Invitation, default_port};
 use spaceterm_client::hierarchy::{
@@ -696,10 +696,18 @@ impl Machines {
         )
     }
 
-    /// The last screens of `panes` on a connected Machine, for their cards. A Pane that has not
-    /// started or whose screen did not arrive in time has none. Palette colors are left to the
-    /// device's Terminal Theme.
-    pub fn pane_previews(&self, machine_id: String, panes: Vec<String>) -> Vec<PaneScreen> {
+    /// A window `columns` by `rows` from the top-left of each Pane's screen in `targets`, on a
+    /// connected Machine, for their cards: in the order asked, without a Pane asked twice or one
+    /// that is gone. Up to [`preview::MAX_WINDOW_PANES`] Panes go in each request, and each request
+    /// waits for the answer before the next, so large screens never fill the connection's queue.
+    /// A Machine before work 3.3 sends no previews, so its cards show none.
+    pub fn pane_preview_windows(
+        &self,
+        machine_id: String,
+        targets: Vec<PreviewTarget>,
+        columns: u16,
+        rows: u16,
+    ) -> Vec<PanePreview> {
         let Some(link) = self
             .known(&machine_id)
             .ok()
@@ -708,28 +716,45 @@ impl Machines {
         else {
             return Vec::new();
         };
-        let mut ids: Vec<Id> = Vec::new();
-        for pane in panes.iter().filter_map(|pane| decode(pane)) {
-            if !ids.contains(&pane) {
-                ids.push(pane);
+        // Checked on each connection: a Machine can go back to an older SpaceTerm after pairing.
+        let supported = link
+            .work()
+            .is_some_and(|work| Operation::PanePreviewWindows(Vec::new()).supported_at(work));
+        if !supported || columns == 0 || rows == 0 {
+            return Vec::new();
+        }
+        let mut asked: Vec<preview::Target> = Vec::new();
+        for target in targets {
+            let Some(pane) = decode(&target.pane) else {
+                continue;
+            };
+            if asked.iter().any(|each| each.pane == pane) {
+                continue;
+            }
+            asked.push(preview::Target {
+                pane,
+                anchor: preview::Anchor::TopLeft,
+                columns,
+                rows,
+                known: target.known.as_deref().and_then(previews::read_stamp),
+            });
+        }
+        // Every request shares one wait.
+        let deadline = Instant::now() + PREVIEW_WAIT;
+        let mut found = Vec::new();
+        for chunk in asked.chunks(preview::MAX_WINDOW_PANES) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let Ok(reply) = link.read_pane_preview_windows(chunk.to_vec()) else {
+                continue;
+            };
+            if let Some(Ok(ReplyBody::PanePreviewWindows(windows))) = reply.wait_for(left) {
+                found.extend(previews::previews(windows));
             }
         }
-        // Every request goes out before the first answer is awaited, and all share one wait.
-        let deadline = Instant::now() + PREVIEW_WAIT;
-        let pending: Vec<_> = ids
-            .chunks(preview::MAX_PANES)
-            .filter_map(|chunk| link.read_pane_previews_with_palette(chunk.to_vec()).ok())
-            .collect();
-        pending
-            .into_iter()
-            .filter_map(|reply| {
-                match reply.wait_for(deadline.saturating_duration_since(Instant::now()))? {
-                    Ok(ReplyBody::PanePreviews(previews)) => Some(previews),
-                    _ => None,
-                }
-            })
-            .flat_map(previews::screens)
-            .collect()
+        found
     }
 
     /// Opens a live terminal on a Pane of a paired Machine, drawn at `size` with `style` on a

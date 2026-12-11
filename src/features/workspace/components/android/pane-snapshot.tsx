@@ -57,10 +57,12 @@ export function PaneSnapshot({
         ...(hidden ? [hiddenFromAccessibility()] : []),
       ]}
     >
-      {rows.length > 0 && screen !== undefined && (
+      {rows.length > 0 && screen?.colors != null && (
         <TerminalSnapshot
           rows={rows}
           columns={screen.columns}
+          sourceColumns={screen.sourceColumns}
+          screenColors={screen.colors}
           colors={terminal}
           fontSize={fontSize}
           scale={scale}

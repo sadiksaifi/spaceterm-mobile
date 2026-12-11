@@ -1,6 +1,7 @@
 import type {
   LibspacetermModule,
   NativeJoinState,
+  NativePanePreview,
   NativePairedMachine,
   NativeTab,
   NativeWorkspace,
@@ -13,12 +14,14 @@ import type {
   MachineClient,
   MachineRef,
   MachinesSnapshot,
+  PaneRead,
   Pairing,
   PairingOutcome,
   PairingStart,
   Tab,
   Workspace,
 } from "./model";
+import { noScreen } from "./model";
 import { basename, display, expand, join, parent, resolve } from "./paths";
 
 /** What the client asks of libspaceterm. */
@@ -41,7 +44,7 @@ export type NativeMachines = Pick<
   | "newPane"
   | "moveTab"
   | "close"
-  | "panePreviews"
+  | "panePreviewWindows"
   | "worktreeContext"
   | "worktreeLocation"
   | "createWorktree"
@@ -261,11 +264,11 @@ export function createNativeClient(
       if (pane.revision === undefined) return { kind: "failed" };
       return done(await native.close(machineId, id, tab.id, pane.id, pane.revision, asked));
     },
-    panePreviews: async (machineId, panes) => {
-      const screens = await native.panePreviews(machineId, [...panes]).catch(() => []);
-      return Object.fromEntries(
-        screens.map(({ pane, session, columns, rows }) => [pane, { session, columns, rows }]),
-      );
+    panePreviews: async (machineId, asks, { columns, rows }) => {
+      const previews = await native
+        .panePreviewWindows(machineId, [...asks], columns, rows)
+        .catch(() => []);
+      return Object.fromEntries(previews.map((preview) => [preview.pane, paneRead(preview)]));
     },
     worktreeContext: (machineId, { root }) => native.worktreeContext(machineId, root),
     worktreeLocation: ({ template, home, root }, branch) =>
@@ -464,4 +467,17 @@ function done(changed: boolean): CommandResult {
 /** The six digits as the Machine shows them, in two groups of three. */
 function spaced(code: string): string {
   return /^\d{6}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code;
+}
+
+/** What libspaceterm's read found of a Pane. */
+function paneRead(preview: NativePanePreview): PaneRead {
+  switch (preview.read) {
+    case "screen":
+      return { session: "live", ...preview.screen };
+    case "not-started":
+    case "ended":
+      return noScreen(preview.read);
+    default:
+      return preview.read;
+  }
 }

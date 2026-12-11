@@ -1,4 +1,4 @@
-import { builtInThemes } from "@/shared/preferences/built-in-themes";
+import { desktopPalettes } from "@/shared/preferences/built-in-themes";
 import type { AnsiColors, TerminalTheme, ThemeAppearance } from "@/shared/preferences/model";
 
 /** Where a Zed theme file came from: an extension in Zed's store, or a file the person picked. */
@@ -32,7 +32,7 @@ const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "whi
 
 /**
  * The Terminal Themes in a Zed theme file: its terminal colors, with the editor's colors and then
- * SpaceTerm's own palette standing in for any it leaves out. A file that is not a Zed theme
+ * SpaceTerm Desktop's palette standing in for any it leaves out. A file that is not a Zed theme
  * holds none. It stops one theme past `room`, so a caller can tell a file with more than that
  * without building them all.
  */
@@ -73,7 +73,7 @@ export function readZedThemes(
 }
 
 function terminalColors(style: Record<string, unknown>, appearance: ThemeAppearance) {
-  const fallback = builtInThemes[appearance].colors;
+  const fallback = desktopPalettes[appearance];
   // The first of `keys` that holds a color, laid over `under` if it is see-through.
   const first = (under: string, ...keys: string[]) => {
     for (const key of keys) {

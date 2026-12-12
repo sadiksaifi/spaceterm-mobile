@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#MISE description="Install CocoaPods again when a local module's files or podspec changed since the last install"
+set -euo pipefail
+
+# The Pods project lists each pod's files by name, and `expo run:ios` installs CocoaPods again
+# only when package.json's dependencies change. So a file added to or removed from a module in
+# modules/ would build against the old list until something else ran `pod install`.
+
+# Without a Podfile, `expo run:ios` makes the project and installs CocoaPods itself.
+[[ -f ios/Podfile ]] || exit 0
+
+stamp=.expo/local-pods
+local=$(
+  find modules/*/ios -type f -not -path '*/generated/*' | LC_ALL=C sort
+  cat modules/*/ios/*.podspec
+)
+sum=$(shasum -a 256 <<<"$local" | cut -d' ' -f1)
+
+[[ -d ios/Pods && -f $stamp && $(<"$stamp") == "$sum" ]] && exit 0
+
+(cd ios && pod install)
+mkdir -p .expo
+echo "$sum" >"$stamp"

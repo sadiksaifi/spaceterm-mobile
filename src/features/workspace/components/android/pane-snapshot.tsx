@@ -1,7 +1,6 @@
-import { Box, Text } from "@expo/ui/jetpack-compose";
+import { Box, Column, Text } from "@expo/ui/jetpack-compose";
 import {
   align,
-  alpha,
   background,
   fillMaxSize,
   padding,
@@ -14,7 +13,14 @@ import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
 
-import { PAGE_TEXT_GAP, PAGE_TEXT_SIDE, largestZoom, STATE_TEXT, TILE_TEXT } from "../../snapshot";
+import {
+  PAGE_TEXT_GAP,
+  PAGE_TEXT_SIDE,
+  largestZoom,
+  STATE_TEXT,
+  stateColor,
+  TILE_TEXT,
+} from "../../snapshot";
 import { useTerminalFontSize } from "../../terminal";
 import { sessionText } from "../../text";
 
@@ -31,6 +37,7 @@ export function PaneSnapshot({
   page = false,
   zoom,
   hidden = false,
+  clear = TILE_TEXT.vertical,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
@@ -39,6 +46,11 @@ export function PaneSnapshot({
   zoom?: number;
   /** In a tile, whose Pane name speaks for it, TalkBack skips the text. */
   hidden?: boolean;
+  /**
+   * How far down from its top what lies over it reaches, as a tile's Close button: the state's
+   * text keeps that far from the top and, to stay in the middle, from the bottom.
+   */
+  clear?: number;
 }) {
   const fontSize = useTerminalFontSize();
   // The top app bar's, which the lines fade into above the grid.
@@ -47,7 +59,7 @@ export function PaneSnapshot({
   const rows = screen?.rows ?? [];
   // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
   // started has neither.
-  const state = screen !== undefined && screen.colors === null ? sessionText(screen.session) : null;
+  const state = screen !== undefined && screen.colors === null ? sessionText(screen) : null;
   return (
     <Box
       modifiers={[
@@ -78,20 +90,30 @@ export function PaneSnapshot({
         />
       )}
       {state !== null && (
-        <Text
-          color={terminal.foreground}
-          style={{
-            textAlign: "center",
-            fontSize: (page ? fontSize : TILE_TEXT.size) * STATE_TEXT.scale,
-          }}
+        <Column
+          horizontalAlignment="center"
           modifiers={[
             align("center"),
-            alpha(STATE_TEXT.opacity),
-            padding(TILE_TEXT.horizontal, 0, TILE_TEXT.horizontal, 0),
+            padding(TILE_TEXT.horizontal, clear, TILE_TEXT.horizontal, clear),
           ]}
         >
-          {state}
-        </Text>
+          {state.map((line, index) => (
+            <Text
+              key={index}
+              color={stateColor(terminal)}
+              style={{
+                textAlign: "center",
+                fontSize: (page ? fontSize : TILE_TEXT.size) * STATE_TEXT.scale,
+              }}
+              // The state's name stays whole, and what follows it ends in an ellipsis where the
+              // tile ends, as large text makes it run past a small one. TalkBack reads all of it
+              // from the tile.
+              overflow={index === 0 ? undefined : "ellipsis"}
+            >
+              {line}
+            </Text>
+          ))}
+        </Column>
       )}
     </Box>
   );

@@ -394,7 +394,22 @@ private func panePreview(_ preview: PanePreview) -> [String: Any] {
   case .unchanged: ["pane": preview.pane, "read": "unchanged"]
   case .unavailable: ["pane": preview.pane, "read": "unavailable"]
   case .notStarted: ["pane": preview.pane, "read": "not-started"]
-  case .ended: ["pane": preview.pane, "read": "ended"]
+  case .ended(let cause):
+    // Absent where the Machine gave no cause.
+    if let cause {
+      ["pane": preview.pane, "read": "ended", "cause": sessionEnded(cause)]
+    } else {
+      ["pane": preview.pane, "read": "ended"]
+    }
+  }
+}
+
+/// What ended a Session, as JavaScript reads it.
+private func sessionEnded(_ cause: SessionEnded) -> [String: Any] {
+  switch cause {
+  case .exited(let code): ["kind": "exited", "code": code]
+  case .signaled: ["kind": "signaled"]
+  case .endAllSessions: ["kind": "end-all-sessions"]
   }
 }
 

@@ -6,7 +6,6 @@ import {
   font,
   foregroundStyle,
   multilineTextAlignment,
-  opacity,
   padding,
 } from "@expo/ui/swift-ui/modifiers";
 
@@ -14,7 +13,13 @@ import { TerminalSnapshot } from "@/modules/terminal";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 
-import { paneTextScale, STATE_TEXT, TILE_TEXT, type SnapshotText } from "../../snapshot";
+import {
+  paneTextScale,
+  STATE_TEXT,
+  stateColor,
+  TILE_TEXT,
+  type SnapshotText,
+} from "../../snapshot";
 import { useTerminalFontSize } from "../../terminal";
 import { sessionText } from "../../text";
 
@@ -53,7 +58,7 @@ export function PaneSnapshot({
   // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
   // started has neither.
   if (colors === null) {
-    const state = sessionText(screen.session);
+    const state = sessionText(screen);
     if (state === null) return part;
     // Keyed apart from the screen below, so the state never shows in its place.
     return (
@@ -67,13 +72,12 @@ export function PaneSnapshot({
           <Text
             modifiers={[
               font({ size: size * STATE_TEXT.scale }),
-              foregroundStyle({ type: "color", color: terminal.foreground }),
-              opacity(STATE_TEXT.opacity),
+              foregroundStyle({ type: "color", color: stateColor(terminal) }),
               multilineTextAlignment("center"),
               padding({ horizontal: text.horizontal * scale }),
             ]}
           >
-            {state}
+            {state.join("\n")}
           </Text>
         </Overlay.Content>
       </Overlay>

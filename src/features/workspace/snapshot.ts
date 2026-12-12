@@ -1,4 +1,6 @@
 import type { PreviewSize, ScreenRun } from "@/shared/machines/model";
+import { mix } from "@/shared/preferences/derived-colors";
+import type { TerminalColors } from "@/shared/preferences/model";
 
 import type { Size } from "./canvas";
 
@@ -29,26 +31,15 @@ export const TILE_TEXT: SnapshotText = {
  * native view knows the font's cells, so this takes them on the small side: a monospace cell is
  * at least half its font size wide, and a row at least 1.2 times as tall. A screen larger than its
  * card is cut at the card's edges. Rounded up to a multiple of 8, so a small change of layout asks
- * for the same size. A window too large for `PREVIEW_CELLS` asks for less both ways, keeping its
- * shape, rounded down: a Core keeps the columns of a larger window and drops its bottom rows.
+ * for the same size. libspaceterm asks for less of a window larger than the Machine sends, as its
+ * connection tells.
  */
 export function previewSize(window: Size, fontSize: number): PreviewSize {
   const size = Math.min(TILE_TEXT.size, fontSize);
   const fit = (room: number, cell: number) => Math.max(8, Math.ceil(room / cell / 8) * 8);
   const columns = fit(window.width, size * 0.5);
-  const rows = fit(window.height, size * 1.2);
-  if (columns * rows <= PREVIEW_CELLS) return { columns, rows };
-  const shrink = Math.sqrt(PREVIEW_CELLS / (columns * rows));
-  const within = (count: number) => Math.max(8, Math.floor((count * shrink) / 8) * 8);
-  return { columns: within(columns), rows: within(rows) };
+  return { columns, rows: fit(window.height, size * 1.2) };
 }
-
-/**
- * The most cells of one Pane SpaceTerm Core sends today, `MAX_WINDOW_CELLS` in
- * https://github.com/sadiksaifi/SpaceTerm/blob/e29dbd1f19ab847454b74359c11a6d4ff0311df8/src/runtime/core_host/preview.rs#L23-L24.
- * It is the Core's policy, not the protocol's, and may change.
- */
-export const PREVIEW_CELLS = 32 * 1024;
 
 /** A cell of the live terminal on the page, in points, as the native view measures its font. */
 export type Cell = { width: number; height: number };
@@ -57,7 +48,7 @@ export type Cell = { width: number; height: number };
  * How many times larger than in a tile the page draws a Pane's text when the tile has nothing to
  * size it by, and at most: a tile's text, or the page's where that is smaller. `previewSize`
  * reads as much as a tile up to the window's size shows at that text, on a window no larger than
- * `PREVIEW_CELLS` allows at it.
+ * the Machine sends at it.
  */
 export function largestZoom(fontSize: number) {
   return Math.max(1, paneTextScale(fontSize));
@@ -131,10 +122,47 @@ export function pageCorner(header: number, text: SnapshotText, scale: number) {
 }
 
 /**
- * A Pane's Session state, drawn where its screen would be, this many times its text's size, and
- * this faint: the app's words, not the terminal's.
+ * A Pane's Session state, drawn where its screen would be, this many times its text's size, in
+ * `stateColor`: the app's words, not the terminal's.
  */
-export const STATE_TEXT = { scale: 1.6, opacity: 0.55 };
+export const STATE_TEXT = { scale: 1.6 };
+
+/** How far a Session state's color fades toward the Terminal Theme's background, at most. */
+const STATE_FADE = 0.45;
+/** The least contrast a Session state keeps with the background: WCAG's for text its size. */
+const STATE_CONTRAST = 4.5;
+
+/**
+ * The color a Pane's Session state is drawn in on `terminal`, as `#rrggbb`: its foreground faded
+ * toward its background, as far as `STATE_FADE` goes while the two keep `STATE_CONTRAST`, so it
+ * reads as quieter than the terminal's text and stays readable on any Terminal Theme. A theme
+ * whose own foreground has less contrast draws it in that foreground.
+ */
+export function stateColor({
+  foreground,
+  background,
+}: Pick<TerminalColors, "foreground" | "background">) {
+  for (let step = Math.round(STATE_FADE * 100); step > 0; step -= 1) {
+    const faded = mix(foreground, background, step / 100);
+    if (contrast(faded, background) >= STATE_CONTRAST) return faded;
+  }
+  return foreground;
+}
+
+/** The contrast ratio of two `#rrggbb` colors, from 1 to 21, as WCAG defines it. */
+export function contrast(one: string, other: string) {
+  const [lighter, darker] = [luminance(one), luminance(other)].sort((a, b) => b - a);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/** The relative luminance of a `#rrggbb` color, as WCAG defines it. */
+function luminance(color: string) {
+  const [red, green, blue] = [1, 3, 5].map((at) => {
+    const channel = Number.parseInt(color.slice(at, at + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
 
 /**
  * How far down its page a snapshot's last line with text ends, drawn as `text` at `scale`: 0 with

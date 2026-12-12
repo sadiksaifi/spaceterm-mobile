@@ -35,6 +35,7 @@ import uniffi.spaceterm_mobile.PaneSummary
 import uniffi.spaceterm_mobile.GroupSummary
 import uniffi.spaceterm_mobile.MissingDirectory
 import uniffi.spaceterm_mobile.PreviewRead
+import uniffi.spaceterm_mobile.SessionEnded
 import uniffi.spaceterm_mobile.PreviewTarget
 import uniffi.spaceterm_mobile.PreviewWindows
 import uniffi.spaceterm_mobile.RunColor
@@ -419,7 +420,18 @@ private fun PanePreview.toMap(): Map<String, Any> = when (val read = read) {
   PreviewRead.Unchanged -> mapOf("pane" to pane, "read" to "unchanged")
   PreviewRead.Unavailable -> mapOf("pane" to pane, "read" to "unavailable")
   PreviewRead.NotStarted -> mapOf("pane" to pane, "read" to "not-started")
-  PreviewRead.Ended -> mapOf("pane" to pane, "read" to "ended")
+  // Absent where the Machine gave no cause.
+  is PreviewRead.Ended -> when (val cause = read.cause) {
+    null -> mapOf("pane" to pane, "read" to "ended")
+    else -> mapOf("pane" to pane, "read" to "ended", "cause" to cause.toMap())
+  }
+}
+
+/** What ended a Session, as JavaScript reads it. */
+private fun SessionEnded.toMap(): Map<String, Any> = when (this) {
+  is SessionEnded.Exited -> mapOf("kind" to "exited", "code" to code.toLong())
+  SessionEnded.Signaled -> mapOf("kind" to "signaled")
+  SessionEnded.EndAllSessions -> mapOf("kind" to "end-all-sessions")
 }
 
 private fun PaneScreen.toMap() = mapOf(

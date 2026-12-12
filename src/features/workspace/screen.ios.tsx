@@ -36,7 +36,7 @@ import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom, pageCorner, paneTextScale, TILE_TEXT, type SnapshotText } from "./snapshot";
 import { usePageCell, useTerminalColors, useTerminalFontSize } from "./terminal";
-import { text } from "./text";
+import { spokenSession, text } from "./text";
 import { TILE_CORNER } from "./zoom-out";
 
 /** The tile's metrics from the mockups. */
@@ -250,6 +250,9 @@ function Tile({
   // The Pane's text covers the tile, as large as it goes: see `cardZoom`. One size from the start
   // of a zoom or swipe through its landing, for the tile and the page that meets it.
   const shown = session.screens[pane.id];
+  // VoiceOver skips the snapshot, so the tile says what it shows in place of a screen.
+  const state = spokenSession(shown);
+  const spoken = state === undefined ? undefined : { text: state };
   const zoom = useHeldWhile(
     cardZoom(size, shown, usePageCell(fontSize), fontSize),
     zooming || session.swiping,
@@ -289,6 +292,7 @@ function Tile({
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={pane.name}
+        accessibilityValue={spoken}
         disabled={!splits}
         onPress={() => session.split(pane, picking)}
       >
@@ -302,6 +306,7 @@ function Tile({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={pane.name}
+              accessibilityValue={spoken}
               style={styles.source}
               onPressIn={() => setTouch("down")}
               onPressOut={() => setTouch("up")}

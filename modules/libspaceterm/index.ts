@@ -68,17 +68,24 @@ export type NativeGroup = {
   namedAt: number;
 };
 
+/** What ended a Pane's Terminal Session, in the bounded facts the Machine sends. */
+export type SessionEnded =
+  | { kind: "exited"; code: number }
+  | { kind: "signaled" }
+  | { kind: "end-all-sessions" };
+
 /** A Pane to read, with the `stamp` of the screen held of it, if any. */
 export type NativePreviewTarget = { pane: string; known: string | null };
 
 /**
  * What a read found of one Pane: the screen of its live Terminal Session; that the screen still
  * has the stamp sent; no screen this time, as the Session was busy; or a Session not started or
- * ended, which has no screen.
+ * ended, which has no screen. `cause` is absent where the Machine gave none.
  */
 export type NativePanePreview =
   | { pane: string; read: "screen"; screen: NativePaneScreen }
-  | { pane: string; read: "unchanged" | "unavailable" | "not-started" | "ended" };
+  | { pane: string; read: "unchanged" | "unavailable" | "not-started" }
+  | { pane: string; read: "ended"; cause?: SessionEnded };
 
 /**
  * A window onto a Pane's screen from its top-left. Its rows stop at the last that shows something;

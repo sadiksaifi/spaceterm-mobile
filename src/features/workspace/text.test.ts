@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { Pane, Tab } from "@/shared/machines/model";
+import type { SessionEnded } from "@/modules/libspaceterm";
+import { noScreen, type Pane, type PaneScreen, type Tab } from "@/shared/machines/model";
 
-import { closeAlertText, sessionText } from "./text";
+import { closeAlertText, coverText, sessionText, spokenSession } from "./text";
 
 function pane(id: string, name: string): Pane {
   return { id, name, source: null, side: "right", running: true };
@@ -21,15 +22,48 @@ describe("sessionText", () => {
   });
 
   it("says where a Terminal Session with no screen is, and nothing for a live one", () => {
-    expect(sessionText("not-started")).toBe("Terminal Session not started");
-    expect(sessionText("ended")).toBe("Terminal Session ended");
-    expect(sessionText("live")).toBeNull();
+    expect(sessionText({ session: "not-started" })).toEqual(["Terminal Session not started"]);
+    expect(sessionText({ session: "ended" })).toEqual(["Terminal Session ended"]);
+    expect(sessionText({ session: "live" })).toBeNull();
+  });
+
+  it("says what ended a Terminal Session where the Machine says, as the Pane's page does", () => {
+    const ended = (cause: SessionEnded) => {
+      const page = coverText({ kind: "ended", cause, starting: false }, null);
+      expect(sessionText({ session: "ended", cause })).toEqual([page.title, page.body]);
+      return sessionText({ session: "ended", cause })?.[1];
+    };
+    expect(ended({ kind: "exited", code: 1 })).toBe("The shell exited with code 1.");
+    expect(ended({ kind: "signaled" })).toBe("A signal ended the shell.");
+    expect(ended({ kind: "end-all-sessions" })).toBe(
+      "End All Sessions ended this Pane’s Terminal Session and cleared its output.",
+    );
   });
 
   it("uses title case on iOS", () => {
     vi.stubEnv("EXPO_OS", "ios");
-    expect(sessionText("not-started")).toBe("Terminal Session Not Started");
-    expect(sessionText("ended")).toBe("Terminal Session Ended");
+    expect(sessionText({ session: "not-started" })).toEqual(["Terminal Session Not Started"]);
+    expect(sessionText({ session: "ended" })).toEqual(["Terminal Session Ended"]);
+    expect(sessionText({ session: "ended", cause: { kind: "exited", code: 1 } })).toEqual([
+      "Terminal Session Ended",
+      "The shell exited with code 1.",
+    ]);
+  });
+});
+
+describe("spokenSession", () => {
+  it("says what a tile shows in place of a screen, its cause included", () => {
+    expect(spokenSession(noScreen("ended", { kind: "exited", code: 1 }))).toBe(
+      "Terminal Session ended. The shell exited with code 1.",
+    );
+    expect(spokenSession(noScreen("ended"))).toBe("Terminal Session ended");
+    expect(spokenSession(noScreen("not-started"))).toBe("Terminal Session not started");
+  });
+
+  it("says nothing of a tile that shows a screen, or none yet", () => {
+    const colors = {} as NonNullable<PaneScreen["colors"]>;
+    expect(spokenSession({ ...noScreen("ended"), session: "live", colors })).toBeUndefined();
+    expect(spokenSession(undefined)).toBeUndefined();
   });
 });
 

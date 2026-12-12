@@ -476,8 +476,9 @@ function paneRead(preview: NativePanePreview): PaneRead {
     case "screen":
       return { session: "live", ...preview.screen };
     case "not-started":
-    case "ended":
       return noScreen(preview.read);
+    case "ended":
+      return noScreen(preview.read, preview.cause);
     default:
       return preview.read;
   }

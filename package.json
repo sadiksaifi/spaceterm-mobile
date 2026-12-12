@@ -16,6 +16,7 @@
     "test:unit": "vitest run --passWithNoTests",
     "test:ui": "jest",
     "test": "pnpm test:unit && pnpm test:ui",
+    "test:swift": "swift test --package-path modules/edge-swipe",
     "prepare": "husky"
   },
   "dependencies": {

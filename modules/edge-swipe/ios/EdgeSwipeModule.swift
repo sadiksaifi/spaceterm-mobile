@@ -73,8 +73,6 @@ class EdgeSwipeTargetView: ExpoView {
 
 /// How the page is drawn on its way: see `Flight`.
 private enum Look {
-  /// How much smaller the page is once a swipe has crossed the screen, as the system's zoom has it.
-  static let shrink: CGFloat = 0.65
   /// How dark the screen under the page is as the swipe holds it, as the system draws it.
   static let dim: CGFloat = 0.26
   /// The page's corners while it is held, about the screen's own, and its target's.
@@ -159,28 +157,19 @@ private final class Flight: UIView {
 
   required init?(coder: NSCoder) { nil }
 
-  /// The page where a swipe that landed at `start` and has moved `moved` holds it, `grip` of the
-  /// way from its own place: smaller the further right, with the point touched under the finger.
-  /// What the page shows in it is never drawn smaller than `least`, the size it lands at, and is
-  /// cut at its edges past that: landed, the page's text meets its target's at that size, and
-  /// one drawn smaller on the way would grow back into the target as it lands, over the target's
-  /// own text.
+  /// The page where a swipe that started at `start` and has moved `moved` holds it, `grip` of the
+  /// way from its own place, its picture never drawn smaller than `least`: see `SwipeHold`.
   func hold(start: CGPoint, moved: CGPoint, grip: CGFloat, least: CGFloat) {
-    let dx = max(0, moved.x)
-    let scale = 1 - Look.shrink * min(1, size.width > 0 ? dx / size.width : 0)
-    let held = 1 + (scale - 1) * grip
-    let drawn = 1 + (max(scale, least) - 1) * grip
-    let x = (start.x + dx - start.x * scale) * grip
-    let y = (start.y + moved.y - start.y * scale) * grip
-    clip.frame = CGRect(x: x, y: y, width: size.width * held, height: size.height * held)
-    picture.transform = CGAffineTransform(scaleX: drawn, y: drawn)
+    let held = SwipeHold(size: size, start: start, moved: moved, grip: grip, least: least)
+    clip.frame = held.clip
+    picture.transform = CGAffineTransform(scaleX: held.drawn, y: held.drawn)
     shade.alpha = Look.dim * grip
   }
 
   /// How fast the page's middle moves under a finger that moves at `speed` from `start`.
   func speed(start: CGPoint, finger speed: CGPoint) -> CGPoint {
     guard size.width > 0 else { return speed }
-    let shrinks = Look.shrink / size.width
+    let shrinks = SwipeHold.shrink / size.width
     return CGPoint(
       x: speed.x * (1 + shrinks * (start.x - size.width / 2)),
       y: speed.y + speed.x * shrinks * (start.y - size.height / 2))
@@ -193,15 +182,13 @@ private final class Flight: UIView {
     }, then: done)
   }
 
-  /// Springs the page into `tile`: the part of it from `anchor`, its top-left corner, at one
-  /// `scale`th of its size, lands on the tile, and then fades over it.
-  func land(
-    on tile: CGRect, anchor: CGPoint, scale: CGFloat, speed: CGPoint, then done: @escaping () -> Void
-  ) {
+  /// Springs the page into `tile` as `fit` has it, and then fades it over the tile.
+  func land(on tile: CGRect, fit: SwipeFit, speed: CGPoint, then done: @escaping () -> Void) {
+    let landed = fit.landed
     spring(to: tile, speed: speed, shape: {
       self.clip.layer.cornerRadius = Look.landedCorner
-      self.picture.center = CGPoint(x: -anchor.x / scale, y: -anchor.y / scale)
-      self.picture.transform = CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)
+      self.picture.center = landed.corner
+      self.picture.transform = CGAffineTransform(scaleX: landed.size, y: landed.size)
     }, then: {
       UIView.animate(withDuration: Look.landedFade, animations: { self.clip.alpha = 0 }) { _ in done() }
     })
@@ -307,7 +294,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     var leaves: Bool?
     /// How the page meets its target, as the target showed when the swipe began: the page lands
     /// so, and is never drawn smaller than that size on the way.
-    var fit: (anchor: CGPoint, scale: CGFloat)?
+    var fit: SwipeFit?
     var least: CGFloat = 0
     /// What the picture of a screen that goes waits for before it goes too: to be on its
     /// target, and the pop to be over.
@@ -447,10 +434,11 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     let held = Hold(
       stack: stack, navigation: navigation, screen: screen, controller: controller, under: under,
       place: place, flight: flight, start: CGPoint(x: now.x - moved.x, y: now.y - moved.y))
-    if let target = self.target.flatMap({ EdgeSwipeTargetView.named($0, under: under) }) {
-      held.fit = (target.anchor ?? anchor, CGFloat(target.scale ?? scale))
+    let own = SwipeFit(anchor: anchor, scale: CGFloat(scale))
+    held.fit = self.target.flatMap { EdgeSwipeTargetView.named($0, under: under) }.map {
+      SwipeFit(anchor: $0.anchor, scale: $0.scale, or: own)
     }
-    held.least = min(1, 1 / (held.fit?.scale ?? CGFloat(scale)))
+    held.least = (held.fit ?? own).least
     hold = held
     Self.take(held)
     let link = CADisplayLink(target: Ticks(self), selector: #selector(Ticks.tick))
@@ -520,7 +508,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   /// The swipe was let go far enough: the screen goes, and its picture lands on the target.
   private func leave(_ held: Hold, speed: CGPoint) {
     let flight = held.flight
-    let (target, anchor, scale) = (self.target, self.anchor, CGFloat(self.scale))
+    let (target, own) = (self.target, SwipeFit(anchor: anchor, scale: CGFloat(scale)))
     let land = {
       let tile = target.flatMap { EdgeSwipeTargetView.named($0, in: held.navigation.view) }
       let rect = tile.flatMap { Self.place(of: $0, in: held.under) }?
@@ -532,9 +520,8 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
       if let rect = rect, rect.width > 0, rect.height > 0, rect.intersects(flight.bounds) {
         // As the target showed when the swipe began, which it shows until the page lands, or as
         // it shows now if it was not there then.
-        let anchor = held.fit?.anchor ?? tile?.anchor ?? anchor
-        let scale = held.fit?.scale ?? tile?.scale.map { CGFloat($0) } ?? scale
-        flight.land(on: rect, anchor: anchor, scale: scale, speed: speed, then: done)
+        let fit = held.fit ?? SwipeFit(anchor: tile?.anchor, scale: tile?.scale, or: own)
+        flight.land(on: rect, fit: fit, speed: speed, then: done)
       } else {
         flight.fade(then: done)
       }

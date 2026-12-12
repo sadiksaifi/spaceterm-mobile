@@ -29,7 +29,7 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
 import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceAction } from "./entry";
-import { previewRoom } from "./canvas";
+import { previewRoom, type Size } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
@@ -83,7 +83,7 @@ export type WorkspaceSession = {
    * The canvas tells the Panes whose tiles are on screen, which the next read of `screens` asks
    * for first.
    */
-  tilesShown: (panes: ReadonlySet<string>) => void;
+  tilesShown: (panes: ReadonlySet<string>, window: Size) => void;
   /** The Tab the bar has selected, `null` while the Workspace has none. */
   tab: Tab | null;
   /**
@@ -739,11 +739,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // One size for every Pane, so a card shows as much as it can, a card wider or taller than the
   // window included, and the zoom into its Pane as much as the page does.
-  const previews = previewSize(
-    previewRoom(useWindowDimensions(), tab?.panes ?? []),
-    useTerminalFontSize(),
-  );
-  const tilesShown = useTilesShown(tab?.id ?? null);
+  const window = useWindowDimensions();
+  const previews = previewSize(previewRoom(window, tab?.panes ?? []), useTerminalFontSize());
+  const tilesShown = useTilesShown(tab?.id ?? null, window);
   const screens = usePanePreviews(
     client,
     machineId,

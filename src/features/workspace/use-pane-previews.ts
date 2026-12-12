@@ -10,6 +10,8 @@ import type {
   PreviewSize,
 } from "@/shared/machines/model";
 
+import type { Size } from "./canvas";
+
 /** How long a card's screen stands before it is read again. */
 export const PREVIEW_EVERY = 2000;
 /**
@@ -75,6 +77,14 @@ export type Screens = Readonly<Record<string, PaneScreen>>;
 const NONE: Screens = {};
 const NO_READS: Readonly<Record<string, PaneRead>> = {};
 const NOWHERE: ReadonlySet<string> = new Set();
+
+/**
+ * The Panes whose cards a canvas last said are on screen, and whether it said so at the window's
+ * size now: after the window changes size, it says again once it has measured itself.
+ */
+export type OnScreen = { panes: ReadonlySet<string>; current: boolean };
+
+const ANYWHERE: OnScreen = { panes: NOWHERE, current: true };
 
 /**
  * The last screen read of each Pane, by Machine and Pane, above any one Workspace. Another
@@ -230,16 +240,21 @@ export async function readAhead(
 
 /**
  * The Panes whose cards the canvas of Tab `tab` says are on screen: `tell` is its `onShown`, and
- * `read` the `onScreen` of `usePanePreviews`, `null` until that canvas has said. Kept out of
- * state, so a scroll renders nothing.
+ * `read` the `onScreen` of `usePanePreviews`, `null` until that canvas has said, and current while
+ * the window it measured itself in is `window`. Kept out of state, so a scroll renders nothing.
  */
-export function useTilesShown(tab: string | null) {
-  const told = useRef<{ tab: string; panes: ReadonlySet<string> } | null>(null);
+export function useTilesShown(tab: string | null, window: Size) {
+  const told = useRef<{ tab: string; window: Size; panes: ReadonlySet<string> } | null>(null);
   return {
-    tell: (panes: ReadonlySet<string>) => {
-      if (tab !== null) told.current = { tab, panes };
+    tell: (panes: ReadonlySet<string>, measuredIn: Size) => {
+      if (tab !== null) told.current = { tab, window: measuredIn, panes };
     },
-    read: () => (told.current !== null && told.current.tab === tab ? told.current.panes : null),
+    read: (): OnScreen | null => {
+      const now = told.current;
+      if (now === null || now.tab !== tab) return null;
+      const current = now.window.width === window.width && now.window.height === window.height;
+      return { panes: now.panes, current };
+    },
   };
 }
 
@@ -251,7 +266,8 @@ export function useTilesShown(tab: string | null) {
  * answered for, after the shown ones, so a Tab shown for the first time has its screens too, though
  * a read is refused. The shown Panes whose cards are on screen, as `onScreen` says when a read
  * starts, go first, so a Tab of more Panes than one request takes has them in the first. Its first
- * read waits up to `SHOWN_WAIT` while `onScreen` has yet to say, as `null`. A Pane
+ * read waits up to `SHOWN_WAIT` until `onScreen` is current, then goes by what it last said, if
+ * anything. A Pane
  * that answered Unavailable goes first in its group in each read until one answers for it, and a
  * listed one goes in them even when not shown. A Machine that sends no previews shows none: its
  * screens go. The reads start over at once when the shown Panes or `size` change, or `told`, what
@@ -269,7 +285,7 @@ export function usePanePreviews(
   size: PreviewSize,
   listed: readonly string[] = panes,
   told = "",
-  onScreen: () => ReadonlySet<string> | null = () => NOWHERE,
+  onScreen: () => OnScreen | null = () => ANYWHERE,
 ): Screens {
   const [screens, setScreens] = useState<Screens>(NONE);
   const [inFront, setInFront] = useState(AppState.currentState !== "background");
@@ -320,7 +336,7 @@ export function usePanePreviews(
     let waiting = ids.length > REQUEST_PANES;
     const shown = async () => {
       const until = Date.now() + SHOWN_WAIT;
-      while (!stopped && onScreenNow() === null && Date.now() < until) {
+      while (!stopped && onScreenNow()?.current !== true && Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, SHOWN_EVERY));
       }
     };
@@ -334,7 +350,7 @@ export function usePanePreviews(
         const others = [...warming.current, ...late.current].filter(
           (id) => !ids.includes(id) && listedIds.includes(id),
         );
-        const seen = onScreenNow() ?? NOWHERE;
+        const seen = onScreenNow()?.panes ?? NOWHERE;
         const { asks, held } = asking(
           [
             ids.filter((id) => seen.has(id)),

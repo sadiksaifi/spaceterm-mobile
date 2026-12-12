@@ -15,6 +15,7 @@ import {
   PREVIEW_EVERY,
   pruneScreens,
   readAhead,
+  SHOWN_WAIT,
   usePanePreviews,
 } from "./use-pane-previews";
 
@@ -320,7 +321,10 @@ describe("Pane previews", () => {
       .mockResolvedValueOnce({ p2: "unavailable", p35: "unavailable" })
       .mockResolvedValue({});
     const { rerender } = await renderHook(() =>
-      usePanePreviews({ panePreviews }, "busy", panes, true, SIZE, panes, "", () => onScreen),
+      usePanePreviews({ panePreviews }, "busy", panes, true, SIZE, panes, "", () => ({
+        panes: onScreen,
+        current: true,
+      })),
     );
     await act(async () => {});
     expect(asked(panePreviews)[0]?.slice(0, 3)).toEqual(["p34", "p35", "p0"]);
@@ -341,6 +345,29 @@ describe("Pane previews", () => {
     });
     expect(asked(panePreviews)[2]?.slice(0, 4)).toEqual(["p38", "p2", "p35", "p0"]);
     expect(asked(panePreviews)[2]).toHaveLength(40);
+  });
+
+  it("goes by what the canvas last said once a wait for it at the window's size runs out", async () => {
+    // The canvas measured itself before the window said it changed size, so what it said is right
+    // but told at the window's size before.
+    const panes = Array.from({ length: 40 }, (_, index) => `p${index}`);
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews.mockResolvedValue({});
+    await renderHook(() =>
+      usePanePreviews({ panePreviews }, "remeasured", panes, true, SIZE, panes, "", () => ({
+        panes: new Set(["p38"]),
+        current: false,
+      })),
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(SHOWN_WAIT - 100);
+    });
+    expect(panePreviews).not.toHaveBeenCalled();
+
+    await act(async () => {
+      jest.advanceTimersByTime(200);
+    });
+    expect(asked(panePreviews)[0]?.slice(0, 2)).toEqual(["p38", "p0"]);
   });
 
   it("reads again at once at a new size", async () => {

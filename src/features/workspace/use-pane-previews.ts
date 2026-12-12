@@ -220,8 +220,8 @@ export async function readAhead(
  * `panes` are read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a
  * starting shell does. Each read also reads every listed Pane with no screen yet that no read has
  * answered for, after the shown ones, so a Tab shown for the first time has its screens too, though
- * a read is refused. A Pane that answered Unavailable goes first in the next read, and a listed
- * one goes in it even when not shown. A Machine that sends no previews shows none: its screens go.
+ * a read is refused. A Pane that answered Unavailable goes first in each read until one answers
+ * for it, and a listed one goes in them even when not shown. A Machine that sends no previews shows none: its screens go.
  * The
  * reads start over at once when the shown Panes or `size` change, or `told`, what the Machine's
  * list says of them: a Terminal Session that starts, or a command in it, changes the list before
@@ -258,7 +258,7 @@ export function usePanePreviews(
   );
 
   const { panePreviews } = client;
-  // The Panes the last read found unavailable, asked first in the next.
+  // The Panes a read found unavailable and none has answered for since, asked first in the next.
   const late = useRef<ReadonlySet<string>>(new Set());
   // The Panes not shown read for a first screen until a read answers for them.
   const warming = useRef(new Set<string>());
@@ -302,12 +302,20 @@ export function usePanePreviews(
           timer = setTimeout(next, PREVIEW_EVERY);
           return;
         }
-        for (const id of Object.keys(reply)) warming.current.delete(id);
         const now = Date.now();
         const { read, late: unavailable } = screensOf(reply, held);
-        late.current = new Set(unavailable);
+        // A Pane stays asked for until a read answers with its screen or its state: one left out,
+        // as by a refused read, waits for the next as it was.
+        const listedNowIds = new Set(listedNow());
+        const answered = Object.keys(reply).filter((id) => !unavailable.includes(id));
+        for (const id of answered) warming.current.delete(id);
+        late.current = new Set(
+          [...late.current, ...unavailable].filter(
+            (id) => listedNowIds.has(id) && !answered.includes(id),
+          ),
+        );
         const answer = settle(machineId, read, shownNow, asked, now);
-        remember(machineId, answer, new Set(listedNow()));
+        remember(machineId, answer, listedNowIds);
         apply(answer);
         // A Pane that still says what it said is read soon for as long as it does.
         const fresh = now - since < FRESH_FOR;

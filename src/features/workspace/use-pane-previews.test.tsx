@@ -377,6 +377,34 @@ describe("Pane previews", () => {
     expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
   });
 
+  it("keeps asking for a hidden Pane that was unavailable when the next read is refused", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: screen("a1"), b: "unavailable" })
+      // Refused, as for want of room on the Machine's connection: nothing answers.
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ a: "unchanged", b: screen("b1") })
+      .mockResolvedValue({ a: "unchanged" });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "refused", ["a"], true, SIZE, ["a", "b"]),
+    );
+    await act(async () => {});
+    for (let read = 0; read < 3; read += 1) {
+      await act(async () => {
+        jest.advanceTimersByTime(PREVIEW_EVERY);
+      });
+    }
+    expect(asked(panePreviews)).toEqual([
+      ["a", "b"],
+      ["a (stamp a1)", "b"],
+      // Left out of the refused read, it is asked for again.
+      ["a (stamp a1)", "b"],
+      // Answered for: no longer read while not shown.
+      ["a (stamp a1)"],
+    ]);
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
+  });
+
   it("lets go of every screen of a Machine that no longer sends previews, and shows none", async () => {
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews

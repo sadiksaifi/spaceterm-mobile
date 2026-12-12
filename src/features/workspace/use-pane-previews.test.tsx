@@ -351,11 +351,12 @@ describe("Pane previews", () => {
     // The canvas measured itself before the window said it changed size, so what it said is right
     // but told at the window's size before.
     const panes = Array.from({ length: 40 }, (_, index) => `p${index}`);
+    const told: ReadonlySet<string> = new Set(["p38"]);
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews.mockResolvedValue({});
     await renderHook(() =>
       usePanePreviews({ panePreviews }, "remeasured", panes, true, SIZE, panes, "", () => ({
-        panes: new Set(["p38"]),
+        panes: told,
         current: false,
       })),
     );
@@ -368,6 +369,13 @@ describe("Pane previews", () => {
       jest.advanceTimersByTime(200);
     });
     expect(asked(panePreviews)[0]?.slice(0, 2)).toEqual(["p38", "p0"]);
+
+    // The next read, due soon as no Pane has its screen yet, waits no more for that report.
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY + 10);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(2);
+    expect(asked(panePreviews)[1]?.slice(0, 2)).toEqual(["p38", "p0"]);
   });
 
   it("reads again at once at a new size", async () => {

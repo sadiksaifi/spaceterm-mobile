@@ -8,7 +8,13 @@ import type { MachineClient, Pane, SplitSide, Tab } from "@/shared/machines/mode
 import { canvasLayout } from "./canvas";
 import { CanvasView } from "./components/canvas-view";
 import { splitOf } from "./layout";
-import { REQUEST_PANES, SHOWN_WAIT, usePanePreviews, useTilesShown } from "./use-pane-previews";
+import {
+  FRESH_EVERY,
+  REQUEST_PANES,
+  SHOWN_WAIT,
+  usePanePreviews,
+  useTilesShown,
+} from "./use-pane-previews";
 
 jest.mock("react-native-reanimated", () => {
   const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
@@ -48,14 +54,18 @@ const MOVE = 320;
 function Workspace({
   client,
   onShown = () => {},
+  sized = true,
 }: {
   client: Pick<MachineClient, "panePreviews">;
   onShown?: (panes: ReadonlySet<string>) => void;
+  /** Whether the cards' size follows the window's, or stays as it is, as a size rounded can. */
+  sized?: boolean;
 }) {
   const window = useWindowDimensions();
   const shown = useTilesShown(tab.id, window);
-  // The cards' size follows the window's, as the Workspace's does.
-  const size = { columns: Math.round(window.width / 4), rows: Math.round(window.height / 8) };
+  const size = sized
+    ? { columns: Math.round(window.width / 4), rows: Math.round(window.height / 8) }
+    : { columns: 112, rows: 104 };
   usePanePreviews(client, "mac", ids, true, size, ids, "", shown.read);
   return (
     <CanvasView
@@ -251,4 +261,44 @@ it("waits for the canvas to say which cards are on screen at the window's new si
     ...ids.filter((id) => after.has(id)),
     ...ids.filter((id) => !after.has(id)),
   ]);
+});
+
+it("waits for the cards on screen at the window's new size when the cards' size stays", async () => {
+  const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+  panePreviews.mockResolvedValue({});
+  const onShown = jest.fn<(panes: ReadonlySet<string>) => void>();
+  await act(async () => resize(402, 874));
+  await render(<Workspace client={{ panePreviews }} onShown={onShown} sized={false} />);
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
+  });
+  await act(async () => {
+    jest.advanceTimersByTime(100);
+  });
+  expect(panePreviews).toHaveBeenCalledTimes(1);
+  const before = onShown.mock.lastCall![0];
+
+  // The window grows, the reads go on at the same size, and the next one is due before the
+  // canvas has measured itself again. No Pane has its screen yet, so it is due in FRESH_EVERY.
+  await act(async () => resize(402, 1300));
+  await act(async () => {
+    jest.advanceTimersByTime(FRESH_EVERY + 50);
+  });
+  expect(panePreviews).toHaveBeenCalledTimes(1);
+
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 1300 } },
+  });
+  await act(async () => {
+    jest.advanceTimersByTime(100);
+  });
+  const after = onShown.mock.lastCall![0];
+  expect([...after].filter((each) => !before.has(each))).not.toEqual([]);
+  expect(panePreviews).toHaveBeenCalledTimes(2);
+  expect(panePreviews.mock.calls[1]![1].map(({ pane }) => pane)).toEqual([
+    ...ids.filter((id) => after.has(id)),
+    ...ids.filter((id) => !after.has(id)),
+  ]);
+  expect(panePreviews.mock.calls[1]![2]).toEqual({ columns: 112, rows: 104 });
 });

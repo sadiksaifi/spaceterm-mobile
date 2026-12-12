@@ -265,9 +265,9 @@ export function useTilesShown(tab: string | null, window: Size) {
  * starting shell does. Each read also reads every listed Pane with no screen yet that no read has
  * answered for, after the shown ones, so a Tab shown for the first time has its screens too, though
  * a read is refused. The shown Panes whose cards are on screen, as `onScreen` says when a read
- * starts, go first, so a Tab of more Panes than one request takes has them in the first. Its first
- * read waits up to `SHOWN_WAIT` until `onScreen` is current, then goes by what it last said, if
- * anything. A Pane
+ * starts, go first, so a Tab of more Panes than one request takes has them in the first. In such
+ * a Tab each read waits up to `SHOWN_WAIT` until `onScreen` is current, as after the window
+ * changes size, then goes by what it last said, if anything, and waits no more for that. A Pane
  * that answered Unavailable goes first in its group in each read until one answers for it, and a
  * listed one goes in them even when not shown. A Machine that sends no previews shows none: its
  * screens go. The reads start over at once when the shown Panes or `size` change, or `told`, what
@@ -332,19 +332,26 @@ export function usePanePreviews(
       );
     };
     for (const id of missing(ids)) warming.current.add(id);
-    // Only a Tab of more Panes than a request takes waits to know which come first.
-    let waiting = ids.length > REQUEST_PANES;
+    // Only a Tab of more Panes than a request takes waits to know which come first. A report it
+    // gave up waiting on stays given up, so the reads keep their pace while nothing new is said.
+    const busy = ids.length > REQUEST_PANES;
+    let gaveUp: ReadonlySet<string> | null | undefined;
     const shown = async () => {
       const until = Date.now() + SHOWN_WAIT;
-      while (!stopped && onScreenNow()?.current !== true && Date.now() < until) {
+      const waits = () => {
+        const said = onScreenNow();
+        return said?.current !== true && (said?.panes ?? null) !== gaveUp;
+      };
+      while (!stopped && waits() && Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, SHOWN_EVERY));
       }
+      const said = onScreenNow();
+      if (said?.current !== true) gaveUp = said?.panes ?? null;
     };
     const next = () => {
       // A new read waits for the one under way, so switching Workspaces never stacks reads.
       const read = (polls.get(machineId) ?? Promise.resolve()).then(async () => {
-        if (waiting) await shown();
-        waiting = false;
+        if (busy) await shown();
         if (stopped) return;
         const listedIds = listedNow();
         const others = [...warming.current, ...late.current].filter(

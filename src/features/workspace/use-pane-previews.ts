@@ -80,11 +80,19 @@ const NOWHERE: ReadonlySet<string> = new Set();
 
 /**
  * The Panes whose cards a canvas last said are on screen, and whether it said so at the window's
- * size now: after the window changes size, it says again once it has measured itself.
+ * size now, `window`: after the window changes size, it says again once it has measured itself.
  */
-export type OnScreen = { panes: ReadonlySet<string>; current: boolean };
+export type OnScreen = { panes: ReadonlySet<string>; current: boolean; window: Size };
 
-const ANYWHERE: OnScreen = { panes: NOWHERE, current: true };
+const ANYWHERE: OnScreen = { panes: NOWHERE, current: true, window: { width: 0, height: 0 } };
+
+/** The same report, waited for at the same window size, or the same lack of one. */
+const sameSaid = (one: OnScreen | null, other: OnScreen | null) =>
+  one === null || other === null
+    ? one === other
+    : one.panes === other.panes &&
+      one.window.width === other.window.width &&
+      one.window.height === other.window.height;
 
 /**
  * The last screen read of each Pane, by Machine and Pane, above any one Workspace. Another
@@ -253,7 +261,7 @@ export function useTilesShown(tab: string | null, window: Size) {
       const now = told.current;
       if (now === null || now.tab !== tab) return null;
       const current = now.window.width === window.width && now.window.height === window.height;
-      return { panes: now.panes, current };
+      return { panes: now.panes, current, window };
     },
   };
 }
@@ -267,7 +275,8 @@ export function useTilesShown(tab: string | null, window: Size) {
  * a read is refused. The shown Panes whose cards are on screen, as `onScreen` says when a read
  * starts, go first, so a Tab of more Panes than one request takes has them in the first. In such
  * a Tab each read waits up to `SHOWN_WAIT` until `onScreen` is current, as after the window
- * changes size, then goes by what it last said, if anything, and waits no more for that. A Pane
+ * changes size, then goes by what it last said, if anything, and waits no more for that until
+ * the window changes size again. A Pane
  * that answered Unavailable goes first in its group in each read until one answers for it, and a
  * listed one goes in them even when not shown. A Machine that sends no previews shows none: its
  * screens go. The reads start over at once when the shown Panes or `size` change, or `told`, what
@@ -333,20 +342,21 @@ export function usePanePreviews(
     };
     for (const id of missing(ids)) warming.current.add(id);
     // Only a Tab of more Panes than a request takes waits to know which come first. A report it
-    // gave up waiting on stays given up, so the reads keep their pace while nothing new is said.
+    // gave up waiting on at a window's size stays given up at that size, so the reads keep their
+    // pace while nothing new is said, and wait again when the window changes size again.
     const busy = ids.length > REQUEST_PANES;
-    let gaveUp: ReadonlySet<string> | null | undefined;
+    let gaveUp: { said: OnScreen | null } | undefined;
     const shown = async () => {
       const until = Date.now() + SHOWN_WAIT;
       const waits = () => {
         const said = onScreenNow();
-        return said?.current !== true && (said?.panes ?? null) !== gaveUp;
+        return said?.current !== true && !(gaveUp !== undefined && sameSaid(said, gaveUp.said));
       };
       while (!stopped && waits() && Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, SHOWN_EVERY));
       }
       const said = onScreenNow();
-      if (said?.current !== true) gaveUp = said?.panes ?? null;
+      if (said?.current !== true) gaveUp = { said };
     };
     const next = () => {
       // A new read waits for the one under way, so switching Workspaces never stacks reads.

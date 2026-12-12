@@ -302,3 +302,47 @@ it("waits for the cards on screen at the window's new size when the cards' size 
   ]);
   expect(panePreviews.mock.calls[1]![2]).toEqual({ columns: 112, rows: 104 });
 });
+
+it("waits again for the cards on screen when the window changes size after a wait ran out", async () => {
+  const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+  panePreviews.mockResolvedValue({});
+  const onShown = jest.fn<(panes: ReadonlySet<string>) => void>();
+  await act(async () => resize(402, 874));
+  await render(<Workspace client={{ panePreviews }} onShown={onShown} sized={false} />);
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  const layout = (height: number) =>
+    fireEvent(canvas, "layout", { nativeEvent: { layout: { x: 0, y: 0, width: 402, height } } });
+  await layout(874);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(100);
+  });
+  expect(panePreviews).toHaveBeenCalledTimes(1);
+
+  // On Android the canvas can measure itself before the window says it changed size, so what it
+  // says is told at the size before, and the read that waits for it gives up.
+  await layout(1000);
+  await act(async () => resize(402, 1000));
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(FRESH_EVERY + SHOWN_WAIT + 100);
+  });
+  expect(panePreviews.mock.calls.length).toBeGreaterThan(1);
+
+  // The window grows again, and the next read waits for the canvas at that size.
+  const before = panePreviews.mock.calls.length;
+  await act(async () => resize(402, 1300));
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(FRESH_EVERY + 50);
+  });
+  expect(panePreviews).toHaveBeenCalledTimes(before);
+
+  await layout(1300);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(100);
+  });
+  const after = onShown.mock.lastCall![0];
+  expect(panePreviews).toHaveBeenCalledTimes(before + 1);
+  expect(panePreviews.mock.lastCall![1].map(({ pane }) => pane)).toEqual([
+    ...ids.filter((id) => after.has(id)),
+    ...ids.filter((id) => !after.has(id)),
+  ]);
+});

@@ -324,6 +324,7 @@ describe("Pane previews", () => {
       usePanePreviews({ panePreviews }, "busy", panes, true, SIZE, panes, "", () => ({
         panes: onScreen,
         current: true,
+        window: { width: 402, height: 874 },
       })),
     );
     await act(async () => {});
@@ -358,6 +359,7 @@ describe("Pane previews", () => {
       usePanePreviews({ panePreviews }, "remeasured", panes, true, SIZE, panes, "", () => ({
         panes: told,
         current: false,
+        window: { width: 402, height: 874 },
       })),
     );
     await act(async () => {

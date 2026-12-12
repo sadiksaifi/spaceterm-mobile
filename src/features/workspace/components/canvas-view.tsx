@@ -100,6 +100,9 @@ export function CanvasView({
       : { width: 0, height: 0 },
   );
   const offset = useRef<Point>({ x: 0, y: 0 });
+  // Where the scroll view says it is. `offset` runs ahead of it to where a scroll was asked to go,
+  // so a scroll asked right after measures from there, while the cards on screen are where this is.
+  const scrolled = useRef<Point>({ x: 0, y: 0 });
   const vertical = useRef<ComponentRef<typeof ScrollView>>(null);
   const horizontal = useRef<ComponentRef<typeof ScrollView>>(null);
   const split = splitOf(tab.panes);
@@ -202,7 +205,7 @@ export function CanvasView({
   const tellShown = () => {
     if (layout === null || onShown === undefined) return;
     const area = visibleArea(
-      offset.current,
+      scrolled.current,
       viewport,
       { top: header, bottom: inset },
       { x: CANVAS.side, y: top },
@@ -265,6 +268,10 @@ export function CanvasView({
       offset.current = {
         x: axis === "y" ? offset.current.x : x,
         y: axis === "x" ? offset.current.y : y,
+      };
+      scrolled.current = {
+        x: axis === "y" ? scrolled.current.x : x,
+        y: axis === "x" ? scrolled.current.y : y,
       };
       tellShown();
     };

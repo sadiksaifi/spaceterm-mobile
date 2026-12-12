@@ -38,7 +38,7 @@ import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
 import { previewSize } from "./snapshot";
 import { useTerminalFontSize } from "./terminal";
-import { readAhead, usePanePreviews, type Screens } from "./use-pane-previews";
+import { readAhead, usePanePreviews, useTilesShown, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
 import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
 import { tabSlide, workspaceSlide } from "./slide";
@@ -743,8 +743,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     previewRoom(useWindowDimensions(), tab?.panes ?? []),
     useTerminalFontSize(),
   );
-  // Kept out of state: a scroll of the canvas renders nothing, and the next read takes it in.
-  const tilesShown = useRef<ReadonlySet<string>>(new Set());
+  const tilesShown = useTilesShown(tab?.id ?? null);
   const screens = usePanePreviews(
     client,
     machineId,
@@ -753,7 +752,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     previews,
     workspace.tabs.flatMap((each) => each.panes.map((pane) => pane.id)),
     tab?.panes.map((pane) => `${pane.name}/${pane.revision ?? ""}`).join("\n"),
-    () => tilesShown.current,
+    tilesShown.read,
   );
 
   // Kill Workspace, or the Machine leaving, ends the Workspace: Home shows without it. A
@@ -858,9 +857,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     alerts,
     removal,
     screens,
-    tilesShown: (panes) => {
-      tilesShown.current = panes;
-    },
+    tilesShown: tilesShown.tell,
     tab,
     only,
     zoomed: connected ? wanted : null,

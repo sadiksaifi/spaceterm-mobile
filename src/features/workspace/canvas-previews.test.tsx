@@ -1,0 +1,126 @@
+import { afterEach, beforeEach, expect, it, jest } from "@jest/globals";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import type { ReactNode } from "react";
+
+import type { MachineClient, Pane, SplitSide, Tab } from "@/shared/machines/model";
+
+import { canvasLayout } from "./canvas";
+import { CanvasView } from "./components/canvas-view";
+import { splitOf } from "./layout";
+import { REQUEST_PANES, SHOWN_WAIT, usePanePreviews, useTilesShown } from "./use-pane-previews";
+
+jest.mock("react-native-reanimated", () => {
+  const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
+  return {
+    __esModule: true,
+    default: { View: MockView },
+    FadeOut: { duration: () => ({}) },
+    LinearTransition: { duration: () => ({}) },
+    LayoutAnimationConfig: ({ children }: { children: ReactNode }) => children,
+    withTiming: (to: number) => to,
+  };
+});
+jest.mock("react-native-worklets", () => ({
+  scheduleOnRN: (run: (...args: unknown[]) => void, ...args: unknown[]) => run(...args),
+}));
+
+const pane = (id: string, source: string | null, side: SplitSide): Pane => ({
+  id,
+  name: id,
+  source,
+  side,
+  running: false,
+});
+
+// More Panes than one request takes. Each of p1 to p38 is split down from the one before, so most
+// are far below the screen, and p39 is split right of p0, so its card is on screen beside p0's.
+const panes = [
+  pane("p0", null, "right"),
+  ...Array.from({ length: 38 }, (_, index) => pane(`p${index + 1}`, `p${index}`, "down")),
+  pane("p39", "p0", "right"),
+];
+const ids = panes.map(({ id }) => id);
+const tab: Tab = { id: "t", name: "t", panes };
+const SIZE = { columns: 112, rows: 104 };
+
+function Workspace({ client }: { client: Pick<MachineClient, "panePreviews"> }) {
+  const shown = useTilesShown(tab.id);
+  usePanePreviews(client, "mac", ids, true, SIZE, ids, "", shown.read);
+  return <CanvasView tab={tab} renderTile={() => null} onEmpty={() => {}} onShown={shown.tell} />;
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+// The canvas keeps the size it last had for the next one that mounts, so the test of a canvas that
+// never hears its size goes first.
+it("reads in the Tab's order once a canvas that says nothing has had its wait", async () => {
+  const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+  panePreviews.mockResolvedValue({});
+  await render(<Workspace client={{ panePreviews }} />);
+  await act(async () => {
+    jest.advanceTimersByTime(SHOWN_WAIT + 100);
+  });
+
+  expect(panePreviews).toHaveBeenCalled();
+  expect(panePreviews.mock.calls[0]![1].map(({ pane }) => pane)).toEqual(ids);
+});
+
+it("waits for the canvas to say which cards are on screen before its first read", async () => {
+  expect(ids.length).toBeGreaterThan(REQUEST_PANES);
+  const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+  panePreviews.mockResolvedValue({});
+  await render(<Workspace client={{ panePreviews }} />);
+  await act(async () => {
+    jest.advanceTimersByTime(100);
+  });
+  expect(panePreviews).not.toHaveBeenCalled();
+
+  // The canvas hears its size later than the read starts, as on a cold open.
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
+  });
+  await act(async () => {
+    jest.advanceTimersByTime(100);
+  });
+
+  expect(panePreviews).toHaveBeenCalled();
+  const first = panePreviews.mock.calls[0]![1].map(({ pane }) => pane);
+  expect(first.slice(0, REQUEST_PANES)).toContain("p39");
+  expect(first.slice(0, 2)).toEqual(["p0", "p1"]);
+  expect(first).toHaveLength(ids.length);
+});
+
+it("tells the cards on screen where the canvas is, not where a scroll to a new card goes", async () => {
+  const onShown = jest.fn<(panes: ReadonlySet<string>) => void>();
+  const canvasOf = (shown: Tab) => (
+    <CanvasView tab={shown} renderTile={() => null} onEmpty={() => {}} onShown={onShown} />
+  );
+  const { rerender } = await render(canvasOf(tab));
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
+  });
+  const atTop = [...onShown.mock.lastCall![0]];
+  expect(atTop).toContain("p0");
+
+  // A Pane split down from the last one comes in far below, and the canvas scrolls to it.
+  const more = [...panes, pane("p40", "p38", "down")];
+  await rerender(canvasOf({ ...tab, panes: more }));
+  expect([...onShown.mock.lastCall![0]]).toEqual(atTop);
+
+  // The scroll view says where the scroll took it.
+  const arrived = canvasLayout(splitOf(more)!, { width: 370, height: 842 }).tiles.find(
+    (tile) => tile.pane.id === "p40",
+  )!;
+  await fireEvent(canvas, "scroll", {
+    nativeEvent: { contentOffset: { x: 0, y: arrived.y } },
+  });
+  expect(onShown.mock.lastCall![0]).toContain("p40");
+  expect(onShown.mock.lastCall![0]).not.toContain("p0");
+});

@@ -20,6 +20,19 @@ export const PREVIEW_EVERY = 2000;
  */
 export const FRESH_EVERY = 250;
 export const FRESH_FOR = 5000;
+/**
+ * The most Panes one preview request asks for, libspaceterm's `preview::MAX_WINDOW_PANES`: a Tab
+ * of more has the Panes it asks for first in the first request.
+ */
+export const REQUEST_PANES = 32;
+/**
+ * How long a Tab of more than `REQUEST_PANES` Panes waits for its canvas to say which cards are on
+ * screen before its first read, which then asks for them first. A canvas that says nothing by then
+ * has its Panes read in the Tab's order.
+ */
+export const SHOWN_WAIT = 500;
+/** How often the first read looks for the canvas's say while it waits. */
+const SHOWN_EVERY = 50;
 
 /** Whether the Session of `screen` is live with no text on its screen yet. */
 const blank = (screen: PaneScreen) =>
@@ -216,13 +229,29 @@ export async function readAhead(
 }
 
 /**
+ * The Panes whose cards the canvas of Tab `tab` says are on screen: `tell` is its `onShown`, and
+ * `read` the `onScreen` of `usePanePreviews`, `null` until that canvas has said. Kept out of
+ * state, so a scroll renders nothing.
+ */
+export function useTilesShown(tab: string | null) {
+  const told = useRef<{ tab: string; panes: ReadonlySet<string> } | null>(null);
+  return {
+    tell: (panes: ReadonlySet<string>) => {
+      if (tab !== null) told.current = { tab, panes };
+    },
+    read: () => (told.current !== null && told.current.tab === tab ? told.current.panes : null),
+  };
+}
+
+/**
  * The last screens of the Workspace's `listed` Panes, by Pane, so a Tab shows its Panes' screens
  * at once when it comes back. While `reading` and the app is in front, `size` of the shown Tab's
  * `panes` are read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a
  * starting shell does. Each read also reads every listed Pane with no screen yet that no read has
  * answered for, after the shown ones, so a Tab shown for the first time has its screens too, though
  * a read is refused. The shown Panes whose cards are on screen, as `onScreen` says when a read
- * starts, go first, so a Tab of more Panes than one request takes has them in the first. A Pane
+ * starts, go first, so a Tab of more Panes than one request takes has them in the first. Its first
+ * read waits up to `SHOWN_WAIT` while `onScreen` has yet to say, as `null`. A Pane
  * that answered Unavailable goes first in its group in each read until one answers for it, and a
  * listed one goes in them even when not shown. A Machine that sends no previews shows none: its
  * screens go. The reads start over at once when the shown Panes or `size` change, or `told`, what
@@ -240,7 +269,7 @@ export function usePanePreviews(
   size: PreviewSize,
   listed: readonly string[] = panes,
   told = "",
-  onScreen: () => ReadonlySet<string> = () => NOWHERE,
+  onScreen: () => ReadonlySet<string> | null = () => NOWHERE,
 ): Screens {
   const [screens, setScreens] = useState<Screens>(NONE);
   const [inFront, setInFront] = useState(AppState.currentState !== "background");
@@ -287,15 +316,25 @@ export function usePanePreviews(
       );
     };
     for (const id of missing(ids)) warming.current.add(id);
+    // Only a Tab of more Panes than a request takes waits to know which come first.
+    let waiting = ids.length > REQUEST_PANES;
+    const shown = async () => {
+      const until = Date.now() + SHOWN_WAIT;
+      while (!stopped && onScreenNow() === null && Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, SHOWN_EVERY));
+      }
+    };
     const next = () => {
       // A new read waits for the one under way, so switching Workspaces never stacks reads.
       const read = (polls.get(machineId) ?? Promise.resolve()).then(async () => {
+        if (waiting) await shown();
+        waiting = false;
         if (stopped) return;
         const listedIds = listedNow();
         const others = [...warming.current, ...late.current].filter(
           (id) => !ids.includes(id) && listedIds.includes(id),
         );
-        const seen = onScreenNow();
+        const seen = onScreenNow() ?? NOWHERE;
         const { asks, held } = asking(
           [
             ids.filter((id) => seen.has(id)),

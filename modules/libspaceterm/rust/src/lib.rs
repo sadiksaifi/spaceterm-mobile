@@ -451,8 +451,10 @@ impl Machines {
 
     /// Removes the Machine from this device and asks it to revoke this device's pairing.
     pub fn unpair(&self, machine_id: String) -> Result<(), MachinesError> {
+        let route = self.known(&machine_id)?;
+        self.forget_preview_reads(Some(&machine_id));
         self.connections
-            .unpair_self(&self.known(&machine_id)?)
+            .unpair_self(&route)
             .map_err(|_| MachinesError::Unavailable)
     }
 
@@ -741,6 +743,7 @@ impl Machines {
         }
         // Every request shares one wait, the wait for an earlier read included.
         let deadline = Instant::now() + PREVIEW_WAIT;
+        self.forget_preview_reads(None);
         let read = Arc::clone(
             self.preview_reads
                 .lock()
@@ -749,14 +752,14 @@ impl Machines {
                 .or_default(),
         );
         let mut unanswered = read.lock().unwrap_or_else(|e| e.into_inner());
-        // The Machine answers an earlier request first, or the link ends. Its answer is old.
-        if let Some(earlier) = unanswered.take()
-            && earlier
-                .wait_for(deadline.saturating_duration_since(Instant::now()))
-                .is_none()
-        {
-            *unanswered = Some(earlier);
-            return none();
+        // The Machine answers an earlier request first, or the link ends. Its answer is old, and
+        // goes with the request here.
+        if let Some(earlier) = unanswered.take() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if earlier.wait_for(left).is_none() {
+                *unanswered = Some(earlier);
+                return none();
+            }
         }
         let mut asked: Vec<preview::Target> = Vec::new();
         for target in targets {
@@ -1156,6 +1159,16 @@ impl Machines {
             _ => None,
         }
     }
+
+    /// Lets go of what preview reads hold for `machine_id`, and for every Machine no longer
+    /// paired: a request held for a later read keeps the link, and its reply once it arrives.
+    fn forget_preview_reads(&self, machine_id: Option<&str>) {
+        self.preview_reads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|each, _| Some(each.as_str()) != machine_id && self.known(each).is_ok());
+    }
+
     fn known(&self, machine_id: &str) -> Result<DirectRouteId, MachinesError> {
         decode(machine_id)
             .filter(|id| self.connections.route(id).is_some())

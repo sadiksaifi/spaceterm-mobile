@@ -132,7 +132,10 @@ private class SnapshotDrawing(context: Context) {
       drawer.height = rowTop(row + 1) - y
       canvas.save()
       canvas.translate(0f, y)
-      canvas.clipRect(0f, 0f, drawer.right, drawer.height)
+      // The backgrounds, symbols and lines keep to the row's own pixels, as `drawer` draws them,
+      // while the text keeps the room it has on the page: a glyph that reaches near the bottom
+      // of a row of the text's height isn't cut on a row a pixel shorter.
+      canvas.clipRect(0f, 0f, drawer.right, max(drawer.height, rowHeight))
       drawer.draw(line, canvas)
       canvas.restore()
     }

@@ -29,8 +29,9 @@ class TerminalSymbols(density: Float) {
   private val path = Path()
 
   /**
-   * Draws `text` filling `cell`, whose edges lie on pixels, if it is one such character, and says
-   * whether it was.
+   * Draws `text` filling `cell` if it is one such character, and says whether it was. Its shapes
+   * are a whole number of pixels tall, so in a cell whose height is not, as a card's rows are, they
+   * keep to the cell's top and bottom, and the next row's shapes meet them there.
    */
   fun draw(text: String, cell: RectF, color: Int, canvas: Canvas): Boolean {
     // Longer text is never one, and is not asked of libspaceterm: a screen has a new run each time.
@@ -40,6 +41,12 @@ class TerminalSymbols(density: Float) {
     val width = maxOf(1, cell.width().roundToInt())
     val height = maxOf(1, cell.height().roundToInt())
     val shapes = shapes(text, width, height) ?: return false
+    val between = height.toFloat() != cell.height()
+    if (between) {
+      canvas.save()
+      // Only above and below: a shape's sides may reach the next cell's, as a line across them.
+      canvas.clipRect(left - width, top, left + width * 2, cell.bottom)
+    }
     for (drawn in shapes) {
       when (drawn) {
         is SymbolShape.Rect -> {
@@ -63,6 +70,7 @@ class TerminalSymbols(density: Float) {
         }
       }
     }
+    if (between) canvas.restore()
     return true
   }
 

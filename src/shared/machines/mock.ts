@@ -660,6 +660,7 @@ function promptScreen(workspace: Workspace, pane: Pane): PaneScreen {
     sourceRows: 24,
     rows,
     colors: {
+      reversed: false,
       foreground: 0xffffff,
       background: 0,
       cursor: 0xffffff,

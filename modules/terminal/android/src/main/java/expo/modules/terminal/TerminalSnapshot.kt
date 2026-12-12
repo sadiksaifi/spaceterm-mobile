@@ -44,6 +44,7 @@ data class TerminalSnapshotProps(
 
 /** The colors of a Pane's Terminal Session, as `LibspacetermModule` gives them to JavaScript. */
 data class SessionColors(
+  @Field val reversed: Boolean = false,
   @Field val foreground: Long = 0,
   @Field val background: Long = 0,
   @Field val cursor: Long = 0,
@@ -56,6 +57,7 @@ data class SessionColors(
 ) : Record {
   val colors: ScreenColors
     get() = ScreenColors(
+      reversed = reversed,
       foreground = foreground.toUInt(), background = background.toUInt(), cursor = cursor.toUInt(),
       cursorText = cursorText.toUInt(), palette = palette.map { it.toUInt() },
       foregroundOverridden = foregroundOverridden, backgroundOverridden = backgroundOverridden,
@@ -78,13 +80,10 @@ fun FunctionalComposableScope.TerminalSnapshotContent(props: TerminalSnapshotPro
   val context = LocalContext.current
   val drawing = remember { SnapshotDrawing(context) }
   val style = props.colors.style
+  // A screen with no rows, as one a program cleared, still has its background.
   val drawn = remember(props.rows, props.sourceColumns, props.screenColors, style) {
-    if (props.rows.isEmpty()) {
-      null
-    } else {
-      val sourceColumns = props.sourceColumns.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort()
-      drawScreen(props.rows.map { it.map(::screenRun) }, sourceColumns, props.screenColors.colors, style)
-    }
+    val sourceColumns = props.sourceColumns.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort()
+    drawScreen(props.rows.map { it.map(::screenRun) }, sourceColumns, props.screenColors.colors, style)
   }
   Spacer(
     ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
@@ -101,8 +100,7 @@ private class SnapshotDrawing(context: Context) {
   private var drawer: LineDrawer? = null
   private val fadePaint = Paint()
 
-  fun draw(drawn: DrawnScreen?, props: TerminalSnapshotProps, width: Float, canvas: Canvas) {
-    if (drawn == null || drawn.lines.isEmpty()) return
+  fun draw(drawn: DrawnScreen, props: TerminalSnapshotProps, width: Float, canvas: Canvas) {
     val lines = drawn.lines
     // As the live terminal fills its own: the Session's background where its program chose one.
     canvas.drawColor(argb(drawn.background))

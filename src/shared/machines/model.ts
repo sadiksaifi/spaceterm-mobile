@@ -126,6 +126,8 @@ export function noScreen(session: Exclude<PaneSession, "live">): PaneScreen {
  * Terminal Theme.
  */
 export type ScreenColors = {
+  /** The program's reverse video, across the whole screen. */
+  reversed: boolean;
   foreground: number;
   background: number;
   cursor: number;
@@ -434,14 +436,14 @@ export type MachineClient = {
   ) => Promise<CommandResult>;
   /**
    * What a read of `size` of each Pane's screen in `asks` finds, by Pane, for their cards, the
-   * Panes read in the order asked. A Pane whose answer did not arrive in time is left out, as is
-   * every Pane of a Machine that sends no previews.
+   * Panes read in the order asked. A Pane whose answer did not arrive in time is left out.
+   * `unsupported` from a Machine that sends no previews, whose cards show none.
    */
   panePreviews: (
     machineId: string,
     asks: readonly PreviewAsk[],
     size: PreviewSize,
-  ) => Promise<Readonly<Record<string, PaneRead>>>;
+  ) => Promise<Readonly<Record<string, PaneRead>> | "unsupported">;
   /** The branches and rule New Worktree needs, or `null` when the Machine did not answer. */
   worktreeContext: (machineId: string, worktree: Worktree) => Promise<WorktreeContext | null>;
   /** Where the Machine's rule places a Worktree for `branch`, `null` when the rule gives none. */

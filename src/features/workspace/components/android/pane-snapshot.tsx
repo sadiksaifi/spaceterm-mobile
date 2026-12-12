@@ -45,7 +45,9 @@ export function PaneSnapshot({
   const { background: header } = useColors();
   const scale = page ? 1 : (zoom ?? largestZoom(fontSize));
   const rows = screen?.rows ?? [];
-  const state = screen !== undefined && rows.length === 0 ? sessionText(screen.session) : null;
+  // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
+  // started has neither.
+  const state = screen !== undefined && screen.colors === null ? sessionText(screen.session) : null;
   return (
     <Box
       modifiers={[
@@ -54,7 +56,7 @@ export function PaneSnapshot({
         ...(hidden ? [hiddenFromAccessibility()] : []),
       ]}
     >
-      {rows.length > 0 && screen?.colors != null && (
+      {screen?.colors != null && (
         <TerminalSnapshot
           rows={rows}
           columns={screen.columns}

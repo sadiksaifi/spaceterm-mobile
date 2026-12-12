@@ -791,6 +791,7 @@ describe("Pane previews through libspaceterm", () => {
       sourceRows: 30,
       rows: [],
       colors: {
+        reversed: false,
         foreground: 0xffffff,
         background: 0,
         cursor: 0xffffff,
@@ -823,5 +824,9 @@ describe("Pane previews through libspaceterm", () => {
       c: "unavailable",
       d: expect.objectContaining({ session: "ended", stamp: null, rows: [] }),
     });
+
+    // A Machine on an older SpaceTerm sends none.
+    vi.mocked(native.panePreviewWindows).mockResolvedValue(null);
+    expect(await client.panePreviews("m1", asks, { columns: 112, rows: 104 })).toBe("unsupported");
   });
 });

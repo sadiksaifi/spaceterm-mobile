@@ -19,6 +19,15 @@ pub struct PreviewTarget {
     pub known: Option<String>,
 }
 
+/// What a read of a Machine's Pane previews found.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PreviewWindows {
+    /// What each Pane that answered in time found. None while the Machine is not connected.
+    Read { previews: Vec<PanePreview> },
+    /// The Machine's SpaceTerm reads no previews, as one before work 3.3: its cards show none.
+    Unsupported,
+}
+
 /// What a read found of one Pane.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PanePreview {
@@ -62,6 +71,9 @@ pub struct PaneScreen {
 /// Theme shows instead.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ScreenColors {
+    /// The program's reverse video: foreground and background trade places across the whole
+    /// screen, the cells the Machine did not send and the margins too.
+    pub reversed: bool,
     pub foreground: u32,
     pub background: u32,
     pub cursor: u32,
@@ -84,7 +96,8 @@ pub struct ScreenRun {
     pub cells: Vec<u16>,
     pub foreground: Option<RunColor>,
     pub background: Option<RunColor>,
-    /// Foreground and background trade places, as the cell or the whole screen asks.
+    /// Foreground and background trade places, as the cell asks. The screen's
+    /// [`ScreenColors::reversed`] trades them back.
     pub inverse: bool,
     pub bold: bool,
     pub faint: bool,
@@ -134,8 +147,7 @@ pub fn draw_screen(
     style: TerminalStyle,
 ) -> DrawnScreen {
     let theme = Theme::from(&style);
-    // A reversed screen arrives with each run's `inverse` flipped already.
-    let painter = Painter::new(&Colors::from(&colors), false, &theme);
+    let painter = Painter::new(&Colors::from(&colors), colors.reversed, &theme);
     let mut cells = Vec::new();
     let lines = rows
         .iter()
@@ -207,7 +219,7 @@ fn pane_screen(window: &Window) -> PaneScreen {
         source_columns: window.source_columns,
         source_rows: window.source_rows,
         rows: rows(window),
-        colors: ScreenColors::from(&window.colors),
+        colors: screen_colors(&window.colors, window.reversed),
     }
 }
 
@@ -220,24 +232,24 @@ fn unpack(color: u32) -> [u8; 3] {
     [red, green, blue]
 }
 
-impl From<&Colors> for ScreenColors {
-    fn from(colors: &Colors) -> Self {
-        Self {
-            foreground: pack(colors.foreground),
-            background: pack(colors.background),
-            cursor: pack(colors.cursor),
-            cursor_text: pack(colors.cursor_text),
-            palette: colors.palette.iter().copied().map(pack).collect(),
-            foreground_overridden: colors.foreground_overridden,
-            background_overridden: colors.background_overridden,
-            cursor_overridden: colors.cursor_overridden,
-            palette_overridden: (0..256u16)
-                .filter(|&index| {
-                    let index = usize::from(index);
-                    colors.palette_overrides[index / 64] & (1 << (index % 64)) != 0
-                })
-                .collect(),
-        }
+/// `colors`, on a screen in reverse video or not.
+fn screen_colors(colors: &Colors, reversed: bool) -> ScreenColors {
+    ScreenColors {
+        reversed,
+        foreground: pack(colors.foreground),
+        background: pack(colors.background),
+        cursor: pack(colors.cursor),
+        cursor_text: pack(colors.cursor_text),
+        palette: colors.palette.iter().copied().map(pack).collect(),
+        foreground_overridden: colors.foreground_overridden,
+        background_overridden: colors.background_overridden,
+        cursor_overridden: colors.cursor_overridden,
+        palette_overridden: (0..256u16)
+            .filter(|&index| {
+                let index = usize::from(index);
+                colors.palette_overrides[index / 64] & (1 << (index % 64)) != 0
+            })
+            .collect(),
     }
 }
 
@@ -271,7 +283,7 @@ fn rows(screen: &Window) -> Vec<Vec<ScreenRun>> {
     let mut rows = Vec::new();
     for row in &screen.rows {
         rows.resize_with(usize::from(row.index), Vec::new);
-        rows.push(runs(row, screen.reversed));
+        rows.push(runs(row));
     }
     while rows.last().is_some_and(Vec::is_empty) {
         rows.pop();
@@ -280,10 +292,10 @@ fn rows(screen: &Window) -> Vec<Vec<ScreenRun>> {
 }
 
 /// The row's runs, alike neighbors merged and the blank end dropped.
-fn runs(row: &Row, reversed: bool) -> Vec<ScreenRun> {
+fn runs(row: &Row) -> Vec<ScreenRun> {
     let mut runs: Vec<ScreenRun> = Vec::new();
     for run in &row.runs {
-        let next = screen_run(run, reversed);
+        let next = screen_run(run);
         match runs.last_mut() {
             Some(last) if alike(last, &next) => append(last, next),
             _ => runs.push(next),
@@ -310,7 +322,7 @@ fn runs(row: &Row, reversed: bool) -> Vec<ScreenRun> {
     runs
 }
 
-fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
+fn screen_run(run: &Run) -> ScreenRun {
     let style = match run.style {
         StyleRef::Inline(style) => Some(style),
         StyleRef::Default | StyleRef::Id(_) => None,
@@ -341,7 +353,7 @@ fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
         cells,
         foreground: style.and_then(|style| run_color(style.foreground)),
         background: style.and_then(|style| run_color(style.background)),
-        inverse: has(flags::INVERSE) != reversed,
+        inverse: has(flags::INVERSE),
         bold: has(flags::BOLD),
         faint: has(flags::FAINT),
         italic: has(flags::ITALIC),
@@ -611,6 +623,7 @@ mod tests {
                             vec![plain("\u{e0a0} main")],
                         ],
                         colors: ScreenColors {
+                            reversed: false,
                             foreground: 0xff_ffff,
                             background: 0,
                             cursor: 0xff_ffff,
@@ -689,17 +702,34 @@ mod tests {
     }
 
     #[test]
-    fn a_reversed_screen_inverts_every_cell_but_those_that_invert_themselves() {
+    fn a_reversed_screen_keeps_each_cell_s_own_inverse_and_draws_the_whole_screen_reversed() {
         let inverse = inline(|style| style.flags = flags::INVERSE);
         let rows = vec![row(0, vec![run("a", StyleRef::Default), run("b", inverse)])];
+        let screen = read(window(rows, true));
+        assert!(screen.colors.reversed);
         let inverted = ScreenRun {
             inverse: true,
-            ..plain("a")
+            ..plain("b")
         };
-        assert_eq!(
-            read(window(rows, true)).rows,
-            vec![vec![inverted, plain("b")]]
-        );
+        assert_eq!(screen.rows, vec![vec![plain("a"), inverted]]);
+
+        let drawn = draw_screen(screen.rows, 80, screen.colors, style());
+        // The canvas, and so every cell and row not sent, takes the foreground.
+        assert_eq!(drawn.background, 0xffff_ffff);
+        let line = &drawn.lines[0];
+        let texts: Vec<_> = line
+            .text
+            .iter()
+            .map(|run| (run.text.as_str(), run.color))
+            .collect();
+        // A plain cell draws dark on the light canvas; one that inverts itself, light again.
+        assert_eq!(texts, [("a", 0x0000_00ff), ("b", 0xffff_ffff)]);
+        let backgrounds: Vec<_> = line
+            .backgrounds
+            .iter()
+            .map(|span| (span.start, span.len, span.color))
+            .collect();
+        assert_eq!(backgrounds, [(1, 1, 0x0000_00ff)]);
     }
 
     fn live_rows(rows: Vec<Row>) -> Vec<Vec<ScreenRun>> {
@@ -722,7 +752,7 @@ mod tests {
     }
 
     fn screen_colors() -> ScreenColors {
-        ScreenColors::from(&colors())
+        super::screen_colors(&colors(), false)
     }
 
     #[test]
@@ -816,7 +846,7 @@ mod tests {
         chosen.foreground_overridden = true;
         chosen.background = [0x20; 3];
         chosen.background_overridden = true;
-        let colors = ScreenColors::from(&chosen);
+        let colors = super::screen_colors(&chosen, false);
         assert_eq!(colors.palette_overridden, [1]);
         assert_eq!(Colors::from(&colors), chosen);
 

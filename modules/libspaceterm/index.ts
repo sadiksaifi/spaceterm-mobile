@@ -102,6 +102,8 @@ export type NativePaneScreen = {
  * Terminal Theme.
  */
 export type NativeScreenColors = {
+  /** The program's reverse video, across the whole screen. */
+  reversed: boolean;
   foreground: number;
   background: number;
   cursor: number;
@@ -332,15 +334,15 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
   ): Promise<boolean>;
   /**
    * A window `columns` by `rows` onto the screen of each Pane in `targets`, in the order asked. A
-   * Pane that is gone, or whose answer did not arrive in time, is left out. Empty from a Machine
-   * before work 3.3, which sends no previews.
+   * Pane that is gone, or whose answer did not arrive in time, is left out. `null` from a Machine
+   * that sends no previews, as one before work 3.3.
    */
   panePreviewWindows(
     machineId: string,
     targets: NativePreviewTarget[],
     columns: number,
     rows: number,
-  ): Promise<NativePanePreview[]>;
+  ): Promise<NativePanePreview[] | null>;
   /** `null` when the Machine did not answer. */
   worktreeContext(machineId: string, root: string): Promise<NativeWorktreeContext | null>;
   /** Reads nothing from the Machine. */

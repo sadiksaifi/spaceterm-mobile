@@ -36,6 +36,7 @@ import uniffi.spaceterm_mobile.GroupSummary
 import uniffi.spaceterm_mobile.MissingDirectory
 import uniffi.spaceterm_mobile.PreviewRead
 import uniffi.spaceterm_mobile.PreviewTarget
+import uniffi.spaceterm_mobile.PreviewWindows
 import uniffi.spaceterm_mobile.RunColor
 import uniffi.spaceterm_mobile.RunUnderline
 import uniffi.spaceterm_mobile.ScreenColors
@@ -179,14 +180,19 @@ class LibspacetermModule : Module() {
       withContext(Dispatchers.IO) { machines().close(machineId, workspaceId, tabId, paneId, seen, asked) }
     }
 
+    // `null` from a Machine that reads no previews.
     AsyncFunction("panePreviewWindows") Coroutine { machineId: String, targets: List<PreviewAsk>, columns: Int, rows: Int ->
       withContext(Dispatchers.IO) {
-        machines().panePreviewWindows(
+        val read = machines().panePreviewWindows(
           machineId,
           targets.map { PreviewTarget(it.pane, it.known) },
           columns.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort(),
           rows.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort()
-        ).map { it.toMap() }
+        )
+        when (read) {
+          is PreviewWindows.Read -> read.previews.map { it.toMap() }
+          is PreviewWindows.Unsupported -> null
+        }
       }
     }
 
@@ -427,6 +433,7 @@ private fun PaneScreen.toMap() = mapOf(
 )
 
 private fun ScreenColors.toMap() = mapOf(
+  "reversed" to reversed,
   "foreground" to foreground.toInt(),
   "background" to background.toInt(),
   "cursor" to cursor.toInt(),

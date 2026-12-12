@@ -25,6 +25,7 @@ import {
   type SlideMotion,
   type StageState,
   type ViewHandle,
+  type ZoomTarget,
 } from "./content-slide";
 import { HeaderInset } from "./frame-model";
 import { slideStart, type SlideDirection } from "./slide";
@@ -70,7 +71,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const source = useRef<StillSourceRef>(null);
   const content = useRef<ViewHandle>(null);
   const size = useRef<Size | null>(null);
-  const [tiles] = useState(() => new Map<string, ViewHandle>());
+  const [tiles] = useState(() => new Map<string, ZoomTarget>());
   const [slide, setSlide] = useState<Slide | null>(null);
   const layers = [useLayer(), useLayer()] as const;
   const active = useSharedValue<Layer>(0);
@@ -201,7 +202,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     tell();
   };
   const tileDrawn = (pane: string, tile: string, shown: boolean) => {
-    if (shown) drawn.set(pane, { view: tiles.get(pane), tile });
+    if (shown) drawn.set(pane, { view: tiles.get(pane)?.view, tile });
     // A tile that took this one's place has said it shows already.
     else if (drawn.get(pane)?.tile === tile) drawn.delete(pane);
     tell();
@@ -352,7 +353,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     new Promise<boolean>((done) => {
       const ready = () => {
         const tile = tiles.get(pane);
-        return came() && tile !== undefined && drawn.get(pane)?.view === tile;
+        return came() && tile !== undefined && drawn.get(pane)?.view === tile.view;
       };
       if (ready()) return done(true);
       const finish = (met: boolean) => {
@@ -368,10 +369,16 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
       told.add(check);
     });
 
-  /** Where the tile of `pane` is in the content, or `null` with none laid out. */
-  const placeOf = (pane: string) => {
+  /**
+   * Where the tile of `pane` is in the content, and how the page meets it there, read together, or
+   * `null` with none laid out.
+   */
+  const placeOf = async (pane: string) => {
     const tile = tiles.get(pane);
-    return tile === undefined ? Promise.resolve(null) : measureFrom(content.current, tile);
+    if (tile === undefined) return null;
+    const fit = tile.fit();
+    const rect = await measureFrom(content.current, tile.view);
+    return rect === null ? null : { rect, fit };
   };
   const value = {
     slide: {
@@ -471,11 +478,13 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
               tile = await place();
             }
             if (overtaken(move)) return leave();
-            const target = shownTile(tile, taken.size);
+            // Held through the motion, as the tile was measured: one that draws its text at
+            // another size later is met as it was.
+            const target = shownTile(tile?.rect ?? null, taken.size);
             start(
               move,
               taken.layer,
-              { kind: "shrink", size: taken.size, tile: target, fit },
+              { kind: "shrink", size: taken.size, tile: target, fit: tile?.fit ?? fit },
               onMoved,
             );
           });

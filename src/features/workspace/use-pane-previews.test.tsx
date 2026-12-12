@@ -70,6 +70,7 @@ const screen = (text: string): PaneScreen => ({
     ],
   ],
   colors: {
+    reversed: false,
     foreground: 0xffffff,
     background: 0,
     cursor: 0xffffff,
@@ -349,6 +350,61 @@ describe("Pane previews", () => {
     await act(async () => answer({ a: screen("a1") }));
     expect(asked(panePreviews)).toEqual([["a"], ["b"]]);
     expect(other.result.current).toEqual({ b: screen("b1") });
+  });
+
+  it("reads a listed Pane for its first screen again after a read that answered for none", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    // Refused, as for want of room on the Machine's connection: nothing answers.
+    panePreviews.mockResolvedValueOnce({}).mockResolvedValueOnce({ a: screen("a1") });
+    panePreviews.mockResolvedValue({ a: "unchanged", b: screen("b1") });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "warming", ["a"], true, SIZE, ["a", "b"]),
+    );
+    await act(async () => {});
+    for (let read = 0; read < 3; read += 1) {
+      await act(async () => {
+        jest.advanceTimersByTime(PREVIEW_EVERY);
+      });
+    }
+    expect(asked(panePreviews)).toEqual([
+      ["a", "b"],
+      // Still with no answer for it, after the shown Pane.
+      ["a", "b"],
+      ["a (stamp a1)", "b"],
+      // Answered for: no longer read while not shown.
+      ["a (stamp a1)"],
+    ]);
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
+  });
+
+  it("lets go of every screen of a Machine that no longer sends previews, and shows none", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: screen("a1"), b: screen("b1") })
+      .mockResolvedValueOnce("unsupported")
+      .mockResolvedValue({ a: screen("a2") });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "older", ["a"], true, SIZE, ["a", "b"]),
+    );
+    await act(async () => {});
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
+
+    // It came back on an older SpaceTerm.
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(result.current).toEqual({});
+    // Nor does another Workspace of it show one from before.
+    const other = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "older", ["b"], false, SIZE),
+    );
+    expect(other.result.current).toEqual({});
+
+    // It reads on, and shows what a newer SpaceTerm sends again.
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(result.current).toEqual({ a: screen("a2") });
   });
 
   it("keeps every listed Pane's screen, so a Tab shown again has its screens at once", async () => {

@@ -17,8 +17,9 @@ mod worktrees;
 use crate::uploads::Uploads;
 use edits::{Edits, Repeat};
 use inventories::Inventories;
-use previews::{PanePreview, PreviewTarget};
+use previews::{PreviewTarget, PreviewWindows};
 use record_file::{PrivateRecordFile, hex};
+use spaceterm_client::connection::link::PendingReply;
 use spaceterm_client::direct::{DirectError, Endpoint, Invitation, default_port};
 use spaceterm_client::hierarchy::{
     Axis, CloseTarget, CreateControl, Id, Mutation, Outcome, TabPosition,
@@ -184,7 +185,13 @@ pub struct Machines {
     /// terminal: the platform may draw the Pane's screen again, with a terminal of its own. See
     /// `sweep_uploads`.
     uploads: Arc<UploadsByPane>,
+    /// Each Machine's Pane preview read: see `pane_preview_windows`.
+    preview_reads: Mutex<HashMap<String, Arc<PreviewRead>>>,
 }
+
+/// One Machine's Pane preview reads, one at a time, with the request a read stopped waiting for
+/// while the Machine had yet to answer it.
+type PreviewRead = Mutex<Option<PendingReply>>;
 
 type UploadsByPane = Mutex<HashMap<(DirectRouteId, Id), Arc<Uploads>>>;
 
@@ -295,6 +302,7 @@ impl Machines {
                     .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)),
             ),
             uploads,
+            preview_reads: Mutex::default(),
         })
     }
 
@@ -700,28 +708,55 @@ impl Machines {
     /// connected Machine, for their cards: in the order asked, without a Pane asked twice or one
     /// that is gone. Up to [`preview::MAX_WINDOW_PANES`] Panes go in each request, and each request
     /// waits for the answer before the next, so large screens never fill the connection's queue.
-    /// A Machine before work 3.3 sends no previews, so its cards show none.
+    /// That holds across reads too: one Machine's reads run one at a time, and a request the read
+    /// stopped waiting for keeps the next read from sending until the Machine answers it. A Machine
+    /// before work 3.3 sends no previews: see [`PreviewWindows::Unsupported`].
     pub fn pane_preview_windows(
         &self,
         machine_id: String,
         targets: Vec<PreviewTarget>,
         columns: u16,
         rows: u16,
-    ) -> Vec<PanePreview> {
+    ) -> PreviewWindows {
+        let none = || PreviewWindows::Read {
+            previews: Vec::new(),
+        };
         let Some(link) = self
             .known(&machine_id)
             .ok()
             .and_then(|route| self.connections.core(&route))
             .and_then(|machine| machine.work().live_link())
         else {
-            return Vec::new();
+            return none();
         };
         // Checked on each connection: a Machine can go back to an older SpaceTerm after pairing.
         let supported = link
             .work()
             .is_some_and(|work| Operation::PanePreviewWindows(Vec::new()).supported_at(work));
-        if !supported || columns == 0 || rows == 0 {
-            return Vec::new();
+        if !supported {
+            return PreviewWindows::Unsupported;
+        }
+        if columns == 0 || rows == 0 {
+            return none();
+        }
+        // Every request shares one wait, the wait for an earlier read included.
+        let deadline = Instant::now() + PREVIEW_WAIT;
+        let read = Arc::clone(
+            self.preview_reads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(machine_id)
+                .or_default(),
+        );
+        let mut unanswered = read.lock().unwrap_or_else(|e| e.into_inner());
+        // The Machine answers an earlier request first, or the link ends. Its answer is old.
+        if let Some(earlier) = unanswered.take()
+            && earlier
+                .wait_for(deadline.saturating_duration_since(Instant::now()))
+                .is_none()
+        {
+            *unanswered = Some(earlier);
+            return none();
         }
         let mut asked: Vec<preview::Target> = Vec::new();
         for target in targets {
@@ -739,8 +774,6 @@ impl Machines {
                 known: target.known.as_deref().and_then(previews::read_stamp),
             });
         }
-        // Every request shares one wait.
-        let deadline = Instant::now() + PREVIEW_WAIT;
         let mut found = Vec::new();
         for chunk in asked.chunks(preview::MAX_WINDOW_PANES) {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -750,11 +783,20 @@ impl Machines {
             let Ok(reply) = link.read_pane_preview_windows(chunk.to_vec()) else {
                 continue;
             };
-            if let Some(Ok(ReplyBody::PanePreviewWindows(windows))) = reply.wait_for(left) {
-                found.extend(previews::previews(windows));
+            match reply.wait_for(left) {
+                Some(Ok(ReplyBody::PanePreviewWindows(windows))) => {
+                    found.extend(previews::previews(windows));
+                }
+                // Refused, as for want of room, or the link ended.
+                Some(_) => {}
+                // Still on its way: the next read waits for it, and the rest go then.
+                None => {
+                    *unanswered = Some(reply);
+                    break;
+                }
             }
         }
-        found
+        PreviewWindows::Read { previews: found }
     }
 
     /// Opens a live terminal on a Pane of a paired Machine, drawn at `size` with `style` on a

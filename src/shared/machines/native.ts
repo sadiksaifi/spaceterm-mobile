@@ -268,6 +268,7 @@ export function createNativeClient(
       const previews = await native
         .panePreviewWindows(machineId, [...asks], columns, rows)
         .catch(() => []);
+      if (previews === null) return "unsupported";
       return Object.fromEntries(previews.map((preview) => [preview.pane, paneRead(preview)]));
     },
     worktreeContext: (machineId, { root }) => native.worktreeContext(machineId, root),

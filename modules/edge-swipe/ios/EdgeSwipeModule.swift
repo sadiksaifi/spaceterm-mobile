@@ -35,6 +35,14 @@ public class EdgeSwipeModule: Module {
       Prop("name") { (view: EdgeSwipeTargetView, name: String?) in
         view.name = name
       }
+
+      Prop("anchor") { (view: EdgeSwipeTargetView, anchor: SwipeAnchor?) in
+        view.anchor = anchor.map { CGPoint(x: $0.x, y: $0.y) }
+      }
+
+      Prop("scale") { (view: EdgeSwipeTargetView, scale: Double?) in
+        view.scale = scale.map { max($0, 0.01) }
+      }
     }
   }
 }
@@ -43,6 +51,9 @@ public class EdgeSwipeModule: Module {
 class EdgeSwipeTargetView: ExpoView {
   private static let all = NSHashTable<EdgeSwipeTargetView>.weakObjects()
   var name: String?
+  /// How the page meets this target, as it shows now, over the swipe's own `anchor` and `scale`.
+  var anchor: CGPoint?
+  var scale: Double?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -500,6 +511,9 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
         Self.settle(held)
       }
       if let rect = rect, rect.width > 0, rect.height > 0, rect.intersects(flight.bounds) {
+        // Read with the target's place, so the page meets the target as it is drawn now.
+        let anchor = tile?.anchor ?? anchor
+        let scale = tile?.scale.map { CGFloat($0) } ?? scale
         flight.land(on: rect, anchor: anchor, scale: scale, speed: speed, then: done)
       } else {
         flight.fade(then: done)

@@ -1,4 +1,12 @@
-import { createContext, use, useId, type ComponentRef, type RefObject } from "react";
+import {
+  createContext,
+  use,
+  useId,
+  useLayoutEffect,
+  useRef,
+  type ComponentRef,
+  type RefObject,
+} from "react";
 import type { View } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
 
@@ -17,6 +25,9 @@ export type Rect = { x: number; y: number; width: number; height: number };
  * `scale` times the tile's size, lands on the tile.
  */
 export type TileFit = { anchor: { x: number; y: number }; scale: number };
+
+/** A tile a Pane screen zooms out into: its snapshot's view, and how the page meets it now. */
+export type ZoomTarget = { view: ViewHandle; fit: () => TileFit };
 
 /**
  * A move under way, over a picture of what showed: a slide, which leaves as the content comes in,
@@ -97,7 +108,8 @@ export type ContentSlide = {
    * Runs `apply`, which takes the Pane screen of `pane` away at once, and shrinks a picture of it
    * into the Pane's tile, as the system zooms a Pane screen back into the tile it came from. The
    * picture stays whole until the canvas says it shows, by `useCanvasShown`, and the tile says it
-   * is drawn, by `useTileDrawn`. Without both in time, the picture fades instead. `apply` learns
+   * is drawn, by `useTileDrawn`. The picture meets the tile as the tile says it does as it is
+   * measured, or as `fit` says. Without both in time, the picture fades instead. `apply` learns
    * whether the picture covers the screen's leaving. As with `move`, a later move that changed the
    * content first leaves `apply` unrun. `moved` is called once, as the picture starts to move on
    * screen or the zoom out comes to nothing.
@@ -131,7 +143,7 @@ export const SlideContext = createContext<{
   slide: ContentSlide;
   stage: StageState | null;
   /** The tiles on the canvas, by Pane, that a Pane screen zooms out into. */
-  tiles: Map<string, ViewHandle> | null;
+  tiles: Map<string, ZoomTarget> | null;
   /** The canvas's screen has come back on top. */
   canvasShown: () => void;
   /**
@@ -166,14 +178,25 @@ export function useSliding(): boolean {
   return (use(SlideContext).stage?.slide ?? null) !== null;
 }
 
-/** Marks the view a Pane's screen zooms out into: its tile's snapshot. */
-export function useZoomTarget(pane: string): (view: ViewHandle | null) => (() => void) | undefined {
+/**
+ * Marks the view a Pane's screen zooms out into: its tile's snapshot, which the page meets as
+ * `fit` says, as the tile draws its text. A zoom out reads both as it measures the tile.
+ */
+export function useZoomTarget(
+  pane: string,
+  fit: TileFit,
+): (view: ViewHandle | null) => (() => void) | undefined {
   const tiles = use(SlideContext).tiles;
+  const drawnFit = useRef(fit);
+  useLayoutEffect(() => {
+    drawnFit.current = fit;
+  });
   return (view) => {
     if (tiles === null || view === null) return;
-    tiles.set(pane, view);
+    const target = { view, fit: () => drawnFit.current };
+    tiles.set(pane, target);
     return () => {
-      if (tiles.get(pane) === view) tiles.delete(pane);
+      if (tiles.get(pane) === target) tiles.delete(pane);
     };
   };
 }

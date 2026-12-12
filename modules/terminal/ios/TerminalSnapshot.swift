@@ -18,6 +18,7 @@ final class TerminalSnapshotProps: UIBaseViewProps {
 
 /** The colors of a Pane's Terminal Session, as `LibspacetermModule` gives them to JavaScript. */
 struct SessionColors: Record {
+  @Field var reversed = false
   @Field var foreground = 0
   @Field var background = 0
   @Field var cursor = 0
@@ -30,6 +31,7 @@ struct SessionColors: Record {
 
   var colors: ScreenColors {
     ScreenColors(
+      reversed: reversed,
       foreground: UInt32(clamping: foreground), background: UInt32(clamping: background),
       cursor: UInt32(clamping: cursor), cursorText: UInt32(clamping: cursorText),
       palette: palette.map { UInt32(clamping: $0) }, foregroundOverridden: foregroundOverridden,
@@ -73,7 +75,7 @@ struct Snapshot: Equatable {
   var sourceColumns: UInt16 = 0
   /** The Session's colors, which show where its program chose them. */
   var colors = ScreenColors(
-    foreground: 0, background: 0, cursor: 0, cursorText: 0, palette: [],
+    reversed: false, foreground: 0, background: 0, cursor: 0, cursorText: 0, palette: [],
     foregroundOverridden: false, backgroundOverridden: false, cursorOverridden: false,
     paletteOverridden: [])
   var style = TerminalStyle(
@@ -112,12 +114,10 @@ final class SnapshotCanvas: UIView {
       if snapshot.rows != oldValue.rows || snapshot.sourceColumns != oldValue.sourceColumns
         || snapshot.colors != oldValue.colors || snapshot.style != oldValue.style
       {
-        drawn =
-          snapshot.rows.isEmpty
-          ? nil
-          : drawScreen(
-            rows: snapshot.rows, sourceColumns: snapshot.sourceColumns, colors: snapshot.colors,
-            style: snapshot.style)
+        // A screen with no rows, as one a program cleared, still has its background.
+        drawn = drawScreen(
+          rows: snapshot.rows, sourceColumns: snapshot.sourceColumns, colors: snapshot.colors,
+          style: snapshot.style)
         // As the live terminal fills its own: the Session's background where its program chose one.
         backgroundColor = drawn.map { UIColor(cgColor: cgColor($0.background)) } ?? .clear
       }

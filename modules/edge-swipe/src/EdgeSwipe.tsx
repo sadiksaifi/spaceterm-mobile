@@ -29,8 +29,10 @@ export const EdgeSwipe = requireNativeView<
   }
 >("SpaceTermEdgeSwipe", "EdgeSwipeView");
 
-/** Its children, as the view a screen swiped away by an `EdgeSwipe` with this `name` lands on. */
-export const EdgeSwipeTarget = requireNativeView<ViewProps & { name: string }>(
-  "SpaceTermEdgeSwipe",
-  "EdgeSwipeTargetView",
-);
+/**
+ * Its children, as the view a screen swiped away by an `EdgeSwipe` with this `name` lands on. Its
+ * `anchor` and `scale`, when given, say how the screen lands on it, over the `EdgeSwipe`'s own.
+ */
+export const EdgeSwipeTarget = requireNativeView<
+  ViewProps & { name: string; anchor?: { x: number; y: number }; scale?: number }
+>("SpaceTermEdgeSwipe", "EdgeSwipeTargetView");

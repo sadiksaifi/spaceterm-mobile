@@ -228,13 +228,17 @@ public class LibspacetermModule: Module {
         asked: asked)
     }.runOnQueue(edits)
 
+    // `nil` from a Machine that reads no previews.
     AsyncFunction("panePreviewWindows") {
-      (machineId: String, targets: [PreviewAsk], columns: Int, rows: Int) -> [[String: Any]] in
-      shared.panePreviewWindows(
+      (machineId: String, targets: [PreviewAsk], columns: Int, rows: Int) -> [[String: Any]]? in
+      switch shared.panePreviewWindows(
         machineId: machineId,
         targets: targets.map { PreviewTarget(pane: $0.pane, known: $0.known) },
         columns: UInt16(clamping: columns), rows: UInt16(clamping: rows)
-      ).map(panePreview)
+      ) {
+      case .read(let previews): previews.map(panePreview)
+      case .unsupported: nil
+      }
     }.runOnQueue(edits)
 
     AsyncFunction("worktreeContext") { (machineId: String, root: String) -> [String: Any]? in
@@ -408,6 +412,7 @@ private func paneScreen(_ screen: PaneScreen) -> [String: Any] {
 
 private func screenColors(_ colors: ScreenColors) -> [String: Any] {
   [
+    "reversed": colors.reversed,
     "foreground": Int(colors.foreground),
     "background": Int(colors.background),
     "cursor": Int(colors.cursor),

@@ -248,15 +248,16 @@ function Tile({
   const size = { width: tile.width, height: snapshotHeight };
   // The Pane's text covers the tile, as large as it goes: see `cardZoom`.
   const zoom = cardZoom(size, session.screens[pane.id], usePageCell(fontSize), fontSize);
-  const { tileZoomed } = session;
-  useEffect(() => tileZoomed(pane.id, zoom), [tileZoomed, pane.id, zoom]);
+  // The page meets the tile at the tile's text: its corner under the header, `zoom` times larger.
+  const fit = { anchor: pageCorner(header, TILE_TEXT, zoom), scale: zoom };
   // A Pane screen that came in another way than from this tile zooms out into it all the same,
-  // and so does one a swipe takes away, which finds the tile by the Pane.
-  const target = useZoomTarget(pane.id);
+  // and so does one a swipe takes away, which finds the tile by the Pane. Each reads `fit` from
+  // the tile as it finds it.
+  const target = useZoomTarget(pane.id, fit);
   const drawn = useTileDrawn(pane.id);
   const snapshot = (
     <View ref={target} style={size}>
-      <EdgeSwipeTarget name={pane.id} style={styles.fill}>
+      <EdgeSwipeTarget name={pane.id} anchor={fit.anchor} scale={fit.scale} style={styles.fill}>
         <Snapshot
           session={session}
           paneId={pane.id}

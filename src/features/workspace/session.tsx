@@ -78,14 +78,6 @@ export type WorkspaceSession = {
   removal: RemoveWorktree;
   /** The last screens of the Workspace's Panes, by Pane. */
   screens: Screens;
-  /**
-   * How many times larger than in its tile the page draws a Pane's text, as the tile last drew it:
-   * see `cardZoom`. A Pane screen zooms out into its tile by it. `undefined` for a Pane with no
-   * tile drawn yet.
-   */
-  tileZoom: (paneId: string) => number | undefined;
-  /** What a tile calls as it draws its Pane's text `zoom` times smaller than the page. */
-  tileZoomed: (paneId: string, zoom: number) => void;
   /** The Tab the bar has selected, `null` while the Workspace has none. */
   tab: Tab | null;
   /**
@@ -742,7 +734,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // One size for every Pane, so a card shows as much as it can and the zoom into its Pane as much
   // as the page does.
   const previews = previewSize(useWindowDimensions(), useTerminalFontSize());
-  const tileZooms = useRef(new Map<string, number>());
   const screens = usePanePreviews(
     client,
     machineId,
@@ -855,8 +846,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     alerts,
     removal,
     screens,
-    tileZoom: (paneId) => tileZooms.current.get(paneId),
-    tileZoomed: (paneId, zoom) => void tileZooms.current.set(paneId, zoom),
     tab,
     only,
     zoomed: connected ? wanted : null,

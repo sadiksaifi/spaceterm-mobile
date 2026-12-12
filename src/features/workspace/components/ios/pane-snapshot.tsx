@@ -50,7 +50,9 @@ export function PaneSnapshot({
   if (screen === undefined) return part;
   const size = text.size * scale;
   const { colors } = screen;
-  if (screen.rows.length === 0 || colors === null) {
+  // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
+  // started has neither.
+  if (colors === null) {
     const state = sessionText(screen.session);
     if (state === null) return part;
     // Keyed apart from the screen below, so the state never shows in its place.

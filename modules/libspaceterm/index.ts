@@ -68,16 +68,53 @@ export type NativeGroup = {
   namedAt: number;
 };
 
+/** A Pane to read, with the `stamp` of the screen held of it, if any. */
+export type NativePreviewTarget = { pane: string; known: string | null };
+
 /**
- * A Pane's last screen, top-left first, with where its Terminal Session is. A row with no runs is
- * blank.
+ * What a read found of one Pane: the screen of its live Terminal Session; that the screen still
+ * has the stamp sent; no screen this time, as the Session was busy; or a Session not started or
+ * ended, which has no screen.
+ */
+export type NativePanePreview =
+  | { pane: string; read: "screen"; screen: NativePaneScreen }
+  | { pane: string; read: "unchanged" | "unavailable" | "not-started" | "ended" };
+
+/**
+ * A window onto a Pane's screen from its top-left. Its rows stop at the last that shows something;
+ * a row with no runs is blank.
  */
 export type NativePaneScreen = {
-  pane: string;
-  session: "live" | "not-started" | "ended";
-  /** The columns the Machine sent, at most the screen's; 0 with no screen. */
+  /** Names the screen, to send back as `known`. Opaque. */
+  stamp: string;
+  /** The columns and rows the Machine sent. */
   columns: number;
+  rowCount: number;
+  /** The Pane's own grid. */
+  sourceColumns: number;
+  sourceRows: number;
   rows: NativeScreenRun[][];
+  colors: NativeScreenColors;
+};
+
+/**
+ * The colors of a Pane's Terminal Session, each `0xRRGGBB`: those the program chose show over the
+ * Terminal Theme.
+ */
+export type NativeScreenColors = {
+  /** The program's reverse video, across the whole screen. */
+  reversed: boolean;
+  foreground: number;
+  background: number;
+  cursor: number;
+  cursorText: number;
+  /** All 256 palette entries. */
+  palette: readonly number[];
+  foregroundOverridden: boolean;
+  backgroundOverridden: boolean;
+  cursorOverridden: boolean;
+  /** The palette entries the program chose. */
+  paletteOverridden: readonly number[];
 };
 
 /**
@@ -296,10 +333,16 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
     asked: boolean,
   ): Promise<boolean>;
   /**
-   * The last screens of `panes`. A Pane that shows nothing has no rows. A Pane whose screen did
-   * not arrive in time is left out.
+   * A window `columns` by `rows` onto the screen of each Pane in `targets`, in the order asked. A
+   * Pane that is gone, or whose answer did not arrive in time, is left out. `null` from a Machine
+   * that sends no previews, as one before work 3.3.
    */
-  panePreviews(machineId: string, panes: string[]): Promise<NativePaneScreen[]>;
+  panePreviewWindows(
+    machineId: string,
+    targets: NativePreviewTarget[],
+    columns: number,
+    rows: number,
+  ): Promise<NativePanePreview[] | null>;
   /** `null` when the Machine did not answer. */
   worktreeContext(machineId: string, root: string): Promise<NativeWorktreeContext | null>;
   /** Reads nothing from the Machine. */

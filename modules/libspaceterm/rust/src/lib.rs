@@ -17,8 +17,9 @@ mod worktrees;
 use crate::uploads::Uploads;
 use edits::{Edits, Repeat};
 use inventories::Inventories;
-use previews::PaneScreen;
+use previews::{PreviewTarget, PreviewWindows};
 use record_file::{PrivateRecordFile, hex};
+use spaceterm_client::connection::link::PendingReply;
 use spaceterm_client::direct::{DirectError, Endpoint, Invitation, default_port};
 use spaceterm_client::hierarchy::{
     Axis, CloseTarget, CreateControl, Id, Mutation, Outcome, TabPosition,
@@ -184,7 +185,13 @@ pub struct Machines {
     /// terminal: the platform may draw the Pane's screen again, with a terminal of its own. See
     /// `sweep_uploads`.
     uploads: Arc<UploadsByPane>,
+    /// Each Machine's Pane preview read: see `pane_preview_windows`.
+    preview_reads: Mutex<HashMap<String, Arc<PreviewRead>>>,
 }
+
+/// One Machine's Pane preview reads, one at a time, with the request a read stopped waiting for
+/// while the Machine had yet to answer it.
+type PreviewRead = Mutex<Option<PendingReply>>;
 
 type UploadsByPane = Mutex<HashMap<(DirectRouteId, Id), Arc<Uploads>>>;
 
@@ -295,6 +302,7 @@ impl Machines {
                     .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)),
             ),
             uploads,
+            preview_reads: Mutex::default(),
         })
     }
 
@@ -443,8 +451,10 @@ impl Machines {
 
     /// Removes the Machine from this device and asks it to revoke this device's pairing.
     pub fn unpair(&self, machine_id: String) -> Result<(), MachinesError> {
+        let route = self.known(&machine_id)?;
+        self.forget_preview_reads(Some(&machine_id));
         self.connections
-            .unpair_self(&self.known(&machine_id)?)
+            .unpair_self(&route)
             .map_err(|_| MachinesError::Unavailable)
     }
 
@@ -696,40 +706,100 @@ impl Machines {
         )
     }
 
-    /// The last screens of `panes` on a connected Machine, for their cards. A Pane that has not
-    /// started or whose screen did not arrive in time has none. Palette colors are left to the
-    /// device's Terminal Theme.
-    pub fn pane_previews(&self, machine_id: String, panes: Vec<String>) -> Vec<PaneScreen> {
+    /// A window `columns` by `rows` from the top-left of each Pane's screen in `targets`, on a
+    /// connected Machine, for their cards: in the order asked, without a Pane asked twice or one
+    /// that is gone. Up to [`preview::MAX_WINDOW_PANES`] Panes go in each request, and each request
+    /// waits for the answer before the next, so large screens never fill the connection's queue.
+    /// That holds across reads too: one Machine's reads run one at a time, and a request the read
+    /// stopped waiting for keeps the next read from sending until the Machine answers it. A Machine
+    /// before work 3.3 sends no previews: see [`PreviewWindows::Unsupported`].
+    pub fn pane_preview_windows(
+        &self,
+        machine_id: String,
+        targets: Vec<PreviewTarget>,
+        columns: u16,
+        rows: u16,
+    ) -> PreviewWindows {
+        let none = || PreviewWindows::Read {
+            previews: Vec::new(),
+        };
         let Some(link) = self
             .known(&machine_id)
             .ok()
             .and_then(|route| self.connections.core(&route))
             .and_then(|machine| machine.work().live_link())
         else {
-            return Vec::new();
+            return none();
         };
-        let mut ids: Vec<Id> = Vec::new();
-        for pane in panes.iter().filter_map(|pane| decode(pane)) {
-            if !ids.contains(&pane) {
-                ids.push(pane);
+        // Checked on each connection: a Machine can go back to an older SpaceTerm after pairing.
+        let supported = link
+            .work()
+            .is_some_and(|work| Operation::PanePreviewWindows(Vec::new()).supported_at(work));
+        if !supported {
+            return PreviewWindows::Unsupported;
+        }
+        if columns == 0 || rows == 0 {
+            return none();
+        }
+        // Every request shares one wait, the wait for an earlier read included.
+        let deadline = Instant::now() + PREVIEW_WAIT;
+        self.forget_preview_reads(None);
+        let read = Arc::clone(
+            self.preview_reads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(machine_id)
+                .or_default(),
+        );
+        let mut unanswered = read.lock().unwrap_or_else(|e| e.into_inner());
+        // The Machine answers an earlier request first, or the link ends. Its answer is old, and
+        // goes with the request here.
+        if let Some(earlier) = unanswered.take() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if earlier.wait_for(left).is_none() {
+                *unanswered = Some(earlier);
+                return none();
             }
         }
-        // Every request goes out before the first answer is awaited, and all share one wait.
-        let deadline = Instant::now() + PREVIEW_WAIT;
-        let pending: Vec<_> = ids
-            .chunks(preview::MAX_PANES)
-            .filter_map(|chunk| link.read_pane_previews_with_palette(chunk.to_vec()).ok())
-            .collect();
-        pending
-            .into_iter()
-            .filter_map(|reply| {
-                match reply.wait_for(deadline.saturating_duration_since(Instant::now()))? {
-                    Ok(ReplyBody::PanePreviews(previews)) => Some(previews),
-                    _ => None,
+        let mut asked: Vec<preview::Target> = Vec::new();
+        for target in targets {
+            let Some(pane) = decode(&target.pane) else {
+                continue;
+            };
+            if asked.iter().any(|each| each.pane == pane) {
+                continue;
+            }
+            asked.push(preview::Target {
+                pane,
+                anchor: preview::Anchor::TopLeft,
+                columns,
+                rows,
+                known: target.known.as_deref().and_then(previews::read_stamp),
+            });
+        }
+        let mut found = Vec::new();
+        for chunk in asked.chunks(preview::MAX_WINDOW_PANES) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let Ok(reply) = link.read_pane_preview_windows(chunk.to_vec()) else {
+                continue;
+            };
+            match reply.wait_for(left) {
+                Some(Ok(ReplyBody::PanePreviewWindows(windows))) => {
+                    found.extend(previews::previews(windows));
                 }
-            })
-            .flat_map(previews::screens)
-            .collect()
+                // Refused, as for want of room, or the link ended.
+                Some(_) => {}
+                // Still on its way: the next read waits for it, and the rest go then.
+                None => {
+                    *unanswered = Some(reply);
+                    break;
+                }
+            }
+        }
+        PreviewWindows::Read { previews: found }
     }
 
     /// Opens a live terminal on a Pane of a paired Machine, drawn at `size` with `style` on a
@@ -1089,6 +1159,16 @@ impl Machines {
             _ => None,
         }
     }
+
+    /// Lets go of what preview reads hold for `machine_id`, and for every Machine no longer
+    /// paired: a request held for a later read keeps the link, and its reply once it arrives.
+    fn forget_preview_reads(&self, machine_id: Option<&str>) {
+        self.preview_reads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|each, _| Some(each.as_str()) != machine_id && self.known(each).is_ok());
+    }
+
     fn known(&self, machine_id: &str) -> Result<DirectRouteId, MachinesError> {
         decode(machine_id)
             .filter(|id| self.connections.route(id).is_some())

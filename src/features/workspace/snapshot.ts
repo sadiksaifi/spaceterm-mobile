@@ -1,4 +1,6 @@
-import type { ScreenRun } from "@/shared/machines/model";
+import type { PreviewSize, ScreenRun } from "@/shared/machines/model";
+
+import type { Size } from "./canvas";
 
 /** Where a snapshot's text starts in its frame, and how large it is. */
 export type SnapshotText = {
@@ -21,9 +23,73 @@ export const TILE_TEXT: SnapshotText = {
 };
 
 /**
- * How many times larger than a tile's a Pane screen draws its text: in the live terminal's
- * `fontSize`, over the tile's. On iOS the zoom from a tile grows it by this factor, so the tile's
- * text lands on the Pane screen's and only one screen shows.
+ * How much of each Pane's screen to read, read ahead included, in a window `window` in size: as
+ * many columns and rows as fit across it at a tile's text, or at the live terminal's `fontSize`
+ * where that is smaller, as the zoom into a Pane shows the same screen on its page. Only the
+ * native view knows the font's cells, so this takes them on the small side: a monospace cell is
+ * at least half its font size wide, and a row at least 1.2 times as tall. A screen larger than its
+ * card is cut at the card's edges. Rounded up to a multiple of 8, so a small change of layout asks
+ * for the same size. A window too large for `PREVIEW_CELLS` asks for less both ways, keeping its
+ * shape, rounded down: a Core keeps the columns of a larger window and drops its bottom rows.
+ */
+export function previewSize(window: Size, fontSize: number): PreviewSize {
+  const size = Math.min(TILE_TEXT.size, fontSize);
+  const fit = (room: number, cell: number) => Math.max(8, Math.ceil(room / cell / 8) * 8);
+  const columns = fit(window.width, size * 0.5);
+  const rows = fit(window.height, size * 1.2);
+  if (columns * rows <= PREVIEW_CELLS) return { columns, rows };
+  const shrink = Math.sqrt(PREVIEW_CELLS / (columns * rows));
+  const within = (count: number) => Math.max(8, Math.floor((count * shrink) / 8) * 8);
+  return { columns: within(columns), rows: within(rows) };
+}
+
+/**
+ * The most cells of one Pane SpaceTerm Core sends today, `MAX_WINDOW_CELLS` in
+ * https://github.com/sadiksaifi/SpaceTerm/blob/e29dbd1f19ab847454b74359c11a6d4ff0311df8/src/runtime/core_host/preview.rs#L23-L24.
+ * It is the Core's policy, not the protocol's, and may change.
+ */
+export const PREVIEW_CELLS = 32 * 1024;
+
+/** A cell of the live terminal on the page, in points, as the native view measures its font. */
+export type Cell = { width: number; height: number };
+
+/**
+ * How many times larger than in a tile the page draws a Pane's text when the tile has nothing to
+ * size it by, and at most: a tile's text, or the page's where that is smaller. `previewSize`
+ * reads as much as a tile up to the window's size shows at that text, on a window no larger than
+ * `PREVIEW_CELLS` allows at it.
+ */
+export function largestZoom(fontSize: number) {
+  return Math.max(1, paneTextScale(fontSize));
+}
+
+/**
+ * How many times larger than in a tile `card` in size the page draws a Pane's text: as much as
+ * covers the card, after its text's inset, with the Pane's own `grid` both ways at once, so the
+ * screen is cut at the card's right edge or its bottom, never short of both. The Machine sends it
+ * from the top-left, as the card shows it. Never below 1, so a short or narrow Pane draws no larger
+ * than on the page, which leaves its card short; and never above `largestZoom`, which still covers
+ * the card, cut on both sides, while the read covers what it shows. `cell` is the page's.
+ */
+export function cardZoom(
+  card: Size,
+  grid: { sourceColumns: number; sourceRows: number } | undefined,
+  cell: Cell,
+  fontSize: number,
+  text: SnapshotText = TILE_TEXT,
+): number {
+  const most = largestZoom(fontSize);
+  if (grid === undefined || grid.sourceColumns === 0 || grid.sourceRows === 0) return most;
+  const across = (card.width - text.horizontal) / (grid.sourceColumns * cell.width);
+  const down = (card.height - text.vertical) / (grid.sourceRows * cell.height);
+  const covers = Math.max(across, down);
+  return covers > 0 ? Math.min(most, Math.max(1, 1 / covers)) : most;
+}
+
+/**
+ * How many times larger than `TILE_TEXT` a Pane screen draws its text: in the live terminal's
+ * `fontSize`, over its size. The page lays its snapshot out by `TILE_TEXT` at this scale, which
+ * puts its text in the same place at any scale. A tile draws at its own `cardZoom`.
  */
 export function paneTextScale(fontSize: number) {
   return fontSize / TILE_TEXT.size;

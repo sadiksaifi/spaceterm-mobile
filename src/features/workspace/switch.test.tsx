@@ -706,7 +706,12 @@ describe("a switch from the Workspaces sheet", () => {
     const machine = fakeClient();
     await openSheet(machine);
 
-    expect(machine.client.panePreviews).toHaveBeenCalledWith(machine.id, ["b1", "b2", "c1", "c2"]);
+    expect(machine.client.panePreviews).toHaveBeenCalledWith(
+      machine.id,
+      ["b1", "b2", "c1", "c2"].map((pane) => ({ pane, known: null })),
+      // One size for every Pane.
+      { columns: expect.any(Number), rows: expect.any(Number) },
+    );
   });
 
   it("shows the next Workspace's canvas in the Pane screen it leaves, never that Pane", async () => {

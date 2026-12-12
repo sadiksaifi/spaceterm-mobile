@@ -20,10 +20,11 @@ import expo.modules.ui.ModifierList
 import expo.modules.ui.ModifierRegistry
 import kotlin.math.max
 import kotlin.math.roundToInt
+import uniffi.spaceterm_mobile.DrawnScreen
 import uniffi.spaceterm_mobile.RunColor
 import uniffi.spaceterm_mobile.RunUnderline
+import uniffi.spaceterm_mobile.ScreenColors
 import uniffi.spaceterm_mobile.ScreenRun
-import uniffi.spaceterm_mobile.TerminalLine
 import uniffi.spaceterm_mobile.drawScreen
 
 /** What JavaScript gives a snapshot: see `TerminalSnapshotProps` in `ComposeTerminalSnapshot.tsx`. */
@@ -31,6 +32,8 @@ import uniffi.spaceterm_mobile.drawScreen
 data class TerminalSnapshotProps(
   val rows: List<List<Map<String, Any?>>> = emptyList(),
   val columns: Int = 0,
+  val sourceColumns: Int = 0,
+  val screenColors: SessionColors = SessionColors(),
   val colors: TerminalColors = TerminalColors(),
   val fontSize: Double = 13.0,
   val scale: Double = 1.0,
@@ -38,6 +41,30 @@ data class TerminalSnapshotProps(
   val fade: String? = null,
   val modifiers: ModifierList = emptyList()
 ) : ComposeProps
+
+/** The colors of a Pane's Terminal Session, as `LibspacetermModule` gives them to JavaScript. */
+data class SessionColors(
+  @Field val reversed: Boolean = false,
+  @Field val foreground: Long = 0,
+  @Field val background: Long = 0,
+  @Field val cursor: Long = 0,
+  @Field val cursorText: Long = 0,
+  @Field val palette: List<Long> = emptyList(),
+  @Field val foregroundOverridden: Boolean = false,
+  @Field val backgroundOverridden: Boolean = false,
+  @Field val cursorOverridden: Boolean = false,
+  @Field val paletteOverridden: List<Int> = emptyList()
+) : Record {
+  val colors: ScreenColors
+    get() = ScreenColors(
+      reversed = reversed,
+      foreground = foreground.toUInt(), background = background.toUInt(), cursor = cursor.toUInt(),
+      cursorText = cursorText.toUInt(), palette = palette.map { it.toUInt() },
+      foregroundOverridden = foregroundOverridden, backgroundOverridden = backgroundOverridden,
+      cursorOverridden = cursorOverridden,
+      paletteOverridden = paletteOverridden.map { it.coerceIn(0, 255).toUShort() }
+    )
+}
 
 data class SnapshotInset(
   @Field val top: Double = 0.0,
@@ -53,17 +80,15 @@ fun FunctionalComposableScope.TerminalSnapshotContent(props: TerminalSnapshotPro
   val context = LocalContext.current
   val drawing = remember { SnapshotDrawing(context) }
   val style = props.colors.style
-  val lines = remember(props.rows, props.columns, style) {
-    if (props.rows.isEmpty()) {
-      emptyList()
-    } else {
-      drawScreen(props.rows.map { it.map(::screenRun) }, props.columns.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort(), style).lines
-    }
+  // A screen with no rows, as one a program cleared, still has its background.
+  val drawn = remember(props.rows, props.sourceColumns, props.screenColors, style) {
+    val sourceColumns = props.sourceColumns.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort()
+    drawScreen(props.rows.map { it.map(::screenRun) }, sourceColumns, props.screenColors.colors, style)
   }
   Spacer(
     ModifierRegistry.applyModifiers(props.modifiers, appContext, composableScope, globalEventDispatcher)
       .clipToBounds()
-      .drawBehind { drawIntoCanvas { drawing.draw(lines, props, size.width, it.nativeCanvas) } }
+      .drawBehind { drawIntoCanvas { drawing.draw(drawn, props, size.width, it.nativeCanvas) } }
   )
 }
 
@@ -75,8 +100,10 @@ private class SnapshotDrawing(context: Context) {
   private var drawer: LineDrawer? = null
   private val fadePaint = Paint()
 
-  fun draw(lines: List<TerminalLine>, props: TerminalSnapshotProps, width: Float, canvas: Canvas) {
-    if (lines.isEmpty()) return
+  fun draw(drawn: DrawnScreen, props: TerminalSnapshotProps, width: Float, canvas: Canvas) {
+    val lines = drawn.lines
+    // As the live terminal fills its own: the Session's background where its program chose one.
+    canvas.drawColor(argb(drawn.background))
     val size = (props.fontSize * density).toFloat()
     val drawer = drawer?.takeIf { it.metrics.size == size } ?: LineDrawer(CellMetrics(faces, size), symbols)
     this.drawer = drawer

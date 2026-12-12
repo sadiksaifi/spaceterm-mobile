@@ -1,37 +1,90 @@
-//! A Pane's visible terminal text as its card draws it, read from the Machine without a channel.
+//! A window onto each Pane's visible terminal text as its card draws it, read from the Machine
+//! without a channel.
 use crate::record_file::hex;
 use crate::terminal::draw::{Painter, TerminalLine};
 use crate::terminal::{TerminalStyle, Theme};
 use spaceterm_protocol::pane::Color;
-use spaceterm_protocol::protocol::preview::{PanePreview, Screen, State};
+use spaceterm_protocol::protocol::preview::{Capture, PaneWindow, Stamp, Window, WindowState};
 use spaceterm_protocol::protocol::screen::{Cells, Colors, Row, Run, StyleRef, flags};
 use spaceterm_terminal_client::render::{
     self, Cell, CellStyle, ColorSource, Underline as CellUnderline,
 };
 
-/// The last screen of a Pane, top-left first, cropped to the rows and columns the Machine sends.
+/// A Pane to read, with the stamp of the screen the device holds of it, if any.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PaneScreen {
+pub struct PreviewTarget {
     /// The Pane, as hexadecimal.
     pub pane: String,
-    /// Where the Pane's Terminal Session is, which says why a screen is blank.
-    pub session: PaneSession,
-    /// The columns the Machine sends, at most the screen's: a background out to the last one
-    /// reaches the screen's right edge unless the screen is wider. 0 with no screen.
-    pub columns: u16,
-    /// Each row's runs. A row with no runs is blank.
-    pub rows: Vec<Vec<ScreenRun>>,
+    /// A [`PaneScreen::stamp`]: an unchanged screen is not sent again.
+    pub known: Option<String>,
 }
 
-/// Where a Pane's Terminal Session is, as the Machine reports it with the screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum PaneSession {
-    /// It runs.
-    Live,
-    /// No client has started it: the Machine starts a Terminal Session when a terminal attaches.
+/// What a read of a Machine's Pane previews found.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PreviewWindows {
+    /// What each Pane that answered in time found. None while the Machine is not connected.
+    Read { previews: Vec<PanePreview> },
+    /// The Machine's SpaceTerm reads no previews, as one before work 3.3: its cards show none.
+    Unsupported,
+}
+
+/// What a read found of one Pane.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PanePreview {
+    /// The Pane, as hexadecimal.
+    pub pane: String,
+    pub read: PreviewRead,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PreviewRead {
+    /// The screen of the Pane's live Terminal Session.
+    Screen { screen: PaneScreen },
+    /// The screen still has the stamp the read sent.
+    Unchanged,
+    /// No screen this time, as the Session was busy: the card keeps the one it has.
+    Unavailable,
+    /// No client has started its Terminal Session: the Machine starts one when a terminal attaches.
     NotStarted,
-    /// It ended. The Machine keeps its last screen for a while.
+    /// Its Terminal Session ended. The Machine never sends an ended Session's screen.
     Ended,
+}
+
+/// A window onto a Pane's screen from its top-left, at most the size the read asked for.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PaneScreen {
+    /// Names this screen, to send back as [`PreviewTarget::known`]. Opaque.
+    pub stamp: String,
+    /// The columns and rows the Machine sent.
+    pub columns: u16,
+    pub row_count: u16,
+    /// The Pane's own grid. A screen cut at its right edge has fewer `columns`.
+    pub source_columns: u16,
+    pub source_rows: u16,
+    /// Each row's runs, without the blank rows after the last that shows something. A row with
+    /// no runs is blank.
+    pub rows: Vec<Vec<ScreenRun>>,
+    pub colors: ScreenColors,
+}
+
+/// The Session's colors. Each is `0xRRGGBB`. Where the program chose none, the device's Terminal
+/// Theme shows instead.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ScreenColors {
+    /// The program's reverse video: foreground and background trade places across the whole
+    /// screen, the cells the Machine did not send and the margins too.
+    pub reversed: bool,
+    pub foreground: u32,
+    pub background: u32,
+    pub cursor: u32,
+    pub cursor_text: u32,
+    /// All 256 palette entries.
+    pub palette: Vec<u32>,
+    pub foreground_overridden: bool,
+    pub background_overridden: bool,
+    pub cursor_overridden: bool,
+    /// The palette entries the program chose, each from 0 to 255.
+    pub palette_overridden: Vec<u16>,
 }
 
 /// Consecutive cells drawn alike. `None` is the terminal's own color.
@@ -43,7 +96,8 @@ pub struct ScreenRun {
     pub cells: Vec<u16>,
     pub foreground: Option<RunColor>,
     pub background: Option<RunColor>,
-    /// Foreground and background trade places, as the cell or the whole screen asks.
+    /// Foreground and background trade places, as the cell asks. The screen's
+    /// [`ScreenColors::reversed`] trades them back.
     pub inverse: bool,
     pub bold: bool,
     pub faint: bool,
@@ -65,12 +119,12 @@ pub enum RunUnderline {
     Dashed,
 }
 
-/// A run's color. A Machine before work 1.7 resolves palette entries itself, so only RGB arrives.
+/// A run's color.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum RunColor {
     /// `#rrggbb`.
     Rgb { hex: String },
-    /// An index into the 256-color palette, whose first 16 entries the Terminal Theme sets.
+    /// An index into the Session's 256-color palette.
     Palette { index: u8 },
 }
 
@@ -82,27 +136,18 @@ pub struct DrawnScreen {
     pub lines: Vec<TerminalLine>,
 }
 
-/// `rows`, a `PaneScreen`'s `columns` wide, drawn as the live terminal draws its lines in `style`,
-/// this device's Terminal Theme: palette entries past the theme's 16 are xterm's.
+/// `rows`, a `PaneScreen`'s `columns` wide of the Pane's `source_columns`, drawn as the live
+/// terminal draws its lines: in `style`, this device's Terminal Theme, but for the `colors` the
+/// program chose. A row's background reaches the right edge only when every column was sent.
 #[uniffi::export]
-pub fn draw_screen(rows: Vec<Vec<ScreenRun>>, columns: u16, style: TerminalStyle) -> DrawnScreen {
+pub fn draw_screen(
+    rows: Vec<Vec<ScreenRun>>,
+    source_columns: u16,
+    colors: ScreenColors,
+    style: TerminalStyle,
+) -> DrawnScreen {
     let theme = Theme::from(&style);
-    let own = &theme.presentation;
-    let mut palette: Vec<[u8; 3]> = (0..=255).map(xterm).collect();
-    palette[..16].copy_from_slice(&own.palette);
-    let colors = Colors {
-        foreground: own.foreground,
-        background: own.background,
-        cursor: own.cursor,
-        cursor_text: own.background,
-        palette,
-        foreground_overridden: false,
-        background_overridden: false,
-        cursor_overridden: false,
-        palette_overrides: [0; 4],
-    };
-    // A reversed screen arrives with each run's `inverse` flipped already.
-    let painter = Painter::new(&colors, false, &theme);
+    let painter = Painter::new(&Colors::from(&colors), colors.reversed, &theme);
     let mut cells = Vec::new();
     let lines = rows
         .iter()
@@ -119,7 +164,7 @@ pub fn draw_screen(rows: Vec<Vec<ScreenRun>>, columns: u16, style: TerminalStyle
                     });
                 }
             }
-            painter.cells_line(&cells, columns)
+            painter.cells_line(&cells, source_columns)
         })
         .collect();
     DrawnScreen {
@@ -128,30 +173,113 @@ pub fn draw_screen(rows: Vec<Vec<ScreenRun>>, columns: u16, style: TerminalStyle
     }
 }
 
-/// The screens among `previews`. A Pane that has not started, or whose ended screen the Machine
-/// discarded, shows a blank screen. A Pane whose screen did not arrive in time, or that is gone,
-/// has none, so its card keeps the last one.
-pub(crate) fn screens(previews: Vec<PanePreview>) -> Vec<PaneScreen> {
-    previews
+/// A stamp as [`PaneScreen::stamp`] carries it.
+pub(crate) fn stamp_text(stamp: Stamp) -> String {
+    format!("{:016x}", stamp.0)
+}
+
+/// The stamp `text` names, from [`stamp_text`].
+pub(crate) fn read_stamp(text: &str) -> Option<Stamp> {
+    (text.len() == 16)
+        .then(|| u64::from_str_radix(text, 16).ok())
+        .flatten()
+        .map(Stamp)
+}
+
+/// What each of `windows` found. A Pane that is gone is left out.
+pub(crate) fn previews(windows: Vec<PaneWindow>) -> Vec<PanePreview> {
+    windows
         .into_iter()
-        .filter_map(|preview| {
-            let (session, screen) = match preview.state {
-                State::Live { screen, .. } => (PaneSession::Live, Some(screen?)),
-                State::Ended { screen, .. } => (PaneSession::Ended, screen),
-                State::NotStarted => (PaneSession::NotStarted, None),
-                State::Missing => return None,
+        .filter_map(|window| {
+            let read = match window.state {
+                WindowState::Live { capture, .. } => match capture {
+                    Capture::Screen(screen) => PreviewRead::Screen {
+                        screen: pane_screen(&screen),
+                    },
+                    Capture::Unchanged => PreviewRead::Unchanged,
+                    Capture::Unavailable => PreviewRead::Unavailable,
+                },
+                WindowState::NotStarted => PreviewRead::NotStarted,
+                WindowState::Ended { .. } => PreviewRead::Ended,
+                WindowState::Missing => return None,
             };
-            Some(PaneScreen {
-                pane: hex(&preview.pane),
-                session,
-                columns: screen.as_ref().map_or(0, |screen| screen.columns),
-                rows: screen.as_ref().map(rows).unwrap_or_default(),
+            Some(PanePreview {
+                pane: hex(&window.pane),
+                read,
             })
         })
         .collect()
 }
 
-fn rows(screen: &Screen) -> Vec<Vec<ScreenRun>> {
+fn pane_screen(window: &Window) -> PaneScreen {
+    PaneScreen {
+        stamp: stamp_text(window.stamp),
+        columns: window.columns,
+        row_count: window.row_count,
+        source_columns: window.source_columns,
+        source_rows: window.source_rows,
+        rows: rows(window),
+        colors: screen_colors(&window.colors, window.reversed),
+    }
+}
+
+fn pack([red, green, blue]: [u8; 3]) -> u32 {
+    u32::from_be_bytes([0, red, green, blue])
+}
+
+fn unpack(color: u32) -> [u8; 3] {
+    let [_, red, green, blue] = color.to_be_bytes();
+    [red, green, blue]
+}
+
+/// `colors`, on a screen in reverse video or not.
+fn screen_colors(colors: &Colors, reversed: bool) -> ScreenColors {
+    ScreenColors {
+        reversed,
+        foreground: pack(colors.foreground),
+        background: pack(colors.background),
+        cursor: pack(colors.cursor),
+        cursor_text: pack(colors.cursor_text),
+        palette: colors.palette.iter().copied().map(pack).collect(),
+        foreground_overridden: colors.foreground_overridden,
+        background_overridden: colors.background_overridden,
+        cursor_overridden: colors.cursor_overridden,
+        palette_overridden: (0..256u16)
+            .filter(|&index| {
+                let index = usize::from(index);
+                colors.palette_overrides[index / 64] & (1 << (index % 64)) != 0
+            })
+            .collect(),
+    }
+}
+
+impl From<&ScreenColors> for Colors {
+    fn from(colors: &ScreenColors) -> Self {
+        let mut palette_overrides = [0; 4];
+        for index in colors
+            .palette_overridden
+            .iter()
+            .map(|&index| usize::from(index))
+        {
+            if let Some(bits) = palette_overrides.get_mut(index / 64) {
+                *bits |= 1 << (index % 64);
+            }
+        }
+        Self {
+            foreground: unpack(colors.foreground),
+            background: unpack(colors.background),
+            cursor: unpack(colors.cursor),
+            cursor_text: unpack(colors.cursor_text),
+            palette: colors.palette.iter().copied().map(unpack).collect(),
+            foreground_overridden: colors.foreground_overridden,
+            background_overridden: colors.background_overridden,
+            cursor_overridden: colors.cursor_overridden,
+            palette_overrides,
+        }
+    }
+}
+
+fn rows(screen: &Window) -> Vec<Vec<ScreenRun>> {
     let mut rows = Vec::new();
     for row in &screen.rows {
         rows.resize_with(usize::from(row.index), Vec::new);
@@ -163,17 +291,18 @@ fn rows(screen: &Screen) -> Vec<Vec<ScreenRun>> {
     rows
 }
 
-/// The row's runs, alike neighbors merged and the blank end dropped.
+/// The row's runs, alike neighbors merged and the blank end dropped, on a screen in reverse
+/// video or not.
 fn runs(row: &Row, reversed: bool) -> Vec<ScreenRun> {
     let mut runs: Vec<ScreenRun> = Vec::new();
     for run in &row.runs {
-        let next = screen_run(run, reversed);
+        let next = screen_run(run);
         match runs.last_mut() {
             Some(last) if alike(last, &next) => append(last, next),
             _ => runs.push(next),
         }
     }
-    while let Some(last) = runs.last_mut().filter(|last| draws_no_cell(last)) {
+    while let Some(last) = runs.last_mut().filter(|last| draws_no_cell(last, reversed)) {
         let kept = last.text.trim_end_matches(' ').len();
         if !last.cells.is_empty() {
             // Whole cells only: a wide cell keeps the empty one after it.
@@ -194,7 +323,7 @@ fn runs(row: &Row, reversed: bool) -> Vec<ScreenRun> {
     runs
 }
 
-fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
+fn screen_run(run: &Run) -> ScreenRun {
     let style = match run.style {
         StyleRef::Inline(style) => Some(style),
         StyleRef::Default | StyleRef::Id(_) => None,
@@ -225,7 +354,7 @@ fn screen_run(run: &Run, reversed: bool) -> ScreenRun {
         cells,
         foreground: style.and_then(|style| run_color(style.foreground)),
         background: style.and_then(|style| run_color(style.background)),
-        inverse: has(flags::INVERSE) != reversed,
+        inverse: has(flags::INVERSE),
         bold: has(flags::BOLD),
         faint: has(flags::FAINT),
         italic: has(flags::ITALIC),
@@ -343,22 +472,12 @@ fn cell_style(run: &ScreenRun) -> CellStyle {
     }
 }
 
-/// Entry `index` of xterm's 256-color palette past its first 16: the 6×6×6 color cube, then grays.
-fn xterm(index: u8) -> [u8; 3] {
-    const CUBE: [u8; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
-    match index {
-        0..=15 => [0; 3],
-        16..=231 => {
-            let cube = usize::from(index - 16);
-            [CUBE[cube / 36], CUBE[cube / 6 % 6], CUBE[cube % 6]]
-        }
-        _ => [8 + 10 * (index - 232); 3],
-    }
-}
-
 /// A space in this run draws nothing over the terminal's background.
-fn draws_no_cell(run: &ScreenRun) -> bool {
+/// Whether a blank `run` looks like the canvas it is drawn on. In reverse video a cell's own
+/// foreground is its background, so one with a color of its own draws a cell.
+fn draws_no_cell(run: &ScreenRun, reversed: bool) -> bool {
     run.background.is_none()
+        && !(reversed && run.foreground.is_some())
         && !run.inverse
         && run.underline.is_none()
         && !run.overline
@@ -402,13 +521,29 @@ mod tests {
         }
     }
 
-    fn screen(rows: Vec<Row>, reversed: bool) -> Screen {
-        Screen {
-            columns: 80,
-            row_count: 24,
-            cropped: false,
+    /// White on black with a gray palette, none of it chosen by a program.
+    fn colors() -> Colors {
+        Colors {
             foreground: [255, 255, 255],
             background: [0, 0, 0],
+            cursor: [255, 255, 255],
+            cursor_text: [0, 0, 0],
+            palette: vec![[0x80; 3]; 256],
+            foreground_overridden: false,
+            background_overridden: false,
+            cursor_overridden: false,
+            palette_overrides: [0; 4],
+        }
+    }
+
+    fn window(rows: Vec<Row>, reversed: bool) -> Window {
+        Window {
+            stamp: Stamp(0xabc),
+            source_columns: 80,
+            source_rows: 24,
+            columns: 80,
+            row_count: 24,
+            colors: colors(),
             reversed,
             rows,
         }
@@ -419,6 +554,27 @@ mod tests {
             index,
             wrapped: false,
             runs,
+        }
+    }
+
+    fn live(pane: u8, capture: Capture) -> PaneWindow {
+        PaneWindow {
+            pane: [pane; 32],
+            state: WindowState::Live {
+                session: [9; 32],
+                capture,
+            },
+        }
+    }
+
+    /// The screen a read brings of `window`.
+    fn read(window: Window) -> PaneScreen {
+        match previews(vec![live(1, Capture::Screen(window))])
+            .remove(0)
+            .read
+        {
+            PreviewRead::Screen { screen } => screen,
+            other => panic!("no screen: {other:?}"),
         }
     }
 
@@ -440,57 +596,64 @@ mod tests {
             row(3, vec![run("    ", StyleRef::Default)]),
             row(4, vec![run("\u{e0a0} main", StyleRef::Default)]),
         ];
-        let shown = screens(vec![PanePreview {
-            pane: [1; 32],
-            state: State::Live {
-                session: [2; 32],
-                screen: Some(screen(rows, false)),
-            },
-        }]);
+        let shown = previews(vec![live(1, Capture::Screen(window(rows, false)))]);
 
         assert_eq!(
             shown,
-            vec![PaneScreen {
+            vec![PanePreview {
                 pane: hex(&[1; 32]),
-                session: PaneSession::Live,
-                columns: 80,
-                rows: vec![
-                    vec![
-                        ScreenRun {
-                            foreground: Some(RunColor::Rgb {
-                                hex: "#7bc47f".to_owned(),
-                            }),
-                            ..plain("❯ ")
+                read: PreviewRead::Screen {
+                    screen: PaneScreen {
+                        stamp: "0000000000000abc".to_owned(),
+                        columns: 80,
+                        row_count: 24,
+                        source_columns: 80,
+                        source_rows: 24,
+                        rows: vec![
+                            vec![
+                                ScreenRun {
+                                    foreground: Some(RunColor::Rgb {
+                                        hex: "#7bc47f".to_owned(),
+                                    }),
+                                    ..plain("❯ ")
+                                },
+                                plain("pnpm test"),
+                            ],
+                            vec![],
+                            // Hidden text keeps its cells.
+                            vec![plain("  !")],
+                            vec![],
+                            // Both platforms draw a Nerd Font icon in the terminal's font.
+                            vec![plain("\u{e0a0} main")],
+                        ],
+                        colors: ScreenColors {
+                            reversed: false,
+                            foreground: 0xff_ffff,
+                            background: 0,
+                            cursor: 0xff_ffff,
+                            cursor_text: 0,
+                            palette: vec![0x80_8080; 256],
+                            foreground_overridden: false,
+                            background_overridden: false,
+                            cursor_overridden: false,
+                            palette_overridden: Vec::new(),
                         },
-                        plain("pnpm test"),
-                    ],
-                    vec![],
-                    // Hidden text keeps its cells.
-                    vec![plain("  !")],
-                    vec![],
-                    // Both platforms draw a Nerd Font icon in the terminal's font.
-                    vec![plain("\u{e0a0} main")],
-                ],
+                    },
+                },
             }]
         );
     }
 
     #[test]
-    fn a_palette_color_arrives_as_its_index_for_the_terminal_theme_to_color() {
+    fn a_palette_color_arrives_as_its_index() {
         let red_on_gray = inline(|style| {
             style.foreground = Color::Palette(1);
             style.background = Color::Palette(244);
         });
-        let shown = screens(vec![PanePreview {
-            pane: [1; 32],
-            state: State::Live {
-                session: [2; 32],
-                screen: Some(screen(vec![row(0, vec![run("error", red_on_gray)])], false)),
-            },
-        }]);
+        let screen = read(window(vec![row(0, vec![run("error", red_on_gray)])], false));
 
         assert_eq!(
-            shown[0].rows[0],
+            screen.rows[0],
             vec![ScreenRun {
                 foreground: Some(RunColor::Palette { index: 1 }),
                 background: Some(RunColor::Palette { index: 244 }),
@@ -500,71 +663,105 @@ mod tests {
     }
 
     #[test]
-    fn a_discarded_screen_shows_blank_and_a_late_one_keeps_the_last() {
-        let preview = |pane: u8, state| PanePreview {
-            pane: [pane; 32],
-            state,
-        };
-        let shown = screens(vec![
-            preview(1, State::NotStarted),
-            preview(
-                2,
-                State::Ended {
+    fn only_a_live_session_brings_a_screen_and_a_pane_that_is_gone_is_left_out() {
+        let shown = previews(vec![
+            PaneWindow {
+                pane: [1; 32],
+                state: WindowState::NotStarted,
+            },
+            PaneWindow {
+                pane: [2; 32],
+                state: WindowState::Ended {
                     session: Some([9; 32]),
-                    screen: None,
                 },
-            ),
-            preview(
-                3,
-                State::Live {
-                    session: [9; 32],
-                    screen: None,
-                },
-            ),
-            preview(4, State::Missing),
+            },
+            live(3, Capture::Unavailable),
+            live(4, Capture::Unchanged),
+            PaneWindow {
+                pane: [5; 32],
+                state: WindowState::Missing,
+            },
         ]);
-        let blank = |pane: u8, session: PaneSession| PaneScreen {
+        let preview = |pane: u8, read| PanePreview {
             pane: hex(&[pane; 32]),
-            session,
-            columns: 0,
-            rows: Vec::new(),
+            read,
         };
         assert_eq!(
             shown,
             vec![
-                blank(1, PaneSession::NotStarted),
-                blank(2, PaneSession::Ended)
+                preview(1, PreviewRead::NotStarted),
+                preview(2, PreviewRead::Ended),
+                preview(3, PreviewRead::Unavailable),
+                preview(4, PreviewRead::Unchanged),
             ]
         );
     }
 
     #[test]
-    fn a_reversed_screen_inverts_every_cell_but_those_that_invert_themselves() {
-        let inverse = inline(|style| style.flags = flags::INVERSE);
-        let rows = vec![row(0, vec![run("a", StyleRef::Default), run("b", inverse)])];
-        let shown = screens(vec![PanePreview {
-            pane: [1; 32],
-            state: State::Ended {
-                session: None,
-                screen: Some(screen(rows, true)),
-            },
-        }]);
-        let inverted = ScreenRun {
-            inverse: true,
-            ..plain("a")
-        };
-        assert_eq!(shown[0].rows, vec![vec![inverted, plain("b")]]);
+    fn a_stamp_goes_back_as_it_came() {
+        let stamp = Stamp(u64::MAX - 1);
+        assert_eq!(read_stamp(&stamp_text(stamp)), Some(stamp));
+        assert_eq!(read_stamp("abc"), None);
+        assert_eq!(read_stamp("not a stamp hex!"), None);
     }
 
-    fn live(rows: Vec<Row>) -> Vec<Vec<ScreenRun>> {
-        let shown = screens(vec![PanePreview {
-            pane: [1; 32],
-            state: State::Live {
-                session: [2; 32],
-                screen: Some(screen(rows, false)),
-            },
-        }]);
-        shown.into_iter().next().unwrap().rows
+    #[test]
+    fn a_reversed_screen_keeps_each_cell_s_own_inverse_and_draws_the_whole_screen_reversed() {
+        let inverse = inline(|style| style.flags = flags::INVERSE);
+        let rows = vec![row(0, vec![run("a", StyleRef::Default), run("b", inverse)])];
+        let screen = read(window(rows, true));
+        assert!(screen.colors.reversed);
+        let inverted = ScreenRun {
+            inverse: true,
+            ..plain("b")
+        };
+        assert_eq!(screen.rows, vec![vec![plain("a"), inverted]]);
+
+        let drawn = draw_screen(screen.rows, 80, screen.colors, style());
+        // The canvas, and so every cell and row not sent, takes the foreground.
+        assert_eq!(drawn.background, 0xffff_ffff);
+        let line = &drawn.lines[0];
+        let texts: Vec<_> = line
+            .text
+            .iter()
+            .map(|run| (run.text.as_str(), run.color))
+            .collect();
+        // A plain cell draws dark on the light canvas; one that inverts itself, light again.
+        assert_eq!(texts, [("a", 0x0000_00ff), ("b", 0xffff_ffff)]);
+        let backgrounds: Vec<_> = line
+            .backgrounds
+            .iter()
+            .map(|span| (span.start, span.len, span.color))
+            .collect();
+        assert_eq!(backgrounds, [(1, 1, 0x0000_00ff)]);
+    }
+
+    #[test]
+    fn a_reversed_screen_keeps_a_trailing_space_with_its_own_foreground_as_a_block_of_it() {
+        let red = inline(|style| style.foreground = Color::Palette(1));
+        let rows = vec![row(0, vec![run("a", StyleRef::Default), run("  ", red)])];
+        let screen = read(window(rows, true));
+        let spaces = ScreenRun {
+            foreground: Some(RunColor::Palette { index: 1 }),
+            ..plain("  ")
+        };
+        assert_eq!(screen.rows, vec![vec![plain("a"), spaces]]);
+
+        let drawn = draw_screen(screen.rows, 80, screen.colors, style());
+        let backgrounds: Vec<_> = drawn.lines[0]
+            .backgrounds
+            .iter()
+            .map(|span| (span.start, span.len, span.color))
+            .collect();
+        assert_eq!(backgrounds, [(1, 2, 0xff00_00ff)]);
+
+        // Not reversed, the same spaces show nothing and are dropped.
+        let rows = vec![row(0, vec![run("a", StyleRef::Default), run("  ", red)])];
+        assert_eq!(live_rows(rows), vec![vec![plain("a")]]);
+    }
+
+    fn live_rows(rows: Vec<Row>) -> Vec<Vec<ScreenRun>> {
+        read(window(rows, false)).rows
     }
 
     /// White on black, ANSI red as pure red.
@@ -582,9 +779,13 @@ mod tests {
         }
     }
 
+    fn screen_colors() -> ScreenColors {
+        super::screen_colors(&colors(), false)
+    }
+
     #[test]
     fn a_wide_cell_keeps_its_two_columns_through_merging_and_trimming() {
-        let rows = live(vec![row(
+        let rows = live_rows(vec![row(
             0,
             vec![
                 run("a", StyleRef::Default),
@@ -603,7 +804,7 @@ mod tests {
             }]]
         );
 
-        let drawn = draw_screen(rows, 80, style());
+        let drawn = draw_screen(rows, 80, screen_colors(), style());
         let texts: Vec<_> = drawn.lines[0]
             .text
             .iter()
@@ -624,8 +825,8 @@ mod tests {
             style.background = Color::Palette(244);
             style.underline = 3;
         });
-        let rows = live(vec![row(0, vec![run("▐▛█", logo), run("hi", red_on_gray)])]);
-        let drawn = draw_screen(rows, 80, style());
+        let rows = live_rows(vec![row(0, vec![run("▐▛█", logo), run("hi", red_on_gray)])]);
+        let drawn = draw_screen(rows, 80, screen_colors(), style());
 
         assert_eq!(drawn.background, 0x0000_00ff);
         let line = &drawn.lines[0];
@@ -658,13 +859,43 @@ mod tests {
             [(3, 2, crate::terminal::draw::LineKind::CurlyUnderline)]
         );
     }
+
     #[test]
-    fn only_a_snapshot_row_colored_across_the_screen_reaches_into_the_margins() {
+    fn a_snapshot_draws_the_colors_a_program_chose_over_the_terminal_theme() {
+        let red = inline(|style| style.foreground = Color::Palette(1));
+        let rows = live_rows(vec![row(
+            0,
+            vec![run("red", red), run(" text", StyleRef::Default)],
+        )]);
+        let mut chosen = colors();
+        chosen.palette[1] = [0, 0xff, 0];
+        chosen.palette_overrides[0] = 1 << 1;
+        chosen.foreground = [0, 0, 0xff];
+        chosen.foreground_overridden = true;
+        chosen.background = [0x20; 3];
+        chosen.background_overridden = true;
+        let colors = super::screen_colors(&chosen, false);
+        assert_eq!(colors.palette_overridden, [1]);
+        assert_eq!(Colors::from(&colors), chosen);
+
+        let drawn = draw_screen(rows, 80, colors, style());
+
+        assert_eq!(drawn.background, 0x2020_20ff);
+        let texts: Vec<_> = drawn.lines[0]
+            .text
+            .iter()
+            .map(|run| (run.text.as_str(), run.color))
+            .collect();
+        assert_eq!(texts, [("red", 0x00ff_00ff), ("text", 0x0000_ffff)]);
+    }
+
+    #[test]
+    fn only_a_snapshot_row_colored_across_the_whole_pane_reaches_into_the_margins() {
         let blue = inline(|style| style.background = Color::Rgb([0, 0, 0xff]));
         let reversed = inline(|style| style.flags = flags::INVERSE);
         // A band across all 80 columns, and Pi's own cursor at the start of a row the snapshot
         // trims to that one cell.
-        let rows = live(vec![
+        let rows = live_rows(vec![
             row(0, vec![run(&" ".repeat(80), blue)]),
             row(
                 1,
@@ -673,9 +904,12 @@ mod tests {
         ]);
         assert_eq!(rows[1].len(), 1);
 
-        let drawn = draw_screen(rows, 80, style());
-
+        let drawn = draw_screen(rows.clone(), 80, screen_colors(), style());
         assert!(drawn.lines[0].edge_to_edge);
         assert!(!drawn.lines[1].edge_to_edge);
+
+        // The same 80 columns of a Pane 120 wide: the band goes on past the card's edge.
+        let cut = draw_screen(rows, 120, screen_colors(), style());
+        assert!(!cut.lines[0].edge_to_edge);
     }
 }

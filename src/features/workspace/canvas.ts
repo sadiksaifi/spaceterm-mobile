@@ -1,6 +1,6 @@
 import type { Pane, SplitSide } from "@/shared/machines/model";
 
-import type { Split } from "./layout";
+import { splitOf, type Split } from "./layout";
 
 /**
  * The canvas's metrics, in points or dp. A tile is its snapshot with its name under it, so its
@@ -38,6 +38,21 @@ export function canvasLayout(split: Split, view: Size): CanvasLayout {
   const tiles: Tile[] = [];
   place(split, { x: 0, y: 0, width, height }, tiles);
   return { width, height, tiles };
+}
+
+/**
+ * The room a read of `panes`' screens covers: `window`, or the largest card of theirs on a canvas
+ * the window's size where one is larger, as a canvas grows past its view for its tiles' least
+ * sizes. The view is smaller than the window, which gives the cards as large or larger.
+ */
+export function previewRoom(window: Size, panes: readonly Pane[]): Size {
+  const split = splitOf(panes);
+  if (split === null) return window;
+  const { tiles } = canvasLayout(split, window);
+  return {
+    width: Math.max(window.width, ...tiles.map((tile) => tile.width)),
+    height: Math.max(window.height, ...tiles.map((tile) => tile.height - CANVAS.label)),
+  };
 }
 
 /** The least size `split` takes, with every tile at its least size. */

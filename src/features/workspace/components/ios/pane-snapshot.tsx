@@ -20,21 +20,24 @@ import { sessionText } from "../../text";
 
 /**
  * A Pane's last screen from the top-left, cropped where its frame ends, drawn as its live
- * terminal draws it on the page and `scale` times the size the mockups draw a tile's: at
- * `paneTextScale`, on the page, it lines up with the live terminal's grid. A Pane with no screen
- * says where its Terminal Session is instead, in the middle. VoiceOver reads its text, unless
- * `hidden`.
+ * terminal draws it on the page, `zoom` times smaller, then `scale` times larger: a tile draws at
+ * its `cardZoom`, and the page at `paneTextScale` both ways, where it lines up with the live
+ * terminal's grid. A Pane with no screen says where its Terminal Session is instead, in the
+ * middle. VoiceOver reads its text, unless `hidden`.
  */
 export function PaneSnapshot({
   screen,
   terminal,
   scale = 1,
+  zoom,
   text = TILE_TEXT,
   hidden = false,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
   scale?: number;
+  /** How many times larger than this snapshot before `scale` the page draws: `paneTextScale` unless given. */
+  zoom?: number;
   /** The text's metrics before `scale`: a tile's unless given. */
   text?: SnapshotText;
   /** In a tile, whose Pane name speaks for it, VoiceOver skips the text. */
@@ -46,7 +49,10 @@ export function PaneSnapshot({
   );
   if (screen === undefined) return part;
   const size = text.size * scale;
-  if (screen.rows.length === 0) {
+  const { colors } = screen;
+  // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
+  // started has neither.
+  if (colors === null) {
     const state = sessionText(screen.session);
     if (state === null) return part;
     // Keyed apart from the screen below, so the state never shows in its place.
@@ -78,10 +84,11 @@ export function PaneSnapshot({
       key="screen"
       rows={screen.rows}
       columns={screen.columns}
+      sourceColumns={screen.sourceColumns}
+      screenColors={colors}
       colors={terminal}
       fontSize={fontSize}
-      // The page is `paneTextScale` times a tile's size.
-      scale={paneTextScale(fontSize) / scale}
+      scale={(zoom ?? paneTextScale(fontSize)) / scale}
       inset={{ top: text.vertical * scale, left: text.horizontal * scale }}
       modifiers={[hidden ? accessibilityHidden() : accessibilityLabel(screenText(screen))]}
     />

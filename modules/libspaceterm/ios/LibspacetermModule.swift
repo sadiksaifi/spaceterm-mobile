@@ -228,8 +228,17 @@ public class LibspacetermModule: Module {
         asked: asked)
     }.runOnQueue(edits)
 
-    AsyncFunction("panePreviews") { (machineId: String, panes: [String]) -> [[String: Any]] in
-      shared.panePreviews(machineId: machineId, panes: panes).map(paneScreen)
+    // `nil` from a Machine that reads no previews.
+    AsyncFunction("panePreviewWindows") {
+      (machineId: String, targets: [PreviewAsk], columns: Int, rows: Int) -> [[String: Any]]? in
+      switch shared.panePreviewWindows(
+        machineId: machineId,
+        targets: targets.map { PreviewTarget(pane: $0.pane, known: $0.known) },
+        columns: UInt16(clamping: columns), rows: UInt16(clamping: rows)
+      ) {
+      case .read(let previews): previews.map(panePreview)
+      case .unsupported: nil
+      }
     }.runOnQueue(edits)
 
     AsyncFunction("worktreeContext") { (machineId: String, root: String) -> [String: Any]? in
@@ -372,21 +381,48 @@ private func tab(_ tab: TabSummary) -> [String: Any] {
   ]
 }
 
+/// A Pane to read, with the stamp of the screen JavaScript holds of it.
+private struct PreviewAsk: Record {
+  @Field var pane = ""
+  @Field var known: String? = nil
+}
+
+private func panePreview(_ preview: PanePreview) -> [String: Any] {
+  switch preview.read {
+  case .screen(let screen):
+    ["pane": preview.pane, "read": "screen", "screen": paneScreen(screen)]
+  case .unchanged: ["pane": preview.pane, "read": "unchanged"]
+  case .unavailable: ["pane": preview.pane, "read": "unavailable"]
+  case .notStarted: ["pane": preview.pane, "read": "not-started"]
+  case .ended: ["pane": preview.pane, "read": "ended"]
+  }
+}
+
 private func paneScreen(_ screen: PaneScreen) -> [String: Any] {
   [
-    "pane": screen.pane,
-    "session": paneSession(screen.session),
+    "stamp": screen.stamp,
     "columns": Int(screen.columns),
+    "rowCount": Int(screen.rowCount),
+    "sourceColumns": Int(screen.sourceColumns),
+    "sourceRows": Int(screen.sourceRows),
     "rows": screen.rows.map { $0.map(screenRun) },
+    "colors": screenColors(screen.colors),
   ]
 }
 
-private func paneSession(_ session: PaneSession) -> String {
-  switch session {
-  case .live: "live"
-  case .notStarted: "not-started"
-  case .ended: "ended"
-  }
+private func screenColors(_ colors: ScreenColors) -> [String: Any] {
+  [
+    "reversed": colors.reversed,
+    "foreground": Int(colors.foreground),
+    "background": Int(colors.background),
+    "cursor": Int(colors.cursor),
+    "cursorText": Int(colors.cursorText),
+    "palette": colors.palette.map(Int.init),
+    "foregroundOverridden": colors.foregroundOverridden,
+    "backgroundOverridden": colors.backgroundOverridden,
+    "cursorOverridden": colors.cursorOverridden,
+    "paletteOverridden": colors.paletteOverridden.map(Int.init),
+  ]
 }
 
 private func screenRun(_ run: ScreenRun) -> [String: Any] {

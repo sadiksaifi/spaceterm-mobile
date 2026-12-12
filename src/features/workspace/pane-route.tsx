@@ -157,6 +157,7 @@ export default function PaneRoute() {
     if (way === "system") pop();
     if (way === "back") popAs("zoom");
     if (way !== "shrink") return;
+    // The tile says how the page meets it, at the size it draws its text: this is for none.
     slide.zoomOut(
       paneId,
       { anchor: onPage.corner(header, onPage.screen), scale: onPage.screen },

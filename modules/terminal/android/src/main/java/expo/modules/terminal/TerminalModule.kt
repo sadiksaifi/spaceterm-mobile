@@ -1,6 +1,7 @@
 package expo.modules.terminal
 
 import expo.modules.keyrow.AttachmentPicker
+import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -62,6 +63,15 @@ class TerminalModule : Module() {
 
     ExpoUIView<TerminalSnapshotProps>("TerminalSnapshotView") {
       Content { props -> TerminalSnapshotContent(props) }
+    }
+
+    // A cell of the live terminal at `fontSize`, in density-independent pixels: what a tile sizes
+    // its snapshot by.
+    Function("cellSize") { fontSize: Double ->
+      val context = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+      val density = context.resources.displayMetrics.density
+      val metrics = CellMetrics(CellMetrics.Faces.load(context.assets), (maxOf(fontSize, 1.0) * density).toFloat())
+      mapOf("width" to (metrics.width / density).toDouble(), "height" to (metrics.height / density).toDouble())
     }
   }
 }

@@ -1,7 +1,14 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 
-import type { MachineClient, MachinesSnapshot, PaneScreen } from "@/shared/machines/model";
+import type {
+  MachineClient,
+  MachinesSnapshot,
+  PaneRead,
+  PaneScreen,
+  PreviewAsk,
+  PreviewSize,
+} from "@/shared/machines/model";
 
 /** How long a card's screen stands before it is read again. */
 export const PREVIEW_EVERY = 2000;
@@ -53,6 +60,7 @@ function settled(
 export type Screens = Readonly<Record<string, PaneScreen>>;
 
 const NONE: Screens = {};
+const NO_READS: Readonly<Record<string, PaneRead>> = {};
 
 /**
  * The last screen read of each Pane, by Machine and Pane, above any one Workspace. Another
@@ -69,6 +77,12 @@ const marks = new Map<string, { asked: number; emptySince: number | null }>();
 let asks = 0;
 /** Where a read about to be sent stands among all asked. */
 const ask = () => (asks += 1);
+/**
+ * The shown Tab's read under way for each Machine, which the next waits for, and the Machines with
+ * a read ahead under way: one of each at a time, so large screens never fill a connection's queue.
+ */
+const polls = new Map<string, Promise<void>>();
+const aheads = new Set<string>();
 const at = (machineId: string, pane: string) => `${machineId}/${pane}`;
 /** Whether the Pane still says what it said before its Session started. */
 const holds = (machineId: string, pane: string, now: number) =>
@@ -88,6 +102,52 @@ const settle = (
     }),
   );
 
+/**
+ * What to ask of each group of Panes in `groups`, in order: in each, those `late`, which answered
+ * Unavailable, first. Each goes with the stamp of the screen it shows, `held` for an answer that
+ * the screen is unchanged.
+ */
+function asking(
+  groups: readonly (readonly string[])[],
+  late: ReadonlySet<string>,
+  shownOf: (id: string) => PaneScreen | undefined,
+) {
+  const held = new Map<string, PaneScreen>();
+  const asks: PreviewAsk[] = groups
+    .flatMap((group) => [
+      ...group.filter((id) => late.has(id)),
+      ...group.filter((id) => !late.has(id)),
+    ])
+    .map((pane) => {
+      const shown = shownOf(pane);
+      if (shown?.stamp == null) return { pane, known: null };
+      held.set(pane, shown);
+      return { pane, known: shown.stamp };
+    });
+  return { asks, held };
+}
+
+/**
+ * The screens `reply` brings, by Pane: one unchanged is the screen `held` of it, and one
+ * unavailable is left out, as one that did not arrive in time, with the Panes it left out so.
+ */
+function screensOf(
+  reply: Readonly<Record<string, PaneRead>>,
+  held: ReadonlyMap<string, PaneScreen>,
+) {
+  const late: string[] = [];
+  const read: Record<string, PaneScreen> = {};
+  for (const [id, each] of Object.entries(reply)) {
+    if (each === "unavailable") late.push(id);
+    else if (each !== "unchanged") read[id] = each;
+    else {
+      const screen = held.get(id);
+      if (screen !== undefined) read[id] = screen;
+    }
+  }
+  return { read, late };
+}
+
 /** Keeps the screens in `answer` of Panes in `listed`. */
 const remember = (machineId: string, answer: Screens, listed: ReadonlySet<string>) =>
   Object.entries(answer).forEach(([id, screen]) => {
@@ -101,6 +161,15 @@ const listedBy = (snapshot: MachinesSnapshot, machineId: string): ReadonlySet<st
       .find((each) => each.id === machineId)
       ?.workspaces?.flatMap((each) => each.tabs.flatMap((tab) => tab.panes.map(({ id }) => id))),
   );
+
+/** Lets go of every screen of `machineId`'s Panes, as of a Machine that sends none. */
+function forget(machineId: string) {
+  for (const map of [lastRead, marks]) {
+    for (const each of map.keys()) {
+      if (each.startsWith(`${machineId}/`)) map.delete(each);
+    }
+  }
+}
 
 /** Lets go of the last screens of Panes `snapshot` no longer lists, and of unpaired Machines. */
 export function pruneScreens(snapshot: MachinesSnapshot) {
@@ -119,39 +188,54 @@ export function pruneScreens(snapshot: MachinesSnapshot) {
 }
 
 /**
- * Reads the screens of `panes` before their Workspace shows, and keeps those of the Panes the
- * Machine still lists once they arrive.
+ * Reads `size` of the screens of `panes` before their Workspace shows, and keeps those of the
+ * Panes the Machine still lists once they arrive. One read ahead runs at a time for each Machine:
+ * another asked meanwhile reads nothing.
  */
 export async function readAhead(
   client: Pick<MachineClient, "panePreviews" | "getSnapshot">,
   machineId: string,
   panes: readonly string[],
+  size: PreviewSize,
 ) {
-  if (panes.length === 0) return;
-  const asked = ask();
-  const read = await client.panePreviews(machineId, panes).catch(() => NONE);
-  const shownOf = (id: string) => lastRead.get(at(machineId, id));
-  const answer = settle(machineId, read, shownOf, asked, Date.now());
-  remember(machineId, answer, listedBy(client.getSnapshot(), machineId));
+  if (panes.length === 0 || aheads.has(machineId)) return;
+  aheads.add(machineId);
+  try {
+    const shownOf = (id: string) => lastRead.get(at(machineId, id));
+    const { asks, held } = asking([panes], new Set(), shownOf);
+    const asked = ask();
+    const reply = await client.panePreviews(machineId, asks, size).catch(() => NO_READS);
+    if (reply === "unsupported") return forget(machineId);
+    const { read } = screensOf(reply, held);
+    const answer = settle(machineId, read, shownOf, asked, Date.now());
+    remember(machineId, answer, listedBy(client.getSnapshot(), machineId));
+  } finally {
+    aheads.delete(machineId);
+  }
 }
 
 /**
  * The last screens of the Workspace's `listed` Panes, by Pane, so a Tab shows its Panes' screens
- * at once when it comes back. While `reading` and the app is in front, the shown Tab's `panes` are
- * read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a starting
- * shell does; the first read also reads every listed Pane with no screen yet, so a Tab shown for
- * the first time has its screens too. The reads start over at once when the shown Panes change,
- * or `told`, what the Machine's list says of them: a Terminal Session that starts, or a command
- * in it, changes the list before the next read is due. A Pane whose Session has just started
- * keeps what it said until its first text is read: see `settled`. A Pane keeps its screen while a
- * read leaves it out, as one that did not arrive in time, and until it is no longer listed. Until
- * its first read, a Pane shows the screen last read of it anywhere, as by `readAhead`.
+ * at once when it comes back. While `reading` and the app is in front, `size` of the shown Tab's
+ * `panes` are read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a
+ * starting shell does. Each read also reads every listed Pane with no screen yet that no read has
+ * answered for, after the shown ones, so a Tab shown for the first time has its screens too, though
+ * a read is refused. A Pane that answered Unavailable goes first in each read until one answers
+ * for it, and a listed one goes in them even when not shown. A Machine that sends no previews shows none: its screens go.
+ * The
+ * reads start over at once when the shown Panes or `size` change, or `told`, what the Machine's
+ * list says of them: a Terminal Session that starts, or a command in it, changes the list before
+ * the next read is due. A Pane whose Session has just started keeps what it said until its first
+ * text is read: see `settled`. A Pane keeps its screen while a read leaves it out, as one that did
+ * not arrive in time or was unavailable, and until it is no longer listed. Until its first read, a
+ * Pane shows the screen last read of it anywhere, as by `readAhead`.
  */
 export function usePanePreviews(
   client: Pick<MachineClient, "panePreviews">,
   machineId: string,
   panes: readonly string[],
   reading: boolean,
+  size: PreviewSize,
   listed: readonly string[] = panes,
   told = "",
 ): Screens {
@@ -174,9 +258,12 @@ export function usePanePreviews(
   );
 
   const { panePreviews } = client;
-  // The read under way. A new one waits for it, so switching Workspaces never stacks reads.
-  const under = useRef<Promise<void>>(Promise.resolve());
+  // The Panes a read found unavailable and none has answered for since, asked first in the next.
+  const late = useRef<ReadonlySet<string>>(new Set());
+  // The Panes not shown read for a first screen until a read answers for them.
+  const warming = useRef(new Set<string>());
   const wanted = panes.join(" ");
+  const { columns, rows } = size;
   useEffect(() => {
     if (!reading || !inFront || wanted === "") return;
     const ids = wanted.split(" ");
@@ -194,29 +281,59 @@ export function usePanePreviews(
         ),
       );
     };
-    const next = (first: boolean) => {
-      under.current = under.current.then(async () => {
+    for (const id of missing(ids)) warming.current.add(id);
+    const next = () => {
+      // A new read waits for the one under way, so switching Workspaces never stacks reads.
+      const read = (polls.get(machineId) ?? Promise.resolve()).then(async () => {
         if (stopped) return;
-        const more = first ? missing(ids) : [];
+        const listedIds = listedNow();
+        const others = [...warming.current, ...late.current].filter(
+          (id) => !ids.includes(id) && listedIds.includes(id),
+        );
+        const { asks, held } = asking([ids, [...new Set(others)]], late.current, shownNow);
         const asked = ask();
-        const read = await panePreviews(machineId, [...ids, ...more]).catch(() => NONE);
+        const reply = await panePreviews(machineId, asks, { columns, rows }).catch(() => NO_READS);
         if (stopped) return;
+        if (reply === "unsupported") {
+          forget(machineId);
+          late.current = new Set();
+          warming.current.clear();
+          setScreens(NONE);
+          timer = setTimeout(next, PREVIEW_EVERY);
+          return;
+        }
         const now = Date.now();
+        const { read, late: unavailable } = screensOf(reply, held);
+        // A Pane stays asked for until a read answers with its screen or its state: one left out,
+        // as by a refused read, waits for the next as it was.
+        const listedNowIds = new Set(listedNow());
+        const answered = Object.keys(reply).filter((id) => !unavailable.includes(id));
+        for (const id of answered) warming.current.delete(id);
+        late.current = new Set(
+          [...late.current, ...unavailable].filter(
+            (id) => listedNowIds.has(id) && !answered.includes(id),
+          ),
+        );
         const answer = settle(machineId, read, shownNow, asked, now);
-        remember(machineId, answer, new Set(listedNow()));
+        remember(machineId, answer, listedNowIds);
         apply(answer);
         // A Pane that still says what it said is read soon for as long as it does.
         const fresh = now - since < FRESH_FOR;
         const soon = ids.some((id) => awaited(read[id]) && (fresh || holds(machineId, id, now)));
-        timer = setTimeout(() => next(false), soon ? FRESH_EVERY : PREVIEW_EVERY);
+        timer = setTimeout(next, soon ? FRESH_EVERY : PREVIEW_EVERY);
       });
+      // A read that failed leaves the next free to go.
+      polls.set(
+        machineId,
+        read.catch(() => {}),
+      );
     };
-    next(true);
+    next();
     return () => {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [panePreviews, machineId, wanted, told, reading, inFront]);
+  }, [panePreviews, machineId, wanted, told, reading, inFront, columns, rows]);
 
   // A Pane no longer listed lets go of its screen.
   return useMemo(() => {

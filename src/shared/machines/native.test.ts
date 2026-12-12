@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type {
   NativeJoinState,
+  NativePanePreview,
   NativePairedMachine,
   NativeWorkspace,
   NativeWorkspaceCreation,
@@ -52,7 +53,7 @@ function fakeNative() {
     newTab: vi.fn(async () => "t-new"),
     newPane: vi.fn(async (): Promise<string | null> => "p-new"),
     moveTab: vi.fn(async () => true),
-    panePreviews: vi.fn(async () => []),
+    panePreviewWindows: vi.fn(async (): Promise<NativePanePreview[]> => []),
     close: vi.fn(async () => true),
     worktreeContext: vi.fn(async () => null),
     worktreeLocation: vi.fn(() => null),
@@ -776,5 +777,56 @@ describe("New Workspace through libspaceterm", () => {
       true,
       true,
     );
+  });
+});
+
+describe("Pane previews through libspaceterm", () => {
+  it("asks for one size with each held stamp, and tells each Pane's read apart", async () => {
+    const { native } = fakeNative();
+    const screen = {
+      stamp: "00000000000000ab",
+      columns: 40,
+      rowCount: 2,
+      sourceColumns: 40,
+      sourceRows: 30,
+      rows: [],
+      colors: {
+        reversed: false,
+        foreground: 0xffffff,
+        background: 0,
+        cursor: 0xffffff,
+        cursorText: 0,
+        palette: [],
+        foregroundOverridden: false,
+        backgroundOverridden: false,
+        cursorOverridden: false,
+        paletteOverridden: [],
+      },
+    };
+    vi.mocked(native.panePreviewWindows).mockResolvedValue([
+      { pane: "a", read: "screen", screen },
+      { pane: "b", read: "unchanged" },
+      { pane: "c", read: "unavailable" },
+      { pane: "d", read: "ended" },
+    ]);
+    const client = createNativeClient(native);
+
+    const asks = [
+      { pane: "a", known: null },
+      { pane: "b", known: "00000000000000cd" },
+    ];
+    const read = await client.panePreviews("m1", asks, { columns: 112, rows: 104 });
+
+    expect(native.panePreviewWindows).toHaveBeenCalledWith("m1", asks, 112, 104);
+    expect(read).toEqual({
+      a: { session: "live", ...screen },
+      b: "unchanged",
+      c: "unavailable",
+      d: expect.objectContaining({ session: "ended", stamp: null, rows: [] }),
+    });
+
+    // A Machine on an older SpaceTerm sends none.
+    vi.mocked(native.panePreviewWindows).mockResolvedValue(null);
+    expect(await client.panePreviews("m1", asks, { columns: 112, rows: 104 })).toBe("unsupported");
   });
 });

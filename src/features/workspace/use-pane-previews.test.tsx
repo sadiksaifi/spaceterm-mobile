@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { act, renderHook } from "@testing-library/react-native";
 
-import type { MachineClient, MachinesSnapshot, PaneScreen } from "@/shared/machines/model";
+import {
+  noScreen,
+  type MachineClient,
+  type MachinesSnapshot,
+  type PaneRead,
+  type PaneScreen,
+} from "@/shared/machines/model";
 
 import {
   FRESH_EVERY,
@@ -35,9 +41,16 @@ const listing = (machineId: string, panes: string[]): MachinesSnapshot =>
     ],
   }) as unknown as MachinesSnapshot;
 
-const screen = (text: string, session: PaneScreen["session"] = "live"): PaneScreen => ({
-  session,
+const SIZE = { columns: 112, rows: 104 };
+
+/** A live Session's screen of one row, `text`, stamped by its text. */
+const screen = (text: string): PaneScreen => ({
+  session: "live",
+  stamp: `stamp ${text}`,
   columns: 80,
+  rowCount: 24,
+  sourceColumns: 80,
+  sourceRows: 24,
   rows: [
     [
       {
@@ -56,7 +69,27 @@ const screen = (text: string, session: PaneScreen["session"] = "live"): PaneScre
       },
     ],
   ],
+  colors: {
+    reversed: false,
+    foreground: 0xffffff,
+    background: 0,
+    cursor: 0xffffff,
+    cursorText: 0,
+    palette: [],
+    foregroundOverridden: false,
+    backgroundOverridden: false,
+    cursorOverridden: false,
+    paletteOverridden: [],
+  },
 });
+
+/** The Panes each read asked for, in order, with the stamps sent. */
+const asked = (panePreviews: jest.Mock<MachineClient["panePreviews"]>) =>
+  panePreviews.mock.calls.map(([, asks]) =>
+    asks.map(({ pane, known }) => (known === null ? pane : `${pane} (${known})`)),
+  );
+
+type Answer = (reads: Record<string, PaneRead>) => void;
 
 beforeEach(() => {
   jest.useFakeTimers();
@@ -73,7 +106,7 @@ describe("Pane previews", () => {
       .mockResolvedValueOnce({ a: screen("a2") });
     const { result, rerender } = await renderHook(
       ({ reading }: { reading: boolean }) =>
-        usePanePreviews({ panePreviews }, "mac", ["a", "b"], reading),
+        usePanePreviews({ panePreviews }, "again", ["a", "b"], reading, SIZE),
       { initialProps: { reading: true } },
     );
     await act(async () => {});
@@ -100,7 +133,8 @@ describe("Pane previews", () => {
       .mockResolvedValueOnce({ a: screen("a1") })
       .mockResolvedValue({ a: screen("a1"), b: screen("$ ") });
     const { result, rerender } = await renderHook(
-      ({ panes }: { panes: string[] }) => usePanePreviews({ panePreviews }, "mac", panes, true),
+      ({ panes }: { panes: string[] }) =>
+        usePanePreviews({ panePreviews }, "blank", panes, true, SIZE),
       { initialProps: { panes: ["a"] } },
     );
     await act(async () => {});
@@ -131,7 +165,7 @@ describe("Pane previews", () => {
   });
 
   it("reads a Pane with no Terminal Session at the usual pace, and at once when its list changes", async () => {
-    const none: PaneScreen = { session: "not-started", columns: 0, rows: [] };
+    const none = noScreen("not-started");
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews
       .mockResolvedValueOnce({ a: none })
@@ -139,7 +173,7 @@ describe("Pane previews", () => {
       .mockResolvedValue({ a: screen("$ ") });
     const { result, rerender } = await renderHook(
       ({ told }: { told: string }) =>
-        usePanePreviews({ panePreviews }, "mac", ["a"], true, ["a"], told),
+        usePanePreviews({ panePreviews }, "unstarted", ["a"], true, SIZE, ["a"], told),
       { initialProps: { told: "Terminal" } },
     );
     await act(async () => {});
@@ -165,12 +199,12 @@ describe("Pane previews", () => {
   });
 
   it("shows the empty screen of a Terminal Session that started and writes nothing", async () => {
-    const ended: PaneScreen = { session: "ended", columns: 0, rows: [] };
+    const ended = noScreen("ended");
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews.mockResolvedValueOnce({ a: ended }).mockResolvedValue({ a: screen("") });
     const { result, rerender } = await renderHook(
       ({ told }: { told: string }) =>
-        usePanePreviews({ panePreviews }, "quiet", ["a"], true, ["a"], told),
+        usePanePreviews({ panePreviews }, "quiet", ["a"], true, SIZE, ["a"], told),
       { initialProps: { told: "Terminal" } },
     );
     await act(async () => {});
@@ -192,7 +226,7 @@ describe("Pane previews", () => {
   it("stops reading a blank screen soon once the Panes have stood a while", async () => {
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews.mockResolvedValue({ a: screen("") });
-    await renderHook(() => usePanePreviews({ panePreviews }, "mac", ["a"], true));
+    await renderHook(() => usePanePreviews({ panePreviews }, "stood", ["a"], true, SIZE));
     for (let waited = 0; waited < FRESH_FOR; waited += FRESH_EVERY) {
       await act(async () => {
         jest.advanceTimersByTime(FRESH_EVERY);
@@ -207,13 +241,14 @@ describe("Pane previews", () => {
   });
 
   it("starts a read only once the one under way answers", async () => {
-    let answer: (screens: Record<string, PaneScreen>) => void = () => {};
+    let answer: Answer = () => {};
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews
       .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
       .mockResolvedValue({ c: screen("c1") });
     const { result, rerender } = await renderHook(
-      ({ panes }: { panes: string[] }) => usePanePreviews({ panePreviews }, "mac", panes, true),
+      ({ panes }: { panes: string[] }) =>
+        usePanePreviews({ panePreviews }, "one-read", panes, true, SIZE),
       { initialProps: { panes: ["a"] } },
     );
 
@@ -221,8 +256,183 @@ describe("Pane previews", () => {
     expect(panePreviews).toHaveBeenCalledTimes(1);
 
     await act(async () => answer({ a: screen("a1") }));
-    expect(panePreviews).toHaveBeenLastCalledWith("mac", ["c"]);
+    expect(asked(panePreviews).at(-1)).toEqual(["c"]);
     expect(result.current).toEqual({ c: screen("c1") });
+  });
+
+  it("sends the stamp of each screen it shows, and keeps the screen unchanged or unavailable", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: screen("a1"), b: screen("b1") })
+      .mockResolvedValueOnce({ a: "unchanged", b: "unavailable" })
+      .mockResolvedValue({ a: screen("a2"), b: "unchanged" });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "stamps", ["a", "b"], true, SIZE),
+    );
+    await act(async () => {});
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(result.current).toEqual({ a: screen("a2"), b: screen("b1") });
+    expect(asked(panePreviews)).toEqual([
+      ["a", "b"],
+      ["a (stamp a1)", "b (stamp b1)"],
+      // The Pane that was unavailable goes first.
+      ["b (stamp b1)", "a (stamp a1)"],
+    ]);
+    // Every read asks for the same size.
+    expect(panePreviews.mock.calls.map(([, , size]) => size)).toEqual([SIZE, SIZE, SIZE]);
+  });
+
+  it("asks for the shown Panes first, and again for a listed one that was unavailable", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: screen("a1"), b: "unavailable", c: screen("c1") })
+      .mockResolvedValue({ a: "unchanged", b: screen("b1") });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "first", ["a"], true, SIZE, ["b", "a", "c"]),
+    );
+    await act(async () => {});
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(asked(panePreviews)).toEqual([
+      ["a", "b", "c"],
+      ["a (stamp a1)", "b"],
+    ]);
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1"), c: screen("c1") });
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(asked(panePreviews).at(-1)).toEqual(["a (stamp a1)"]);
+  });
+
+  it("reads again at once at a new size", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews.mockResolvedValue({ a: screen("a1") });
+    const { rerender } = await renderHook(
+      ({ size }: { size: typeof SIZE }) =>
+        usePanePreviews({ panePreviews }, "resized", ["a"], true, size),
+      { initialProps: { size: SIZE } },
+    );
+    await act(async () => {});
+    // The same size, laid out again, reads nothing.
+    await rerender({ size: { ...SIZE } });
+    await act(async () => {});
+    expect(panePreviews).toHaveBeenCalledTimes(1);
+
+    await rerender({ size: { columns: 64, rows: 120 } });
+    await act(async () => {});
+    expect(panePreviews).toHaveBeenCalledTimes(2);
+    expect(panePreviews).toHaveBeenLastCalledWith("resized", [{ pane: "a", known: "stamp a1" }], {
+      columns: 64,
+      rows: 120,
+    });
+  });
+
+  it("reads one Machine's shown Tab once at a time, whichever Workspace asks", async () => {
+    let answer: Answer = () => {};
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      .mockResolvedValue({ b: screen("b1") });
+    await renderHook(() => usePanePreviews({ panePreviews }, "shared", ["a"], true, SIZE));
+    const other = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "shared", ["b"], true, SIZE),
+    );
+    await act(async () => {});
+    expect(panePreviews).toHaveBeenCalledTimes(1);
+
+    await act(async () => answer({ a: screen("a1") }));
+    expect(asked(panePreviews)).toEqual([["a"], ["b"]]);
+    expect(other.result.current).toEqual({ b: screen("b1") });
+  });
+
+  it("reads a listed Pane for its first screen again after a read that answered for none", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    // Refused, as for want of room on the Machine's connection: nothing answers.
+    panePreviews.mockResolvedValueOnce({}).mockResolvedValueOnce({ a: screen("a1") });
+    panePreviews.mockResolvedValue({ a: "unchanged", b: screen("b1") });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "warming", ["a"], true, SIZE, ["a", "b"]),
+    );
+    await act(async () => {});
+    for (let read = 0; read < 3; read += 1) {
+      await act(async () => {
+        jest.advanceTimersByTime(PREVIEW_EVERY);
+      });
+    }
+    expect(asked(panePreviews)).toEqual([
+      ["a", "b"],
+      // Still with no answer for it, after the shown Pane.
+      ["a", "b"],
+      ["a (stamp a1)", "b"],
+      // Answered for: no longer read while not shown.
+      ["a (stamp a1)"],
+    ]);
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
+  });
+
+  it("keeps asking for a hidden Pane that was unavailable when the next read is refused", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: screen("a1"), b: "unavailable" })
+      // Refused, as for want of room on the Machine's connection: nothing answers.
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ a: "unchanged", b: screen("b1") })
+      .mockResolvedValue({ a: "unchanged" });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "refused", ["a"], true, SIZE, ["a", "b"]),
+    );
+    await act(async () => {});
+    for (let read = 0; read < 3; read += 1) {
+      await act(async () => {
+        jest.advanceTimersByTime(PREVIEW_EVERY);
+      });
+    }
+    expect(asked(panePreviews)).toEqual([
+      ["a", "b"],
+      ["a (stamp a1)", "b"],
+      // Left out of the refused read, it is asked for again.
+      ["a (stamp a1)", "b"],
+      // Answered for: no longer read while not shown.
+      ["a (stamp a1)"],
+    ]);
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
+  });
+
+  it("lets go of every screen of a Machine that no longer sends previews, and shows none", async () => {
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ a: screen("a1"), b: screen("b1") })
+      .mockResolvedValueOnce("unsupported")
+      .mockResolvedValue({ a: screen("a2") });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "older", ["a"], true, SIZE, ["a", "b"]),
+    );
+    await act(async () => {});
+    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
+
+    // It came back on an older SpaceTerm.
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(result.current).toEqual({});
+    // Nor does another Workspace of it show one from before.
+    const other = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "older", ["b"], false, SIZE),
+    );
+    expect(other.result.current).toEqual({});
+
+    // It reads on, and shows what a newer SpaceTerm sends again.
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(result.current).toEqual({ a: screen("a2") });
   });
 
   it("keeps every listed Pane's screen, so a Tab shown again has its screens at once", async () => {
@@ -233,15 +443,16 @@ describe("Pane previews", () => {
     const listed = ["a", "b"];
     const { result, rerender } = await renderHook(
       ({ panes }: { panes: string[] }) =>
-        usePanePreviews({ panePreviews }, "mac", panes, true, listed),
+        usePanePreviews({ panePreviews }, "listed", panes, true, SIZE, listed),
       { initialProps: { panes: ["a"] } },
     );
     await act(async () => {});
     // The first read also reads the listed Panes with no screen yet.
-    expect(panePreviews).toHaveBeenLastCalledWith("mac", ["a", "b"]);
+    expect(asked(panePreviews).at(-1)).toEqual(["a", "b"]);
 
     await rerender({ panes: ["b"] });
-    expect(panePreviews).toHaveBeenLastCalledWith("mac", ["b"]);
+    // Its screen goes with its stamp.
+    expect(asked(panePreviews).at(-1)).toEqual(["b (stamp b1)"]);
     expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
   });
 
@@ -250,7 +461,7 @@ describe("Pane previews", () => {
     panePreviews.mockResolvedValueOnce({ a: screen("a1"), b: screen("b1") });
     const { result, rerender } = await renderHook(
       ({ listed }: { listed: string[] }) =>
-        usePanePreviews({ panePreviews }, "mac", ["a"], true, listed),
+        usePanePreviews({ panePreviews }, "unlisted", ["a"], true, SIZE, listed),
       { initialProps: { listed: ["a", "b"] } },
     );
     await act(async () => {});
@@ -264,22 +475,48 @@ describe("Pane previews", () => {
       .mockResolvedValueOnce({ x: screen("x0") })
       .mockImplementation(() => new Promise(() => {}));
     const getSnapshot = () => listing("ahead", ["x", "y"]);
-    await act(async () => readAhead({ panePreviews, getSnapshot }, "ahead", ["x"]));
+    await act(async () => readAhead({ panePreviews, getSnapshot }, "ahead", ["x"], SIZE));
 
     const { result } = await renderHook(() =>
-      usePanePreviews({ panePreviews }, "ahead", ["x"], true),
+      usePanePreviews({ panePreviews }, "ahead", ["x"], true, SIZE),
     );
     expect(result.current).toEqual({ x: screen("x0") });
   });
 
+  it("reads ahead with the stamps of the screens it keeps, one read at a time for each Machine", async () => {
+    let answer: Answer = () => {};
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ x: screen("x0") })
+      .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      .mockImplementation(() => new Promise(() => {}));
+    const getSnapshot = () => listing("one-ahead", ["x", "y"]);
+    await act(async () => readAhead({ panePreviews, getSnapshot }, "one-ahead", ["x"], SIZE));
+
+    const under = readAhead({ panePreviews, getSnapshot }, "one-ahead", ["x", "y"], SIZE);
+    // Another read ahead while that one is under way reads nothing.
+    await act(async () => readAhead({ panePreviews, getSnapshot }, "one-ahead", ["y"], SIZE));
+    expect(asked(panePreviews)).toEqual([["x"], ["x (stamp x0)", "y"]]);
+    expect(panePreviews.mock.calls[1][2]).toBe(SIZE);
+
+    await act(async () => {
+      answer({ x: "unchanged", y: screen("y0") });
+      await under;
+    });
+    const { result } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "one-ahead", ["x"], true, SIZE, ["x", "y"]),
+    );
+    expect(result.current).toEqual({ x: screen("x0"), y: screen("y0") });
+  });
+
   it("keeps what a Pane said through a read ahead of its starting shell, by one clock", async () => {
-    const none: PaneScreen = { session: "not-started", columns: 0, rows: [] };
+    const none = noScreen("not-started");
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews.mockResolvedValueOnce({ x: none }).mockResolvedValue({ x: screen("") });
     const getSnapshot = () => listing("starting", ["x"]);
-    await act(async () => readAhead({ panePreviews, getSnapshot }, "starting", ["x"]));
+    await act(async () => readAhead({ panePreviews, getSnapshot }, "starting", ["x"], SIZE));
     // Its shell starts, and the sheet reads the Workspace ahead again: live, with no text yet.
-    await act(async () => readAhead({ panePreviews, getSnapshot }, "starting", ["x"]));
+    await act(async () => readAhead({ panePreviews, getSnapshot }, "starting", ["x"], SIZE));
     await act(async () => {
       jest.advanceTimersByTime(FRESH_FOR - FRESH_EVERY * 2);
     });
@@ -287,7 +524,7 @@ describe("Pane previews", () => {
     // The Workspace shows: its Pane still says what it said, and its own read keeps that.
     const { result, rerender } = await renderHook(
       ({ told }: { told: string }) =>
-        usePanePreviews({ panePreviews }, "starting", ["x"], true, ["x"], told),
+        usePanePreviews({ panePreviews }, "starting", ["x"], true, SIZE, ["x"], told),
       { initialProps: { told: "Terminal" } },
     );
     expect(result.current.x).toEqual(none);
@@ -305,23 +542,25 @@ describe("Pane previews", () => {
   });
 
   it("lets a read ahead that answers late neither show its screen nor start the clock again", async () => {
-    const ended: PaneScreen = { session: "ended", columns: 0, rows: [] };
+    const ended = noScreen("ended");
     const getSnapshot = () => listing("late-ahead", ["x"]);
     const first = jest.fn<MachineClient["panePreviews"]>().mockResolvedValue({ x: ended });
-    await act(async () => readAhead({ panePreviews: first, getSnapshot }, "late-ahead", ["x"]));
+    await act(async () =>
+      readAhead({ panePreviews: first, getSnapshot }, "late-ahead", ["x"], SIZE),
+    );
     // The sheet reads the Workspace ahead again, before the Session starts again: it answers late.
-    let answerLate: (screens: Record<string, PaneScreen>) => void = () => {};
+    let answerLate: Answer = () => {};
     const slow = jest.fn<MachineClient["panePreviews"]>(
       () => new Promise((resolve) => (answerLate = resolve)),
     );
-    const late = readAhead({ panePreviews: slow, getSnapshot }, "late-ahead", ["x"]);
+    const late = readAhead({ panePreviews: slow, getSnapshot }, "late-ahead", ["x"], SIZE);
 
     // The Workspace shows, and its own reads find the Session live and empty.
     const panePreviews = jest.fn<MachineClient["panePreviews"]>().mockResolvedValue({
       x: screen(""),
     });
     const { result } = await renderHook(() =>
-      usePanePreviews({ panePreviews }, "late-ahead", ["x"], true),
+      usePanePreviews({ panePreviews }, "late-ahead", ["x"], true, SIZE),
     );
     await act(async () => {});
     expect(result.current.x).toEqual(ended);
@@ -352,23 +591,23 @@ describe("Pane previews", () => {
       .mockResolvedValueOnce({ x: screen("x0") })
       .mockImplementation(() => new Promise(() => {}));
     const getSnapshot = () => listing("closed", ["x"]);
-    await act(async () => readAhead({ panePreviews, getSnapshot }, "closed", ["x"]));
+    await act(async () => readAhead({ panePreviews, getSnapshot }, "closed", ["x"], SIZE));
     pruneScreens(next);
 
     const { result } = await renderHook(() =>
-      usePanePreviews({ panePreviews }, "closed", ["x"], true),
+      usePanePreviews({ panePreviews }, "closed", ["x"], true, SIZE),
     );
     expect(result.current).toEqual({});
   });
 
   it("keeps no screen read ahead that arrives after its Pane closed", async () => {
-    let answer: (screens: Record<string, PaneScreen>) => void = () => {};
+    let answer: Answer = () => {};
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews
       .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
       .mockImplementation(() => new Promise(() => {}));
     let snapshot = listing("late", ["x"]);
-    const read = readAhead({ panePreviews, getSnapshot: () => snapshot }, "late", ["x"]);
+    const read = readAhead({ panePreviews, getSnapshot: () => snapshot }, "late", ["x"], SIZE);
     snapshot = listing("late", ["y"]);
     pruneScreens(snapshot);
     await act(async () => {
@@ -377,7 +616,7 @@ describe("Pane previews", () => {
     });
 
     const { result } = await renderHook(() =>
-      usePanePreviews({ panePreviews }, "late", ["x"], true),
+      usePanePreviews({ panePreviews }, "late", ["x"], true, SIZE),
     );
     expect(result.current).toEqual({});
   });

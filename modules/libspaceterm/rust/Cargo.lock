@@ -1242,7 +1242,7 @@ checksum = "ea06cc588e43c632923a55450401b8f25e628131571d4e1baea1bdfdb2b5ed06"
 [[package]]
 name = "spaceterm-client"
 version = "0.0.0"
-source = "git+https://github.com/sadiksaifi/SpaceTerm?tag=libspaceterm%40v0.4.0#26e2d4ffad8cf587832f726d522e116cd732fdbe"
+source = "git+https://github.com/sadiksaifi/SpaceTerm?tag=libspaceterm%40v0.5.0#e29dbd1f19ab847454b74359c11a6d4ff0311df8"
 dependencies = [
  "async-channel",
  "base64",
@@ -1287,7 +1287,7 @@ dependencies = [
 [[package]]
 name = "spaceterm-protocol"
 version = "0.0.0"
-source = "git+https://github.com/sadiksaifi/SpaceTerm?tag=libspaceterm%40v0.4.0#26e2d4ffad8cf587832f726d522e116cd732fdbe"
+source = "git+https://github.com/sadiksaifi/SpaceTerm?tag=libspaceterm%40v0.5.0#e29dbd1f19ab847454b74359c11a6d4ff0311df8"
 dependencies = [
  "base64",
  "postcard",
@@ -1302,7 +1302,7 @@ dependencies = [
 [[package]]
 name = "spaceterm-terminal-client"
 version = "0.0.0"
-source = "git+https://github.com/sadiksaifi/SpaceTerm?tag=libspaceterm%40v0.4.0#26e2d4ffad8cf587832f726d522e116cd732fdbe"
+source = "git+https://github.com/sadiksaifi/SpaceTerm?tag=libspaceterm%40v0.5.0#e29dbd1f19ab847454b74359c11a6d4ff0311df8"
 dependencies = [
  "smol_str",
  "spaceterm-protocol",

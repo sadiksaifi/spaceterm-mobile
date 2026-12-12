@@ -35,6 +35,14 @@ public class EdgeSwipeModule: Module {
       Prop("name") { (view: EdgeSwipeTargetView, name: String?) in
         view.name = name
       }
+
+      Prop("anchor") { (view: EdgeSwipeTargetView, anchor: SwipeAnchor?) in
+        view.anchor = anchor.map { CGPoint(x: $0.x, y: $0.y) }
+      }
+
+      Prop("scale") { (view: EdgeSwipeTargetView, scale: Double?) in
+        view.scale = scale.map { max($0, 0.01) }
+      }
     }
   }
 }
@@ -43,6 +51,9 @@ public class EdgeSwipeModule: Module {
 class EdgeSwipeTargetView: ExpoView {
   private static let all = NSHashTable<EdgeSwipeTargetView>.weakObjects()
   var name: String?
+  /// How the page meets this target, as it shows now, over the swipe's own `anchor` and `scale`.
+  var anchor: CGPoint?
+  var scale: Double?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -52,6 +63,11 @@ class EdgeSwipeTargetView: ExpoView {
   /// The view named `name` that shows inside `host`.
   static func named(_ name: String, in host: UIView) -> EdgeSwipeTargetView? {
     all.allObjects.first { $0.name == name && $0.window != nil && $0.isDescendant(of: host) }
+  }
+
+  /// The view named `name` in `screen`, which may be out of the window, as a screen under is.
+  static func named(_ name: String, under screen: UIView) -> EdgeSwipeTargetView? {
+    all.allObjects.first { $0.name == name && $0.isDescendant(of: screen) }
   }
 }
 
@@ -145,14 +161,19 @@ private final class Flight: UIView {
 
   /// The page where a swipe that landed at `start` and has moved `moved` holds it, `grip` of the
   /// way from its own place: smaller the further right, with the point touched under the finger.
-  func hold(start: CGPoint, moved: CGPoint, grip: CGFloat) {
+  /// What the page shows in it is never drawn smaller than `least`, the size it lands at, and is
+  /// cut at its edges past that: landed, the page's text meets its target's at that size, and
+  /// one drawn smaller on the way would grow back into the target as it lands, over the target's
+  /// own text.
+  func hold(start: CGPoint, moved: CGPoint, grip: CGFloat, least: CGFloat) {
     let dx = max(0, moved.x)
     let scale = 1 - Look.shrink * min(1, size.width > 0 ? dx / size.width : 0)
     let held = 1 + (scale - 1) * grip
+    let drawn = 1 + (max(scale, least) - 1) * grip
     let x = (start.x + dx - start.x * scale) * grip
     let y = (start.y + moved.y - start.y * scale) * grip
     clip.frame = CGRect(x: x, y: y, width: size.width * held, height: size.height * held)
-    picture.transform = CGAffineTransform(scaleX: held, y: held)
+    picture.transform = CGAffineTransform(scaleX: drawn, y: drawn)
     shade.alpha = Look.dim * grip
   }
 
@@ -284,6 +305,10 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     var zoom: UIViewController.Transition?
     /// Once the finger has lifted, whether the screen goes.
     var leaves: Bool?
+    /// How the page meets its target, as the target showed when the swipe began: the page lands
+    /// so, and is never drawn smaller than that size on the way.
+    var fit: (anchor: CGPoint, scale: CGFloat)?
+    var least: CGFloat = 0
     /// What the picture of a screen that goes waits for before it goes too: to be on its
     /// target, and the pop to be over.
     var finishing = false
@@ -422,6 +447,10 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     let held = Hold(
       stack: stack, navigation: navigation, screen: screen, controller: controller, under: under,
       place: place, flight: flight, start: CGPoint(x: now.x - moved.x, y: now.y - moved.y))
+    if let target = self.target.flatMap({ EdgeSwipeTargetView.named($0, under: under) }) {
+      held.fit = (target.anchor ?? anchor, CGFloat(target.scale ?? scale))
+    }
+    held.least = min(1, 1 / (held.fit?.scale ?? CGFloat(scale)))
     hold = held
     Self.take(held)
     let link = CADisplayLink(target: Ticks(self), selector: #selector(Ticks.tick))
@@ -478,7 +507,8 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     let part = CGFloat(min(1, max(0, passed / Look.grip)))
     // Eases out: fast at first, as the finger is already ahead.
     let grip = 1 - (1 - part) * (1 - part) * (1 - part)
-    held.flight.hold(start: held.start, moved: pan.translation(in: self), grip: grip)
+    held.flight.hold(
+      start: held.start, moved: pan.translation(in: self), grip: grip, least: held.least)
     if part >= 1 { stopTicks() }
   }
 
@@ -500,6 +530,10 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
         Self.settle(held)
       }
       if let rect = rect, rect.width > 0, rect.height > 0, rect.intersects(flight.bounds) {
+        // As the target showed when the swipe began, which it shows until the page lands, or as
+        // it shows now if it was not there then.
+        let anchor = held.fit?.anchor ?? tile?.anchor ?? anchor
+        let scale = held.fit?.scale ?? tile?.scale.map { CGFloat($0) } ?? scale
         flight.land(on: rect, anchor: anchor, scale: scale, speed: speed, then: done)
       } else {
         flight.fade(then: done)

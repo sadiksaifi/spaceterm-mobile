@@ -19,7 +19,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { AppState, BackHandler } from "react-native";
+import { AppState, BackHandler, useWindowDimensions } from "react-native";
 
 import { listedRows, listEntries } from "@/features/home/groups";
 import { workspaceRows, type WorkspaceRow } from "@/features/home/model";
@@ -29,12 +29,15 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
 import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceAction } from "./entry";
+import { previewRoom } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
 import { workspaceView, type WorkspaceView } from "./model";
 import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
+import { previewSize } from "./snapshot";
+import { useTerminalFontSize } from "./terminal";
 import { readAhead, usePanePreviews, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
 import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
@@ -729,11 +732,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => subscription.remove();
   }, []);
 
+  // One size for every Pane, so a card shows as much as it can, a card wider or taller than the
+  // window included, and the zoom into its Pane as much as the page does.
+  const previews = previewSize(
+    previewRoom(useWindowDimensions(), tab?.panes ?? []),
+    useTerminalFontSize(),
+  );
   const screens = usePanePreviews(
     client,
     machineId,
     tab?.panes.map((pane) => pane.id) ?? [],
     connected && focused,
+    previews,
     workspace.tabs.flatMap((each) => each.panes.map((pane) => pane.id)),
     tab?.panes.map((pane) => `${pane.name}/${pane.revision ?? ""}`).join("\n"),
   );
@@ -824,7 +834,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       const panes = shownView(saved, other.workspace.tabs).tab?.panes.map((each) => each.id) ?? [];
       ahead.set(other.machineId, [...(ahead.get(other.machineId) ?? []), ...panes]);
     }
-    ahead.forEach((panes, machine) => void readAhead(client, machine, panes));
+    ahead.forEach((panes, machine) => void readAhead(client, machine, panes, previews));
   };
 
   const canSplit = (source: Pane) =>

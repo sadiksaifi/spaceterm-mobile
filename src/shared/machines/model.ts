@@ -85,22 +85,77 @@ export type Tab = {
  */
 export type PaneSession = "live" | "not-started" | "ended";
 
-/** A Pane's last screen, top-left first, cropped to what the Machine sends. */
+/**
+ * A Pane's last screen, top-left first, cropped to what the Machine sends. A Session that has not
+ * started or has ended has no screen: no rows, no stamp, no colors and every size 0.
+ */
 export type PaneScreen = {
   session: PaneSession;
-  /**
-   * The columns the Machine sent, at most the screen's: a run's background out to the last one
-   * reaches the screen's edge unless the screen is wider. 0 with no screen.
-   */
+  /** Names the screen, sent back so the Machine does not send it again unchanged. Opaque. */
+  stamp: string | null;
+  /** The columns and rows the Machine sent, at most those asked for and the Pane's own. */
   columns: number;
-  /** A row with no runs is blank. */
+  rowCount: number;
+  /**
+   * The Pane's own grid. A run's background out to the last column reaches the card's edge only
+   * when every column was sent.
+   */
+  sourceColumns: number;
+  sourceRows: number;
+  /** Up to the last row that shows something. A row with no runs is blank. */
   rows: readonly (readonly ScreenRun[])[];
+  colors: ScreenColors | null;
 };
 
+/** A Session not started or ended, which has no screen. */
+export function noScreen(session: Exclude<PaneSession, "live">): PaneScreen {
+  return {
+    session,
+    stamp: null,
+    columns: 0,
+    rowCount: 0,
+    sourceColumns: 0,
+    sourceRows: 0,
+    rows: [],
+    colors: null,
+  };
+}
+
 /**
- * A run's color: `#rrggbb`, or an index into the 256-color palette, whose first 16 entries the
- * Terminal Theme sets.
- * A Machine before work 1.7 sends only `#rrggbb`, resolved from its own palette.
+ * The colors of a Pane's Terminal Session, each `0xRRGGBB`. Those its program chose show over the
+ * Terminal Theme.
+ */
+export type ScreenColors = {
+  /** The program's reverse video, across the whole screen. */
+  reversed: boolean;
+  foreground: number;
+  background: number;
+  cursor: number;
+  cursorText: number;
+  /** All 256 palette entries. */
+  palette: readonly number[];
+  foregroundOverridden: boolean;
+  backgroundOverridden: boolean;
+  cursorOverridden: boolean;
+  /** The palette entries the program chose. */
+  paletteOverridden: readonly number[];
+};
+
+/** A Pane to read, with the stamp of the screen held of it, if any. */
+export type PreviewAsk = { pane: string; known: string | null };
+
+/** How many columns and rows of each Pane's screen a read asks for. */
+export type PreviewSize = { columns: number; rows: number };
+
+/**
+ * What a read found of a Pane: its screen; that the screen still has the stamp asked with; or no
+ * screen this time, as its Session was busy.
+ */
+export type PaneRead = PaneScreen | "unchanged" | "unavailable";
+
+/**
+ * A run's color: `#rrggbb`, or an index into the Session's 256-color palette, whose first 16
+ * entries the Terminal Theme sets unless its program chose them.
  */
 export type RunColor = string | number;
 
@@ -380,14 +435,15 @@ export type MachineClient = {
     asked: boolean,
   ) => Promise<CommandResult>;
   /**
-   * The last screens of `panes`, by Pane, for their cards. A Pane that shows nothing has no rows.
-   * A Pane whose screen did not arrive in time is left out, as is every Pane of a Machine that
-   * sends no previews.
+   * What a read of `size` of each Pane's screen in `asks` finds, by Pane, for their cards, the
+   * Panes read in the order asked. A Pane whose answer did not arrive in time is left out.
+   * `unsupported` from a Machine that sends no previews, whose cards show none.
    */
   panePreviews: (
     machineId: string,
-    panes: readonly string[],
-  ) => Promise<Readonly<Record<string, PaneScreen>>>;
+    asks: readonly PreviewAsk[],
+    size: PreviewSize,
+  ) => Promise<Readonly<Record<string, PaneRead>> | "unsupported">;
   /** The branches and rule New Worktree needs, or `null` when the Machine did not answer. */
   worktreeContext: (machineId: string, worktree: Worktree) => Promise<WorktreeContext | null>;
   /** Where the Machine's rule places a Worktree for `branch`, `null` when the rule gives none. */

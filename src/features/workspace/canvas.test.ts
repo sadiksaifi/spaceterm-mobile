@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import type { Pane, PaneSide } from "@/shared/machines/model";
 
-import { canvasLayout, entrance, reveal, visibleArea, type Rect } from "./canvas";
+import { canvasLayout, entrance, previewRoom, reveal, visibleArea, type Rect } from "./canvas";
 import { splitOf } from "./layout";
+import { previewSize } from "./snapshot";
 
 const pane = (id: string, source: string | null = null, side: PaneSide = "right"): Pane => ({
   id,
@@ -187,5 +188,30 @@ describe("reveal", () => {
       x: 65,
       y: 122,
     });
+  });
+});
+
+describe("previewRoom", () => {
+  const WINDOW = { width: 402, height: 874 };
+
+  it("is the window while every card fits in it", () => {
+    expect(previewRoom(WINDOW, [pane("a"), pane("b", "a", "right")])).toEqual(WINDOW);
+  });
+
+  it("takes in a card the canvas grows wider than the window", () => {
+    // Four tiles across under one, which spans them all.
+    const panes = [
+      pane("a"),
+      pane("b", "a", "down"),
+      pane("c", "b", "right"),
+      pane("d", "c", "right"),
+      pane("e", "d", "right"),
+    ];
+    const room = previewRoom(WINDOW, panes);
+
+    expect(room).toEqual({ width: 824, height: 874 });
+    expect(previewSize(room, 13).columns).toBeGreaterThan(previewSize(WINDOW, 13).columns);
+    // At 7.5 points, the columns read reach across the whole card.
+    expect(previewSize(room, 13).columns * 7.5 * 0.5).toBeGreaterThanOrEqual(824);
   });
 });

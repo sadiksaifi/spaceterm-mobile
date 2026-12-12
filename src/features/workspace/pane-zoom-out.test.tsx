@@ -3,7 +3,13 @@ import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { use, useEffect, type ReactNode, type Ref } from "react";
 
 import { MachinesProvider } from "@/shared/machines/client";
-import type { MachineClient, MachinesSnapshot, Pane, Tab } from "@/shared/machines/model";
+import {
+  noScreen,
+  type MachineClient,
+  type MachinesSnapshot,
+  type Pane,
+  type Tab,
+} from "@/shared/machines/model";
 
 import { SlideContext, type Slide } from "./content-slide";
 import PaneRoute from "./pane-route";
@@ -12,6 +18,7 @@ import CanvasScreen from "./screen";
 import { SavedViewsProvider } from "./saved-views";
 import { useWorkspace, WorkspaceProvider, type WorkspaceSession } from "./session";
 import { ContentSlideProvider, SlideStage } from "./slide-stage";
+import { cardZoom, largestZoom } from "./snapshot";
 
 // The Workspace's stack, with the Pane route of a split on top. The canvas under it, never shown,
 // places its tiles in the window only once the Pane route is popped.
@@ -138,9 +145,11 @@ jest.mock(
     ),
 );
 jest.mock("./components/ios/pane-snapshot", () => ({ PaneSnapshot: () => null }));
+const mockCell = { width: 7.8, height: 19 };
 jest.mock("./terminal", () => ({
   useTerminalColors: () => ({ background: "#fff" }),
   useTerminalFontSize: () => 13,
+  usePageCell: () => mockCell,
 }));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
@@ -242,9 +251,18 @@ function fakeClient(machineId: string, tabs: Tab[]) {
   return {
     getSnapshot: () => snapshot,
     subscribe: () => () => {},
-    panePreviews: jest.fn(async () => ({})),
+    // Each Pane's screen is 20 columns by 20 rows, small enough for a tile to draw it larger
+    // than its tile text: the page meets the tile at the tile's own size.
+    panePreviews: jest.fn(async (_machine: string, asks: readonly { pane: string }[]) =>
+      Object.fromEntries(
+        asks.map(({ pane }) => [pane, { ...noScreen("ended"), session: "live", ...GRID }]),
+      ),
+    ),
   } as unknown as MachineClient;
 }
+
+const GRID = { sourceColumns: 20, sourceRows: 20 };
+const CELL = { width: 7.8, height: 19 };
 
 /** The app's iOS canvas of the Workspace's selected Tab, with its tiles. */
 function Canvas() {
@@ -324,6 +342,11 @@ it.each(["right", "down"])(
     // The tile's snapshot, 100 points above its place in the window, as the stage's content is.
     expect(slide).toMatchObject({ kind: "shrink", tile: { x: 16, y: 120 } });
     expect(slide?.kind === "shrink" && slide.tile!.width).toBeGreaterThan(0);
+    // It lands at the size the tile draws its text, which is not the tile text's.
+    const drawn = slide?.kind === "shrink" ? slide.tile! : { width: 0, height: 0 };
+    const zoom = cardZoom(drawn, GRID, CELL, 13);
+    expect(zoom).not.toBeCloseTo(largestZoom(13));
+    expect(slide).toMatchObject({ fit: { scale: zoom } });
   },
 );
 

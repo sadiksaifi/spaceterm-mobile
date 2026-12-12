@@ -20,6 +20,8 @@ jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
   default: { getItemSync: () => null, setItem: async () => {} },
 }));
+// The Workspace reads its Panes' screens at the terminal's font size.
+jest.mock("../../terminal", () => ({ useTerminalFontSize: () => 13 }));
 // The canvas draws natively.
 jest.mock("../../screen", () => ({ __esModule: true, default: () => null }));
 jest.mock("../../pane-screen", () => ({ __esModule: true, default: () => null }));

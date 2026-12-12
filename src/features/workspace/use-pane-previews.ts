@@ -79,20 +79,16 @@ const NO_READS: Readonly<Record<string, PaneRead>> = {};
 const NOWHERE: ReadonlySet<string> = new Set();
 
 /**
- * The Panes whose cards a canvas last said are on screen, and whether it said so at the window's
- * size now, `window`: after the window changes size, it says again once it has measured itself.
+ * The Panes whose cards a canvas last said are on screen, `null` until it has said, and whether it
+ * said so at the window's size now, `window`: after the window changes size, it says again once it
+ * has measured itself.
  */
-export type OnScreen = { panes: ReadonlySet<string>; current: boolean; window: Size };
+export type OnScreen = { panes: ReadonlySet<string> | null; current: boolean; window: Size };
 
 const ANYWHERE: OnScreen = { panes: NOWHERE, current: true, window: { width: 0, height: 0 } };
 
-/** The same report, waited for at the same window size, or the same lack of one. */
-const sameSaid = (one: OnScreen | null, other: OnScreen | null) =>
-  one === null || other === null
-    ? one === other
-    : one.panes === other.panes &&
-      one.window.width === other.window.width &&
-      one.window.height === other.window.height;
+const sameSize = (one: Size, other: Size) =>
+  one.width === other.width && one.height === other.height;
 
 /**
  * The last screen read of each Pane, by Machine and Pane, above any one Workspace. Another
@@ -248,8 +244,9 @@ export async function readAhead(
 
 /**
  * The Panes whose cards the canvas of Tab `tab` says are on screen: `tell` is its `onShown`, and
- * `read` the `onScreen` of `usePanePreviews`, `null` until that canvas has said, and current while
- * the window it measured itself in is `window`. Kept out of state, so a scroll renders nothing.
+ * `read` the `onScreen` of `usePanePreviews`, its Panes `null` until that canvas has said, and
+ * current while the window it measured itself in is `window`. Kept out of state, so a scroll
+ * renders nothing.
  */
 export function useTilesShown(tab: string | null, window: Size) {
   const told = useRef<{ tab: string; window: Size; panes: ReadonlySet<string> } | null>(null);
@@ -257,11 +254,10 @@ export function useTilesShown(tab: string | null, window: Size) {
     tell: (panes: ReadonlySet<string>, measuredIn: Size) => {
       if (tab !== null) told.current = { tab, window: measuredIn, panes };
     },
-    read: (): OnScreen | null => {
+    read: (): OnScreen => {
       const now = told.current;
-      if (now === null || now.tab !== tab) return null;
-      const current = now.window.width === window.width && now.window.height === window.height;
-      return { panes: now.panes, current, window };
+      if (now === null || now.tab !== tab) return { panes: null, current: false, window };
+      return { panes: now.panes, current: sameSize(now.window, window), window };
     },
   };
 }
@@ -294,7 +290,7 @@ export function usePanePreviews(
   size: PreviewSize,
   listed: readonly string[] = panes,
   told = "",
-  onScreen: () => OnScreen | null = () => ANYWHERE,
+  onScreen: () => OnScreen = () => ANYWHERE,
 ): Screens {
   const [screens, setScreens] = useState<Screens>(NONE);
   const [inFront, setInFront] = useState(AppState.currentState !== "background");
@@ -345,18 +341,25 @@ export function usePanePreviews(
     // gave up waiting on at a window's size stays given up at that size, so the reads keep their
     // pace while nothing new is said, and wait again when the window changes size again.
     const busy = ids.length > REQUEST_PANES;
-    let gaveUp: { said: OnScreen | null } | undefined;
+    let gaveUp: OnScreen | undefined;
     const shown = async () => {
-      const until = Date.now() + SHOWN_WAIT;
-      const waits = () => {
+      // The wait is for the window's size now: one that changes size meanwhile starts it over.
+      let at = onScreenNow().window;
+      let until = Date.now() + SHOWN_WAIT;
+      while (!stopped) {
         const said = onScreenNow();
-        return said?.current !== true && !(gaveUp !== undefined && sameSaid(said, gaveUp.said));
-      };
-      while (!stopped && waits() && Date.now() < until) {
+        if (!sameSize(said.window, at)) {
+          at = said.window;
+          until = Date.now() + SHOWN_WAIT;
+        }
+        if (said.current) return;
+        if (gaveUp?.panes === said.panes && sameSize(gaveUp.window, at)) return;
+        if (Date.now() >= until) {
+          gaveUp = said;
+          return;
+        }
         await new Promise((resolve) => setTimeout(resolve, SHOWN_EVERY));
       }
-      const said = onScreenNow();
-      if (said?.current !== true) gaveUp = { said };
     };
     const next = () => {
       // A new read waits for the one under way, so switching Workspaces never stacks reads.
@@ -367,7 +370,7 @@ export function usePanePreviews(
         const others = [...warming.current, ...late.current].filter(
           (id) => !ids.includes(id) && listedIds.includes(id),
         );
-        const seen = onScreenNow()?.panes ?? NOWHERE;
+        const seen = onScreenNow().panes ?? NOWHERE;
         const { asks, held } = asking(
           [
             ids.filter((id) => seen.has(id)),

@@ -346,3 +346,44 @@ it("waits again for the cards on screen when the window changes size after a wai
     ...ids.filter((id) => !after.has(id)),
   ]);
 });
+
+it("starts the wait over when the window changes size while a read waits", async () => {
+  const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+  panePreviews.mockResolvedValue({});
+  const onShown = jest.fn<(panes: ReadonlySet<string>) => void>();
+  await act(async () => resize(402, 874));
+  await render(<Workspace client={{ panePreviews }} onShown={onShown} sized={false} />);
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  const layout = (height: number) =>
+    fireEvent(canvas, "layout", { nativeEvent: { layout: { x: 0, y: 0, width: 402, height } } });
+  await layout(874);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(100);
+  });
+  expect(panePreviews).toHaveBeenCalledTimes(1);
+
+  // The window grows, and the next read, due in FRESH_EVERY, waits most of its wait for the canvas.
+  await act(async () => resize(402, 1000));
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(FRESH_EVERY + SHOWN_WAIT - 100);
+  });
+  expect(panePreviews).toHaveBeenCalledTimes(1);
+
+  // It grows again before the canvas has said anything at either size: the read waits on for it.
+  await act(async () => resize(402, 1300));
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(200);
+  });
+  expect(panePreviews).toHaveBeenCalledTimes(1);
+
+  await layout(1300);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(100);
+  });
+  const after = onShown.mock.lastCall![0];
+  expect(panePreviews).toHaveBeenCalledTimes(2);
+  expect(panePreviews.mock.lastCall![1].map(({ pane }) => pane)).toEqual([
+    ...ids.filter((id) => after.has(id)),
+    ...ids.filter((id) => !after.has(id)),
+  ]);
+});

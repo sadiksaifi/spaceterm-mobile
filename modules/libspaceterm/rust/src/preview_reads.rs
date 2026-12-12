@@ -5,6 +5,7 @@ use spaceterm_client::DirectRouteId;
 use spaceterm_client::connection::link::{CoreLink, DiscardedReply};
 use spaceterm_client::protocol::ReplyBody;
 use spaceterm_client::protocol::preview::{self as protocol, Target};
+use spaceterm_client::protocol::version::{self, ProtocolVersion};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -19,7 +20,7 @@ type Read = Mutex<Option<DiscardedReply>>;
 
 impl PreviewReads {
     /// What the Machine at the other end of `link`, by `route`, finds of each of `asked`, by
-    /// `deadline`. Up to [`protocol::MAX_WINDOW_PANES`] go in each request, and each request waits
+    /// `deadline`, each asked for no more cells than the Machine sends: see [`fit`]. Up to [`protocol::MAX_WINDOW_PANES`] go in each request, and each request waits
     /// for its answer before the next. A request still unanswered at `deadline` stays held, its
     /// reply let go, and the Machine's next read waits for it to arrive before it sends anything,
     /// so the Machine never has two of this device's preview requests at once. The rest are not
@@ -42,6 +43,8 @@ impl PreviewReads {
             }
             Arc::clone(reads.entry(route).or_default())
         };
+        let cells = window_cells(link.work());
+        let asked: Vec<Target> = asked.iter().map(|target| fit(*target, cells)).collect();
         let mut unanswered = read.lock().unwrap_or_else(|e| e.into_inner());
         // The Machine answers an earlier request first, or the link ends. Its answer was dropped
         // as it arrived.
@@ -87,6 +90,36 @@ impl PreviewReads {
     }
 }
 
+/// The most cells of one Pane's window a Machine sends on a connection at `work`: SpaceTerm Core's
+/// `MAX_WINDOW_CELLS`, which grew with work 3.4 to cover a card on a 1,400 by 1,600 point window
+/// at a tile's text. It is the Core's policy, not the protocol's.
+fn window_cells(work: Option<ProtocolVersion>) -> usize {
+    if work.is_some_and(version::ended_causes) {
+        72 * 1024
+    } else {
+        32 * 1024
+    }
+}
+
+/// `target`, asking for at most `cells`. A Core keeps the columns of a larger window and drops its
+/// bottom rows, which would leave a tall card short; so a larger one asks for less both ways,
+/// keeping its shape, each a multiple of 8, as the app rounds them, and at least 8.
+fn fit(target: Target, cells: usize) -> Target {
+    let (columns, rows) = (f64::from(target.columns), f64::from(target.rows));
+    let asked = columns * rows;
+    let most = cells as f64;
+    if asked <= most {
+        return target;
+    }
+    let shrink = (most / asked).sqrt();
+    let within = |count: f64| (((count * shrink) / 8.0).floor() as u16 * 8).max(8);
+    Target {
+        columns: within(columns),
+        rows: within(rows),
+        ..target
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -100,7 +133,6 @@ pub(crate) mod tests {
         Anchor, Capture, PaneWindow, Stamp, Window, WindowState,
     };
     use spaceterm_client::protocol::screen::{Cells, Colors, Row, Run, StyleRef};
-    use spaceterm_client::protocol::version::{self, ProtocolVersion};
     use spaceterm_client::protocol::{
         ClientMessage, CoreMessage, Operation, RawFrame, Reply, RequestId,
     };
@@ -302,7 +334,7 @@ pub(crate) mod tests {
     fn a_reply_that_arrives_after_its_read_stopped_waiting_is_dropped_as_it_arrives() {
         let mut core = Core::new();
         let reads = PreviewReads::default();
-        let (columns, rows) = (400, 200);
+        let (columns, rows) = (320, 200);
         let asked = [Target {
             columns,
             rows,
@@ -439,6 +471,71 @@ pub(crate) mod tests {
             ),
             [ended(None)],
             "a work 3.3 Core says only that it ended"
+        );
+    }
+
+    /// A Machine on work 3.3 sends at most 32,768 cells of a Pane, and one on work 3.4 at most
+    /// 73,728: a read asks each for no more, keeping the window's shape, so no card loses rows.
+    #[test]
+    fn a_read_asks_for_no_more_cells_than_its_connection_s_core_sends() {
+        let asked_on = |work, columns, rows| {
+            let mut core = Core::at(work);
+            let target = Target {
+                columns,
+                rows,
+                ..target(1)
+            };
+            PreviewReads::default().read(MAC, paired, &core.link, &[target], soon());
+            let (_, sent) = core.requests().remove(0);
+            (sent[0].columns, sent[0].rows)
+        };
+        let work_3_3 = ProtocolVersion { major: 3, minor: 3 };
+        // A 1,280 by 1,600 point window at a tile's text.
+        assert_eq!(asked_on(work_3_3, 344, 184), (240, 128));
+        assert_eq!(asked_on(version::WORK, 344, 184), (344, 184));
+        // A 1,400 by 1,600 point one, all of which fits on work 3.4.
+        assert_eq!(asked_on(version::WORK, 376, 184), (376, 184));
+        // A 1,800 by 1,600 point one, which does not.
+        assert_eq!(asked_on(version::WORK, 480, 184), (432, 168));
+        // A phone's fits either way.
+        assert_eq!(asked_on(work_3_3, 112, 104), (112, 104));
+    }
+
+    /// A Core that answers before it records why a Session ended says why on a later read.
+    #[test]
+    fn a_cause_that_comes_on_a_later_read_of_one_connection_replaces_none() {
+        let mut core = Core::new();
+        let reads = PreviewReads::default();
+        let asked = [target(1)];
+        let link = core.link.clone();
+        let mut read = |state: WindowState| {
+            std::thread::scope(|scope| {
+                let read = scope.spawn(|| {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    reads.read(MAC, paired, &link, &asked, deadline)
+                });
+                let sent = core.next_requests();
+                core.answer_with(sent[0].0, &sent[0].1, &state);
+                read.join().unwrap()
+            })
+        };
+        let ended = |cause| PanePreview {
+            pane: hex(&[1; 32]),
+            read: PreviewRead::Ended { cause },
+        };
+        assert_eq!(
+            read(WindowState::EndedWithCause {
+                session: Some([9; 32]),
+                cause: None,
+            }),
+            [ended(None)]
+        );
+        assert_eq!(
+            read(WindowState::EndedWithCause {
+                session: Some([9; 32]),
+                cause: Some(SessionEnd::Exited { code: 1 }),
+            }),
+            [ended(Some(SessionEnded::Exited { code: 1 }))]
         );
     }
 

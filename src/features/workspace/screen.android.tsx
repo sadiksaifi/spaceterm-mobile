@@ -45,7 +45,7 @@ import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom } from "./snapshot";
 import { usePageCell, useTerminalColors, useTerminalFontSize } from "./terminal";
-import { text } from "./text";
+import { spokenSession, text } from "./text";
 
 /** The tile's metrics from the mockups. */
 const CORNER = 16;
@@ -186,9 +186,14 @@ function Tile({
                     picking !== null ? () => session.split(pane, picking) : () => onOpen(pane),
                   onLongClick: picking === null ? () => setHeld(true) : undefined,
                 }),
-                // TalkBack names the tile by its Pane; the snapshot is hidden from it, and the
-                // name under the tile is a sibling. Close keeps its own label.
-                semantics({ contentDescription: pane.name }),
+                // TalkBack names the tile by its Pane, then says what it shows in place of a
+                // screen; the snapshot is hidden from it, and the name under the tile is a
+                // sibling. Close keeps its own label.
+                semantics({
+                  contentDescription: [pane.name, spokenSession(session.screens[pane.id])]
+                    .filter((part) => part !== undefined)
+                    .join(", "),
+                }),
               ]}
             >
               <PaneSnapshot

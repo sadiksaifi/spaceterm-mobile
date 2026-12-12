@@ -1,7 +1,6 @@
 import { Box, Text } from "@expo/ui/jetpack-compose";
 import {
   align,
-  alpha,
   background,
   fillMaxSize,
   padding,
@@ -14,7 +13,14 @@ import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 import { useColors } from "@/shared/theme/colors";
 
-import { PAGE_TEXT_GAP, PAGE_TEXT_SIDE, largestZoom, STATE_TEXT, TILE_TEXT } from "../../snapshot";
+import {
+  PAGE_TEXT_GAP,
+  PAGE_TEXT_SIDE,
+  largestZoom,
+  STATE_TEXT,
+  stateColor,
+  TILE_TEXT,
+} from "../../snapshot";
 import { useTerminalFontSize } from "../../terminal";
 import { sessionText } from "../../text";
 
@@ -79,18 +85,14 @@ export function PaneSnapshot({
       )}
       {state !== null && (
         <Text
-          color={terminal.foreground}
+          color={stateColor(terminal)}
           style={{
             textAlign: "center",
             fontSize: (page ? fontSize : TILE_TEXT.size) * STATE_TEXT.scale,
           }}
-          modifiers={[
-            align("center"),
-            alpha(STATE_TEXT.opacity),
-            padding(TILE_TEXT.horizontal, 0, TILE_TEXT.horizontal, 0),
-          ]}
+          modifiers={[align("center"), padding(TILE_TEXT.horizontal, 0, TILE_TEXT.horizontal, 0)]}
         >
-          {state}
+          {state.join("\n")}
         </Text>
       )}
     </Box>

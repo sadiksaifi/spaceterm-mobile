@@ -699,7 +699,8 @@ impl Machines {
 
     /// A window `columns` by `rows` from the top-left of each Pane's screen in `targets`, on a
     /// connected Machine, for their cards: in the order asked, without a Pane asked twice or one
-    /// that is gone. Up to [`preview::MAX_WINDOW_PANES`] Panes go in each request, and each request
+    /// that is gone. A window of more cells than the Machine sends asks for less both ways, as its
+    /// connection's work version tells. Up to [`preview::MAX_WINDOW_PANES`] Panes go in each request, and each request
     /// waits for the answer before the next, so large screens never fill the connection's queue.
     /// That holds across reads too: one Machine's reads run one at a time, and a request the read
     /// stopped waiting for keeps the next read from sending until the Machine answers it. A Machine

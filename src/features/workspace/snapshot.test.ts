@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import type { ScreenRun } from "@/shared/machines/model";
 
+import { mix } from "@/shared/preferences/derived-colors";
+
 import {
   cardZoom,
+  contrast,
   largestZoom,
   PAGE_TEXT_SIDE,
-  PREVIEW_CELLS,
   previewSize,
+  stateColor,
   textBottom,
   TILE_TEXT,
 } from "./snapshot";
@@ -39,19 +42,10 @@ it("reads as much of every Pane as a tile or the page could show, in steps of 8"
   expect(previewSize({ width: 0, height: 0 }, 13)).toEqual({ columns: 8, rows: 8 });
 });
 
-it("reads all a tile shows of a Pane on a window up to 1,400 by 1,600 points", () => {
-  // 376 x 184 at a tile's text.
+it("asks for all a tile shows of a Pane on a large window, which libspaceterm fits to the Machine", () => {
+  // 376 x 184 at a tile's text: what a work 3.4 Machine sends.
   expect(previewSize({ width: 1400, height: 1600 }, 13)).toEqual({ columns: 376, rows: 184 });
-});
-
-it("reads no more of a Pane than the Core sends, keeping the window's shape", () => {
-  const tablet = { width: 1800, height: 1600 };
-  // 480 x 184 at a tile's text, which a Core would cut to 480 x 153.
-  const size = previewSize(tablet, 13);
-  expect(size.columns * size.rows).toBeLessThanOrEqual(PREVIEW_CELLS);
-  expect(size).toEqual({ columns: 432, rows: 168 });
-  expect((size.columns % 8) + (size.rows % 8)).toBe(0);
-  expect(size.columns / size.rows).toBeCloseTo(480 / 184, 1);
+  expect(previewSize({ width: 1800, height: 1600 }, 13)).toEqual({ columns: 480, rows: 184 });
 });
 
 describe("a tile's text", () => {
@@ -107,5 +101,28 @@ describe("a tile's text", () => {
   it("draws a Pane with no screen yet at a tile's text", () => {
     expect(cardZoom({ width: 180, height: 230 }, undefined, cell, 13)).toBe(13 / TILE_TEXT.size);
     expect(cardZoom({ width: 180, height: 230 }, pane(0, 0), cell, 13)).toBe(largestZoom(13));
+  });
+});
+
+describe("a Session state's color", () => {
+  it("fades the theme's text as far as it keeps 4.5:1 contrast", () => {
+    // SpaceTerm Light: 55% of #242424 over white would be about 3.6:1.
+    const light = { foreground: "#242424", background: "#ffffff" };
+    expect(contrast(stateColor(light), light.background)).toBeGreaterThanOrEqual(4.5);
+    expect(stateColor(light)).not.toBe(light.foreground);
+    // SpaceTerm Dark keeps 4.5:1 at the full fade.
+    const dark = { foreground: "#d8d8d8", background: "#000000" };
+    expect(stateColor(dark)).toBe(mix(dark.foreground, dark.background, 0.45));
+    expect(contrast(stateColor(dark), dark.background)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("keeps a theme's own text where that has less contrast", () => {
+    const dim = { foreground: "#777777", background: "#555555" };
+    expect(stateColor(dim)).toBe(dim.foreground);
+  });
+
+  it("measures contrast as WCAG does", () => {
+    expect(contrast("#000000", "#ffffff")).toBeCloseTo(21);
+    expect(contrast("#767676", "#ffffff")).toBeCloseTo(4.54, 2);
   });
 });

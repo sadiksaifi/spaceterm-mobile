@@ -128,24 +128,32 @@ export const text = {
 };
 
 /**
- * What a Pane with no screen says in its place: where its Terminal Session is, and what ended an
- * ended one where the Machine says, in the words of the Pane's page. A Session that is live has its
- * own screen, empty or not.
+ * What a Pane with no screen says in its place, a line each: where its Terminal Session is, and
+ * what ended an ended one where the Machine says, in the words of the Pane's page. A Session that
+ * is live has its own screen, empty or not.
  */
 export function sessionText({
   session,
   cause,
-}: Pick<PaneScreen, "session" | "cause">): string | null {
+}: Pick<PaneScreen, "session" | "cause">): string[] | null {
   switch (session) {
     case "not-started":
-      return cased("Terminal Session Not Started", "Terminal Session not started");
+      return [cased("Terminal Session Not Started", "Terminal Session not started")];
     case "ended": {
       const ended = cased("Terminal Session Ended", "Terminal Session ended");
-      return cause === undefined ? ended : `${ended}\n${causeText(cause)}`;
+      return cause === undefined ? [ended] : [ended, causeText(cause)];
     }
     case "live":
       return null;
   }
+}
+
+/**
+ * What a screen reader says of a Pane's tile after its name, whose snapshot it skips: the
+ * `sessionText` the tile shows, if any.
+ */
+export function spokenSession(screen: PaneScreen | undefined): string | undefined {
+  return screen?.colors === null ? sessionText(screen)?.join(". ") : undefined;
 }
 
 /**

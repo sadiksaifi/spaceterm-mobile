@@ -42,6 +42,8 @@ const panes = [
 const ids = panes.map(({ id }) => id);
 const tab: Tab = { id: "t", name: "t", panes };
 const SIZE = { columns: 112, rows: 104 };
+/** How long the tiles take to move to new places. */
+const MOVE = 320;
 
 function Workspace({ client }: { client: Pick<MachineClient, "panePreviews"> }) {
   const shown = useTilesShown(tab.id);
@@ -123,4 +125,29 @@ it("tells the cards on screen where the canvas is, not where a scroll to a new c
   });
   expect(onShown.mock.lastCall![0]).toContain("p40");
   expect(onShown.mock.lastCall![0]).not.toContain("p0");
+});
+
+it("keeps a card on screen told while the cards move to new places", async () => {
+  const onShown = jest.fn<(panes: ReadonlySet<string>) => void>();
+  const canvasOf = (shown: Tab) => (
+    <CanvasView tab={shown} renderTile={() => null} onEmpty={() => {}} onShown={onShown} />
+  );
+  const { rerender } = await render(canvasOf(tab));
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
+  });
+  const before = [...onShown.mock.lastCall![0]];
+
+  // A Pane split down from p0 pushes the cards under it down, as they move there over a while.
+  await rerender(canvasOf({ ...tab, panes: [...panes, pane("p40", "p0", "down")] }));
+  const moving = onShown.mock.lastCall![0];
+  for (const each of before) expect(moving).toContain(each);
+
+  await act(async () => {
+    jest.advanceTimersByTime(MOVE);
+  });
+  const moved = onShown.mock.lastCall![0];
+  expect(moved).toContain("p40");
+  expect(before.filter((each) => !moved.has(each))).not.toEqual([]);
 });

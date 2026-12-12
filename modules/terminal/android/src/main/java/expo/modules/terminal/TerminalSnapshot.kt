@@ -126,18 +126,27 @@ private class SnapshotDrawing(context: Context) {
     val pixel = { y: Int -> (y / scale).roundToInt() * scale }
     val rowTop = { row: Int -> pixel(top + (row.toDouble() * rowHeight).roundToInt()) }
     drawer.room = lines.indices.minOfOrNull { rowTop(it + 1) - rowTop(it) } ?: rowHeight
-    for ((row, line) in lines.withIndex()) {
-      val y = rowTop(row)
-      if (y >= bottom) break
-      drawer.height = rowTop(row + 1) - y
-      canvas.save()
-      canvas.translate(0f, y)
-      // The backgrounds, symbols and lines keep to the row's own pixels, as `drawer` draws them,
-      // while the text keeps the room it has on the page: a glyph that reaches near the bottom
-      // of a row of the text's height isn't cut on a row a pixel shorter.
-      canvas.clipRect(0f, 0f, drawer.right, max(drawer.height, rowHeight))
-      drawer.draw(line, canvas)
-      canvas.restore()
+    // Every row's backgrounds, then every row's text, so a glyph that reaches past a short row
+    // keeps its ink over the next row's background.
+    for (foreground in listOf(false, true)) {
+      for ((row, line) in lines.withIndex()) {
+        val y = rowTop(row)
+        if (y >= bottom) break
+        drawer.height = rowTop(row + 1) - y
+        canvas.save()
+        canvas.translate(0f, y)
+        if (foreground) {
+          // The symbols and lines keep to the row's own pixels, as `drawer` draws them, while the
+          // text keeps the room it has on the page: a glyph that reaches near the bottom of a row
+          // of the text's height isn't cut on a row a pixel shorter.
+          canvas.clipRect(0f, 0f, drawer.right, max(drawer.height, rowHeight))
+          drawer.drawForeground(line, canvas)
+        } else {
+          canvas.clipRect(0f, 0f, drawer.right, drawer.height)
+          drawer.drawBackgrounds(line, canvas)
+        }
+        canvas.restore()
+      }
     }
     canvas.restore()
     // The live terminal's fade into the top app bar, above its grid.

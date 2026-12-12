@@ -64,6 +64,16 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
    * as its turn comes.
    */
   fun draw(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
+    drawBackgrounds(line, canvas, images)
+    drawForeground(line, canvas, images)
+  }
+
+  /**
+   * Draws what goes under `line`'s text: its backgrounds and Find's matches, over the images under
+   * them. Lines drawn in two passes, each line's backgrounds before any line's text, let a glyph
+   * that reaches past its line keep its ink over the next line's background.
+   */
+  fun drawBackgrounds(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
     images?.invoke(ImageLayer.BELOW_BACKGROUND)
     // A program's full-width row colors the margins beside it too, out to the screen's sides, so
     // it looks edge to edge. Any other line keeps its margins.
@@ -81,6 +91,10 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
       fill.color = argb(found.color)
       canvas.drawRect(span(found.start.toInt(), found.len.toInt(), rect), fill)
     }
+  }
+
+  /** Draws `line`'s text, symbols and lines, with the images under and over the text. */
+  fun drawForeground(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
     images?.invoke(ImageLayer.BELOW_TEXT)
     drawLines(line, over = false, canvas)
     for (run in line.text) {

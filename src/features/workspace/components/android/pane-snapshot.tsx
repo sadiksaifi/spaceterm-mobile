@@ -1,4 +1,4 @@
-import { Box, Text } from "@expo/ui/jetpack-compose";
+import { Box, Column, Text } from "@expo/ui/jetpack-compose";
 import {
   align,
   background,
@@ -84,16 +84,35 @@ export function PaneSnapshot({
         />
       )}
       {state !== null && (
-        <Text
-          color={stateColor(terminal)}
-          style={{
-            textAlign: "center",
-            fontSize: (page ? fontSize : TILE_TEXT.size) * STATE_TEXT.scale,
-          }}
-          modifiers={[align("center"), padding(TILE_TEXT.horizontal, 0, TILE_TEXT.horizontal, 0)]}
+        <Column
+          horizontalAlignment="center"
+          modifiers={[
+            align("center"),
+            padding(
+              TILE_TEXT.horizontal,
+              TILE_TEXT.vertical,
+              TILE_TEXT.horizontal,
+              TILE_TEXT.vertical,
+            ),
+          ]}
         >
-          {state.join("\n")}
-        </Text>
+          {state.map((line, index) => (
+            <Text
+              key={index}
+              color={stateColor(terminal)}
+              style={{
+                textAlign: "center",
+                fontSize: (page ? fontSize : TILE_TEXT.size) * STATE_TEXT.scale,
+              }}
+              // The state's name stays whole, and what follows it ends in an ellipsis where the
+              // tile ends, as large text makes it run past a small one. TalkBack reads all of it
+              // from the tile.
+              overflow={index === 0 ? undefined : "ellipsis"}
+            >
+              {line}
+            </Text>
+          ))}
+        </Column>
       )}
     </Box>
   );

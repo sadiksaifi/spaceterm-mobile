@@ -387,3 +387,28 @@ it("starts the wait over when the window changes size while a read waits", async
     ...ids.filter((id) => !after.has(id)),
   ]);
 });
+
+it("keeps reading while the window changes size again and again before the canvas says", async () => {
+  const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+  panePreviews.mockResolvedValue({});
+  await act(async () => resize(402, 874));
+  await render(<Workspace client={{ panePreviews }} sized={false} />);
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
+  });
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(100);
+  });
+  expect(panePreviews).toHaveBeenCalledTimes(1);
+
+  // A divider dragged for a while: the window changes size every 100 ms, the cards' size stays,
+  // and the canvas says nothing at any of the sizes.
+  for (let step = 1; step <= 30; step += 1) {
+    await act(async () => resize(402, 874 + step * 10));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(100);
+    });
+  }
+  expect(panePreviews.mock.calls.length).toBeGreaterThanOrEqual(3);
+});

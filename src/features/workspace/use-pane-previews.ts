@@ -28,12 +28,17 @@ export const FRESH_FOR = 5000;
  */
 export const REQUEST_PANES = 32;
 /**
- * How long a Tab of more than `REQUEST_PANES` Panes waits for its canvas to say which cards are on
- * screen before its first read, which then asks for them first. A canvas that says nothing by then
- * has its Panes read in the Tab's order.
+ * How long a read in a Tab of more than `REQUEST_PANES` Panes waits for its canvas to say which
+ * cards are on screen at the window's size, which it then asks for first. A canvas that says
+ * nothing by then has its Panes read in the Tab's order.
  */
 export const SHOWN_WAIT = 500;
-/** How often the first read looks for the canvas's say while it waits. */
+/**
+ * The longest one read waits, however often the window changes size meanwhile, each change
+ * starting `SHOWN_WAIT` over, as while a split view's divider is dragged.
+ */
+export const SHOWN_MOST = 1000;
+/** How often a read looks for the canvas's say while it waits. */
 const SHOWN_EVERY = 50;
 
 /** Whether the Session of `screen` is live with no text on its screen yet. */
@@ -343,10 +348,13 @@ export function usePanePreviews(
     const busy = ids.length > REQUEST_PANES;
     let gaveUp: OnScreen | undefined;
     const shown = async () => {
-      // The wait is for the window's size now: one that changes size meanwhile starts it over.
+      // The wait is for the window's size now: one that changes size meanwhile starts it over, up to
+      // `SHOWN_MOST` in all. A read that waited that long gives up on nothing, so the next waits
+      // again at the size then.
       let at = onScreenNow().window;
       let until = Date.now() + SHOWN_WAIT;
-      while (!stopped) {
+      const most = Date.now() + SHOWN_MOST;
+      while (!stopped && Date.now() < most) {
         const said = onScreenNow();
         if (!sameSize(said.window, at)) {
           at = said.window;

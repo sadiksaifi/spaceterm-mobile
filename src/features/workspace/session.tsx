@@ -29,6 +29,7 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
 import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceAction } from "./entry";
+import { previewRoom } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
@@ -731,9 +732,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return () => subscription.remove();
   }, []);
 
-  // One size for every Pane, so a card shows as much as it can and the zoom into its Pane as much
-  // as the page does.
-  const previews = previewSize(useWindowDimensions(), useTerminalFontSize());
+  // One size for every Pane, so a card shows as much as it can, a card wider or taller than the
+  // window included, and the zoom into its Pane as much as the page does.
+  const previews = previewSize(
+    previewRoom(useWindowDimensions(), tab?.panes ?? []),
+    useTerminalFontSize(),
+  );
   const screens = usePanePreviews(
     client,
     machineId,

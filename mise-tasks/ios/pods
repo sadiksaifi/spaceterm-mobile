@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Install CocoaPods again when a local module's files or podspec changed since the last install"
+#MISE description="Install CocoaPods again when a local module's files or podspec, or the Pods project, changed since the last install"
 set -euo pipefail
 
 # The Pods project lists each pod's files by name, and `expo run:ios` installs CocoaPods again
@@ -9,15 +9,21 @@ set -euo pipefail
 # Without a Podfile, `expo run:ios` makes the project and installs CocoaPods itself.
 [[ -f ios/Podfile ]] || exit 0
 
+# The local modules' files and podspecs, and the Pods project they were installed into, as of the
+# last install here. A project that changed since, as when another branch installed its own,
+# installs again too.
 stamp=.expo/local-pods
-local=$(
-  find modules/*/ios -type f -not -path '*/generated/*' | LC_ALL=C sort
-  cat modules/*/ios/*.podspec
-)
-sum=$(shasum -a 256 <<<"$local" | cut -d' ' -f1)
+project=ios/Pods/Pods.xcodeproj/project.pbxproj
+fingerprint() {
+  {
+    find modules/*/ios -type f -not -path '*/generated/*' | LC_ALL=C sort
+    cat modules/*/ios/*.podspec
+    if [[ -f $project ]]; then cat "$project"; fi
+  } | shasum -a 256 | cut -d' ' -f1
+}
 
-[[ -d ios/Pods && -f $stamp && $(<"$stamp") == "$sum" ]] && exit 0
+[[ -f $stamp && $(<"$stamp") == "$(fingerprint)" ]] && exit 0
 
 (cd ios && pod install)
 mkdir -p .expo
-echo "$sum" >"$stamp"
+fingerprint >"$stamp"

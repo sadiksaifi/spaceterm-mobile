@@ -289,13 +289,7 @@ function Tile({
   );
   const body =
     picking !== null ? (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={pane.name}
-        accessibilityValue={spoken}
-        disabled={!splits}
-        onPress={() => session.split(pane, picking)}
-      >
+      <Pressable accessible={false} disabled={!splits} onPress={() => session.split(pane, picking)}>
         {snapshot}
         {splits && <SplitOverlay side={picking} width={tile.width} height={snapshotHeight} />}
       </Pressable>
@@ -304,9 +298,7 @@ function Tile({
         <Link.Trigger>
           <Link.AppleZoom alignmentRect={zoomAlignment(tile.width, snapshotHeight, header, zoom)}>
             <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={pane.name}
-              accessibilityValue={spoken}
+              accessible={false}
               style={styles.source}
               onPressIn={() => setTouch("down")}
               onPressOut={() => setTouch("up")}
@@ -337,7 +329,18 @@ function Tile({
   return (
     <View style={styles.fill}>
       {copy}
-      {body}
+      {/* VoiceOver finds no view inside the link's native views, which take no room, so the tile
+          speaks from a view of its size. Its double tap lands on the tile as a tap does. */}
+      <View
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={pane.name}
+        accessibilityValue={spoken}
+        accessibilityState={{ disabled: picking !== null && !splits }}
+        style={size}
+      >
+        {body}
+      </View>
       {picking === null && (
         <Host style={styles.close} ignoreSafeArea="all">
           <Button

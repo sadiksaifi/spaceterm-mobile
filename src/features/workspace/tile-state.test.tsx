@@ -106,7 +106,6 @@ jest.mock("@expo/ui", () => ({
 }));
 jest.mock("@expo/ui/swift-ui", () => {
   const { useEffect } = jest.requireActual<typeof import("react")>("react");
-  const passing = ({ children }: { children?: ReactNode }) => children ?? null;
   function MockZStack({
     children,
     modifiers = [],
@@ -127,7 +126,19 @@ jest.mock("@expo/ui/swift-ui", () => {
     }, [appear, disappear]);
     return children ?? null;
   }
-  return { Button: passing, Image: () => null, Text: () => null, ZStack: MockZStack };
+  // A SwiftUI button is its own element to VoiceOver, named by its label modifier.
+  function MockButton({ modifiers = [] }: { modifiers?: { accessibilityLabel?: string }[] }) {
+    const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
+    const label = modifiers.find((each) => each.accessibilityLabel !== undefined);
+    return (
+      <MockView
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={label?.accessibilityLabel}
+      />
+    );
+  }
+  return { Button: MockButton, Image: () => null, Text: () => null, ZStack: MockZStack };
 });
 jest.mock(
   "@expo/ui/swift-ui/modifiers",
@@ -135,6 +146,7 @@ jest.mock(
     new Proxy(
       {
         shapes: { circle: () => ({}) },
+        accessibilityLabel: (label: string) => ({ accessibilityLabel: label }),
         onAppear: (handler: () => void) => ({ onAppear: handler }),
         onDisappear: (handler: () => void) => ({ onDisappear: handler }),
       } as Record<string, unknown>,
@@ -263,19 +275,15 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-it("says on a tile what ended its Pane's Session, once the Machine says why", async () => {
+const live = { ...noScreen("ended"), session: "live" as const, sourceColumns: 20, sourceRows: 20 };
+
+/** The canvas of Panes `a1` and `a2`, laid out and shown, whose reads `reads` answers. */
+async function renderCanvas(reads: () => Readonly<Record<string, PaneScreen>>) {
   const machineId = `mac-${(machines += 1)}`;
   Object.assign(mockParams, { machineId, workspaceId: "w" });
-  const live = {
-    ...noScreen("ended"),
-    session: "live" as const,
-    sourceColumns: 20,
-    sourceRows: 20,
-  };
-  let ended = noScreen("ended");
   await render(
     <ContentSlideProvider>
-      <MachinesProvider client={fakeClient(machineId, () => ({ a1: live, a2: ended }))}>
+      <MachinesProvider client={fakeClient(machineId, reads)}>
         <SavedViewsProvider>
           <WorkspaceProvider>
             <SlideStage>
@@ -291,6 +299,11 @@ it("says on a tile what ended its Pane's Session, once the Machine says why", as
     nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 700 } },
   });
   await act(async () => jest.advanceTimersByTime(SHOWN_WAIT));
+}
+
+it("says on a tile what ended its Pane's Session, once the Machine says why", async () => {
+  let ended = noScreen("ended");
+  await renderCanvas(() => ({ a1: live, a2: ended }));
 
   // A Core that has not recorded why says only that it ended.
   const tile = () => screen.getByRole("button", { name: "a2" });
@@ -302,6 +315,32 @@ it("says on a tile what ended its Pane's Session, once the Machine says why", as
   ended = noScreen("ended", { kind: "exited", code: 1 });
   await act(async () => jest.advanceTimersByTime(PREVIEW_EVERY));
   expect(tile().props.accessibilityValue).toMatchObject({
+    text: "Terminal Session Ended. The shell exited with code 1.",
+  });
+});
+
+// The link's native views take no room, and VoiceOver reaches no view inside them, so the
+// element that speaks for the tile has to sit outside them, with the tile's size.
+it("gives VoiceOver each tile as one element of its size, with Close beside it", async () => {
+  const ended = noScreen("ended", { kind: "exited", code: 1 });
+  await renderCanvas(() => ({ a1: live, a2: ended }));
+
+  for (const name of ["a1", "a2"]) {
+    const tiles = screen.getAllByRole("button", { name });
+    expect(tiles).toHaveLength(1);
+    const [tile] = tiles;
+    expect(tile.props.accessible).toBe(true);
+    expect(tile.props.style).toMatchObject({
+      width: expect.any(Number),
+      height: expect.any(Number),
+    });
+    // Nothing inside the tile is an element of its own: the tile speaks for all of it.
+    expect(tile.queryAll((each) => each.props.accessible === true)).toHaveLength(0);
+    // Close is a separate element, beside the tile and not in it.
+    const close = screen.getByRole("button", { name: `Close Pane, ${name}` });
+    expect(tile.queryAll((each) => each === close)).toHaveLength(0);
+  }
+  expect(screen.getByRole("button", { name: "a2" }).props.accessibilityValue).toMatchObject({
     text: "Terminal Session Ended. The shell exited with code 1.",
   });
 });

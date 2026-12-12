@@ -120,11 +120,14 @@ private class SnapshotDrawing(context: Context) {
     val bottom = canvas.clipBounds.bottom * scale
     canvas.save()
     canvas.scale(1 / scale, 1 / scale)
+    // Each row starts and ends on one of the view's own pixels, where the next row starts. One on
+    // whole pixels of the page alone falls between the view's, and the background under it shows
+    // through the pixel two rows share, as a faint line between them.
+    val pixel = { y: Int -> (y / scale).roundToInt() * scale }
     for ((row, line) in lines.withIndex()) {
-      val start = (row.toDouble() * rowHeight).roundToInt()
-      val y = (top + start).toFloat()
+      val y = pixel(top + (row.toDouble() * rowHeight).roundToInt())
       if (y >= bottom) break
-      drawer.height = ((row + 1).toDouble() * rowHeight).roundToInt() - start.toFloat()
+      drawer.height = pixel(top + ((row + 1).toDouble() * rowHeight).roundToInt()) - y
       canvas.save()
       canvas.translate(0f, y)
       canvas.clipRect(0f, 0f, drawer.right, drawer.height)

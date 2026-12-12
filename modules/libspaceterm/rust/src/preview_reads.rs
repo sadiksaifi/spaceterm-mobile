@@ -330,22 +330,10 @@ pub(crate) mod tests {
         });
     }
 
-    #[test]
-    fn a_reply_that_arrives_after_its_read_stopped_waiting_is_dropped_as_it_arrives() {
-        let mut core = Core::new();
-        let reads = PreviewReads::default();
-        let (columns, rows) = (320, 200);
-        let asked = [Target {
-            columns,
-            rows,
-            ..target(1)
-        }];
-        reads.read(MAC, paired, &core.link, &asked, soon());
-        let (id, targets) = core.requests().remove(0);
-
-        // A whole screen of text, which this device would hold were the reply kept.
-        let text = usize::from(columns) * usize::from(rows);
-        let screen = WindowState::Live {
+    /// A live Session's screen `columns` by `rows`, every cell of it text, and row `n` starting
+    /// with `n`.
+    fn full_screen(columns: u16, rows: u16) -> WindowState {
+        WindowState::Live {
             session: [9; 32],
             capture: Capture::Screen(Window {
                 stamp: Stamp(1),
@@ -366,19 +354,93 @@ pub(crate) mod tests {
                 },
                 reversed: false,
                 rows: (0..rows)
-                    .map(|index| Row {
-                        index,
-                        wrapped: false,
-                        runs: vec![Run {
-                            style: StyleRef::Default,
-                            link: None,
-                            text: "x".repeat(usize::from(columns)),
-                            cells: Cells::Narrow,
-                        }],
+                    .map(|index| {
+                        let mut text = format!("{index:<8}");
+                        text.push_str(&"x".repeat(usize::from(columns) - text.len()));
+                        Row {
+                            index,
+                            wrapped: false,
+                            runs: vec![Run {
+                                style: StyleRef::Default,
+                                link: None,
+                                text,
+                                cells: Cells::Narrow,
+                            }],
+                        }
                     })
                     .collect(),
             }),
+        }
+    }
+
+    /// A Machine sends the whole window a read asked for, at its connection's budget, and the read
+    /// brings all of it: every column, and every row down to the last.
+    #[test]
+    fn a_read_brings_the_whole_window_the_machine_sends_at_either_budget() {
+        let whole = |work| {
+            let mut core = Core::at(work);
+            let reads = PreviewReads::default();
+            let asked = [Target {
+                columns: 376,
+                rows: 184,
+                ..target(1)
+            }];
+            let link = core.link.clone();
+            let found = std::thread::scope(|scope| {
+                let read = scope.spawn(|| {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    reads.read(MAC, paired, &link, &asked, deadline)
+                });
+                let (id, targets) = core.next_requests().remove(0);
+                let (columns, rows) = (targets[0].columns, targets[0].rows);
+                core.answer_with(id, &targets, &full_screen(columns, rows));
+                read.join().unwrap()
+            });
+            let [
+                PanePreview {
+                    read: PreviewRead::Screen { screen },
+                    ..
+                },
+            ] = &found[..]
+            else {
+                panic!("no screen: {found:?}");
+            };
+            let last = screen.rows.last().map(|runs| runs[0].text.clone());
+            (
+                screen.columns,
+                screen.row_count,
+                screen.rows.len(),
+                last.as_deref().map(|text| text[..8].trim_end().to_owned()),
+                last.map(|text| text.len()),
+            )
         };
+        let work_3_3 = ProtocolVersion { major: 3, minor: 3 };
+        assert_eq!(
+            whole(version::WORK),
+            (376, 184, 184, Some("183".to_owned()), Some(376))
+        );
+        assert_eq!(
+            whole(work_3_3),
+            (256, 120, 120, Some("119".to_owned()), Some(256))
+        );
+    }
+
+    #[test]
+    fn a_reply_that_arrives_after_its_read_stopped_waiting_is_dropped_as_it_arrives() {
+        let mut core = Core::new();
+        let reads = PreviewReads::default();
+        let (columns, rows) = (320, 200);
+        let asked = [Target {
+            columns,
+            rows,
+            ..target(1)
+        }];
+        reads.read(MAC, paired, &core.link, &asked, soon());
+        let (id, targets) = core.requests().remove(0);
+
+        // A whole screen of text, which this device would hold were the reply kept.
+        let text = usize::from(columns) * usize::from(rows);
+        let screen = full_screen(columns, rows);
         let frames = reply(id, &targets, &screen);
 
         let before = live::on_this_thread();

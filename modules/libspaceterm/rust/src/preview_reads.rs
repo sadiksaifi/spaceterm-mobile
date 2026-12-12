@@ -1,6 +1,7 @@
 //! Each Machine's Pane preview reads, one at a time, so a slow Core never has two preview
 //! requests from this device at once.
 use crate::previews::{self, PanePreview};
+use spaceterm_client::DirectRouteId;
 use spaceterm_client::connection::link::{CoreLink, PendingReply};
 use spaceterm_client::protocol::ReplyBody;
 use spaceterm_client::protocol::preview::{self as protocol, Target};
@@ -8,34 +9,38 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// The preview reads of each Machine, by its id.
+/// The preview reads of each paired Machine, by its route.
 #[derive(Default)]
-pub(crate) struct PreviewReads(Mutex<HashMap<String, Arc<Read>>>);
+pub(crate) struct PreviewReads(Mutex<HashMap<DirectRouteId, Arc<Read>>>);
 
 /// One Machine's reads, one at a time, with the request a read stopped waiting for while the
 /// Machine had yet to answer it.
 type Read = Mutex<Option<PendingReply>>;
 
 impl PreviewReads {
-    /// What the Machine `machine_id` at the other end of `link` finds of each of `asked`, by
+    /// What the Machine at the other end of `link`, by `route`, finds of each of `asked`, by
     /// `deadline`. Up to [`protocol::MAX_WINDOW_PANES`] go in each request, and each request waits
     /// for its answer before the next. A request still unanswered at `deadline` stays held, and
     /// the Machine's next read waits for its answer before it sends anything. The rest are not
-    /// sent.
+    /// sent. A route no longer `paired` reads nothing: a read that took the link before the route
+    /// went would otherwise send beside the request `let_go` let go of.
     pub(crate) fn read(
         &self,
-        machine_id: String,
+        route: DirectRouteId,
+        paired: impl Fn(&DirectRouteId) -> bool,
         link: &CoreLink,
         asked: &[Target],
         deadline: Instant,
     ) -> Vec<PanePreview> {
-        let read = Arc::clone(
-            self.0
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(machine_id)
-                .or_default(),
-        );
+        let read = {
+            // Checked with the reads held, so `let_go` comes either before, and this reads
+            // nothing, or after, and this waits for the request held.
+            let mut reads = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if !paired(&route) {
+                return Vec::new();
+            }
+            Arc::clone(reads.entry(route).or_default())
+        };
         let mut unanswered = read.lock().unwrap_or_else(|e| e.into_inner());
         // The Machine answers an earlier request first, or the link ends. Its answer is old, and
         // goes with the request here.
@@ -71,18 +76,18 @@ impl PreviewReads {
         found
     }
 
-    /// Lets go of what the reads of `unpaired`, and of every Machine no longer `known`, hold: a
-    /// request held for a later read keeps the link, and its reply once it arrives.
-    pub(crate) fn let_go(&self, unpaired: Option<&str>, known: impl Fn(&str) -> bool) {
+    /// Lets go of what the reads of `route` hold, once it is no longer paired: a request held for
+    /// a later read keeps the link, and its reply once it arrives.
+    pub(crate) fn let_go(&self, route: &DirectRouteId) {
         self.0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|each, _| Some(each.as_str()) != unpaired && known(each));
+            .remove(route);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::previews::PreviewRead;
     use crate::record_file::hex;
@@ -95,13 +100,13 @@ mod tests {
     use std::time::Duration;
 
     /// A Core at the other end of a link, which answers when told to.
-    struct Core {
-        link: CoreLink,
+    pub(crate) struct Core {
+        pub(crate) link: CoreLink,
         assembler: Assembler,
     }
 
     impl Core {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), Instant::now());
             link.select_work(version::WORK);
             Self {
@@ -111,7 +116,7 @@ mod tests {
         }
 
         /// The preview requests this device sent since the last call, as their ids and targets.
-        fn requests(&mut self) -> Vec<(RequestId, Vec<Target>)> {
+        pub(crate) fn requests(&mut self) -> Vec<(RequestId, Vec<Target>)> {
             let mut sent = Vec::new();
             while let Some((bytes, _)) = self.link.next_frame() {
                 let frame = RawFrame::parse(&bytes).unwrap();
@@ -158,7 +163,7 @@ mod tests {
         }
     }
 
-    fn target(pane: u8) -> Target {
+    pub(crate) fn target(pane: u8) -> Target {
         Target {
             pane: [pane; 32],
             anchor: Anchor::TopLeft,
@@ -168,10 +173,16 @@ mod tests {
         }
     }
 
-    const SHORT: Duration = Duration::from_millis(50);
+    pub(crate) const SHORT: Duration = Duration::from_millis(50);
 
-    fn soon() -> Instant {
+    pub(crate) fn soon() -> Instant {
         Instant::now() + SHORT
+    }
+
+    const MAC: DirectRouteId = [7; 32];
+
+    fn paired(_: &DirectRouteId) -> bool {
+        true
     }
 
     fn not_started(pane: u8) -> PanePreview {
@@ -187,11 +198,11 @@ mod tests {
         let reads = PreviewReads::default();
         let asked = [target(1)];
 
-        assert_eq!(reads.read("mac".into(), &core.link, &asked, soon()), []);
+        assert_eq!(reads.read(MAC, paired, &core.link, &asked, soon()), []);
         let first = core.requests();
         assert_eq!(first.len(), 1, "the first read sends its request");
 
-        assert_eq!(reads.read("mac".into(), &core.link, &asked, soon()), []);
+        assert_eq!(reads.read(MAC, paired, &core.link, &asked, soon()), []);
         assert_eq!(
             core.requests(),
             [],
@@ -202,7 +213,7 @@ mod tests {
         std::thread::scope(|scope| {
             let next = scope.spawn(|| {
                 let deadline = Instant::now() + Duration::from_secs(10);
-                reads.read("mac".into(), &link, &asked, deadline)
+                reads.read(MAC, paired, &link, &asked, deadline)
             });
             std::thread::sleep(SHORT);
             assert_eq!(core.requests(), [], "a read waits for the held request");
@@ -221,32 +232,34 @@ mod tests {
     }
 
     #[test]
-    fn unpairing_a_machine_lets_go_of_its_held_request_and_keeps_the_others() {
+    fn a_route_let_go_reads_again_at_once_while_another_waits_for_its_held_request() {
         let mut core = Core::new();
         let reads = PreviewReads::default();
         let asked = [target(1)];
-        for machine in ["unpaired", "kept"] {
-            reads.read(machine.into(), &core.link, &asked, soon());
+        let (gone, kept) = ([1; 32], [2; 32]);
+        for route in [gone, kept] {
+            reads.read(route, paired, &core.link, &asked, soon());
         }
         assert_eq!(core.requests().len(), 2);
 
-        reads.let_go(Some("unpaired"), |_| true);
+        reads.let_go(&gone);
 
-        reads.read("kept".into(), &core.link, &asked, soon());
+        reads.read(kept, paired, &core.link, &asked, soon());
         assert_eq!(
             core.requests(),
             [],
-            "the kept Machine's request is still held"
+            "the kept route's request is still held"
         );
-        reads.read("unpaired".into(), &core.link, &asked, soon());
+        reads.read(gone, paired, &core.link, &asked, soon());
         assert_eq!(core.requests().len(), 1, "the request it held is gone");
+    }
 
-        reads.let_go(None, |machine| machine != "kept");
-        reads.read("kept".into(), &core.link, &asked, soon());
-        assert_eq!(
-            core.requests().len(),
-            1,
-            "a Machine no longer known lets go of its request too"
-        );
+    #[test]
+    fn a_route_no_longer_paired_reads_nothing() {
+        let mut core = Core::new();
+        let reads = PreviewReads::default();
+        let asked = [target(1)];
+        assert_eq!(reads.read(MAC, |_| false, &core.link, &asked, soon()), []);
+        assert_eq!(core.requests(), []);
     }
 }

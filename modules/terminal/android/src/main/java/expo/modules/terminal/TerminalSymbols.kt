@@ -31,7 +31,7 @@ class TerminalSymbols(density: Float) {
   /**
    * Draws `text` filling `cell` if it is one such character, and says whether it was. Its shapes
    * are a whole number of pixels tall, so in a cell whose height is not, as a card's rows are, they
-   * keep to the cell's top and bottom, and the next row's shapes meet them there.
+   * are stretched to the cell's own height, to meet the next row's shapes at its bottom.
    */
   fun draw(text: String, cell: RectF, color: Int, canvas: Canvas): Boolean {
     // Longer text is never one, and is not asked of libspaceterm: a screen has a new run each time.
@@ -46,6 +46,7 @@ class TerminalSymbols(density: Float) {
       canvas.save()
       // Only above and below: a shape's sides may reach the next cell's, as a line across them.
       canvas.clipRect(left - width, top, left + width * 2, cell.bottom)
+      canvas.scale(1f, cell.height() / height, left, top)
     }
     for (drawn in shapes) {
       when (drawn) {

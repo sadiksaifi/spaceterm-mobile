@@ -18,6 +18,7 @@ import expo.modules.kotlin.views.FunctionalComposableScope
 import expo.modules.kotlin.views.OptimizedComposeProps
 import expo.modules.ui.ModifierList
 import expo.modules.ui.ModifierRegistry
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.DrawnScreen
@@ -125,7 +126,10 @@ private class SnapshotDrawing(context: Context) {
     // through the pixel two rows share, as a faint line between them.
     val pixel = { y: Int -> (y / scale).roundToInt() * scale }
     val rowTop = { row: Int -> pixel(top + (row.toDouble() * rowHeight).roundToInt()) }
-    drawer.room = lines.indices.minOfOrNull { rowTop(it + 1) - rowTop(it) } ?: rowHeight
+    // A row on the view's pixels is the text's height in them rounded down or up, so the shortest
+    // any can be comes of the text and the scale alone, and the lines under the text stay where
+    // they are as the screen's rows come and go.
+    drawer.room = floor(rowHeight / scale + 0.001f) * scale
     // Every row's backgrounds, then every row's text, so a glyph that reaches past a short row
     // keeps its ink over the next row's background.
     for (foreground in listOf(false, true)) {

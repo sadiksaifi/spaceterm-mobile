@@ -1,3 +1,5 @@
+import type { SessionEnded } from "@/modules/libspaceterm";
+
 export type ConnectionState =
   | "connected"
   | "reconnecting"
@@ -91,6 +93,8 @@ export type PaneSession = "live" | "not-started" | "ended";
  */
 export type PaneScreen = {
   session: PaneSession;
+  /** What ended an ended Session, where the Machine says. */
+  cause?: SessionEnded;
   /** Names the screen, sent back so the Machine does not send it again unchanged. Opaque. */
   stamp: string | null;
   /** The columns and rows the Machine sent, at most those asked for and the Pane's own. */
@@ -107,10 +111,11 @@ export type PaneScreen = {
   colors: ScreenColors | null;
 };
 
-/** A Session not started or ended, which has no screen. */
-export function noScreen(session: Exclude<PaneSession, "live">): PaneScreen {
+/** A Session not started or ended, for `cause` where the Machine says, which has no screen. */
+export function noScreen(session: Exclude<PaneSession, "live">, cause?: SessionEnded): PaneScreen {
   return {
     session,
+    ...(cause === undefined ? {} : { cause }),
     stamp: null,
     columns: 0,
     rowCount: 0,

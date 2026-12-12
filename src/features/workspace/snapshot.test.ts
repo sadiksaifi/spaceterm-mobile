@@ -39,14 +39,19 @@ it("reads as much of every Pane as a tile or the page could show, in steps of 8"
   expect(previewSize({ width: 0, height: 0 }, 13)).toEqual({ columns: 8, rows: 8 });
 });
 
+it("reads all a tile shows of a Pane on a window up to 1,400 by 1,600 points", () => {
+  // 376 x 184 at a tile's text.
+  expect(previewSize({ width: 1400, height: 1600 }, 13)).toEqual({ columns: 376, rows: 184 });
+});
+
 it("reads no more of a Pane than the Core sends, keeping the window's shape", () => {
-  const tablet = { width: 1280, height: 1600 };
-  // 344 x 184 at a tile's text, which a Core would cut to 344 x 95.
+  const tablet = { width: 1800, height: 1600 };
+  // 480 x 184 at a tile's text, which a Core would cut to 480 x 153.
   const size = previewSize(tablet, 13);
   expect(size.columns * size.rows).toBeLessThanOrEqual(PREVIEW_CELLS);
-  expect(size).toEqual({ columns: 240, rows: 128 });
+  expect(size).toEqual({ columns: 432, rows: 168 });
   expect((size.columns % 8) + (size.rows % 8)).toBe(0);
-  expect(size.columns / size.rows).toBeCloseTo(344 / 184, 1);
+  expect(size.columns / size.rows).toBeCloseTo(480 / 184, 1);
 });
 
 describe("a tile's text", () => {

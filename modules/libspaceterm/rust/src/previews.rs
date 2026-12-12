@@ -2,7 +2,7 @@
 //! without a channel.
 use crate::record_file::hex;
 use crate::terminal::draw::{Painter, TerminalLine};
-use crate::terminal::{TerminalStyle, Theme};
+use crate::terminal::{SessionEnded, TerminalStyle, Theme};
 use spaceterm_protocol::pane::Color;
 use spaceterm_protocol::protocol::preview::{Capture, PaneWindow, Stamp, Window, WindowState};
 use spaceterm_protocol::protocol::screen::{Cells, Colors, Row, Run, StyleRef, flags};
@@ -46,8 +46,9 @@ pub enum PreviewRead {
     Unavailable,
     /// No client has started its Terminal Session: the Machine starts one when a terminal attaches.
     NotStarted,
-    /// Its Terminal Session ended. The Machine never sends an ended Session's screen.
-    Ended,
+    /// Its Terminal Session ended, for `cause` where the Machine says. The Machine never sends an
+    /// ended Session's screen. One before work 3.4 never says why.
+    Ended { cause: Option<SessionEnded> },
 }
 
 /// A window onto a Pane's screen from its top-left, at most the size the read asked for.
@@ -200,7 +201,10 @@ pub(crate) fn previews(windows: Vec<PaneWindow>) -> Vec<PanePreview> {
                     Capture::Unavailable => PreviewRead::Unavailable,
                 },
                 WindowState::NotStarted => PreviewRead::NotStarted,
-                WindowState::Ended { .. } => PreviewRead::Ended,
+                WindowState::Ended { .. } => PreviewRead::Ended { cause: None },
+                WindowState::EndedWithCause { cause, .. } => PreviewRead::Ended {
+                    cause: cause.map(SessionEnded::from),
+                },
                 WindowState::Missing => return None,
             };
             Some(PanePreview {
@@ -487,6 +491,7 @@ fn draws_no_cell(run: &ScreenRun, reversed: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spaceterm_protocol::pane::SessionEnd;
     use spaceterm_protocol::protocol::screen::{Cells, Style};
 
     fn run(text: &str, style: StyleRef) -> Run {
@@ -690,9 +695,46 @@ mod tests {
             shown,
             vec![
                 preview(1, PreviewRead::NotStarted),
-                preview(2, PreviewRead::Ended),
+                preview(2, PreviewRead::Ended { cause: None }),
                 preview(3, PreviewRead::Unavailable),
                 preview(4, PreviewRead::Unchanged),
+            ]
+        );
+    }
+
+    /// A Machine at work 3.4 or later says why a Session ended, unless it did not see why. One
+    /// before it says only that it ended.
+    #[test]
+    fn an_ended_session_brings_its_cause_where_the_machine_says_one() {
+        let ended = |pane: u8, cause| PaneWindow {
+            pane: [pane; 32],
+            state: WindowState::EndedWithCause {
+                session: Some([9; 32]),
+                cause,
+            },
+        };
+        let shown = previews(vec![
+            ended(1, Some(SessionEnd::Exited { code: 1 })),
+            ended(2, Some(SessionEnd::Signaled)),
+            ended(3, Some(SessionEnd::EndAllSessions)),
+            ended(4, None),
+            PaneWindow {
+                pane: [5; 32],
+                state: WindowState::Ended { session: None },
+            },
+        ]);
+        let ended = |pane: u8, cause| PanePreview {
+            pane: hex(&[pane; 32]),
+            read: PreviewRead::Ended { cause },
+        };
+        assert_eq!(
+            shown,
+            vec![
+                ended(1, Some(SessionEnded::Exited { code: 1 })),
+                ended(2, Some(SessionEnded::Signaled)),
+                ended(3, Some(SessionEnded::EndAllSessions)),
+                ended(4, None),
+                ended(5, None),
             ]
         );
     }

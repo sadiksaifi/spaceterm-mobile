@@ -2,6 +2,10 @@ import { requireNativeView } from "expo";
 import type { Ref } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
+import type { SessionEnded } from "@/modules/libspaceterm";
+
+export type { SessionEnded };
+
 /** The Terminal Theme, as `#rrggbb`: the 8 normal, bright and faint ANSI colors among them. */
 export type TerminalColors = {
   background: string;
@@ -13,12 +17,6 @@ export type TerminalColors = {
   dimForeground: string;
   brightForeground: string;
 };
-
-/** What ended a Pane's Terminal Session, in the bounded facts the Machine sends. */
-export type SessionEnded =
-  | { kind: "exited"; code: number }
-  | { kind: "signaled" }
-  | { kind: "end-all-sessions" };
 
 /** Where the Pane's Terminal Session is, as the terminal last found it. */
 export type TerminalState =

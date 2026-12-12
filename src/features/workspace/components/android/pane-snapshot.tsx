@@ -47,7 +47,7 @@ export function PaneSnapshot({
   const rows = screen?.rows ?? [];
   // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
   // started has neither.
-  const state = screen !== undefined && screen.colors === null ? sessionText(screen.session) : null;
+  const state = screen !== undefined && screen.colors === null ? sessionText(screen) : null;
   return (
     <Box
       modifiers={[

@@ -45,10 +45,12 @@ export function previewSize(window: Size, fontSize: number): PreviewSize {
 
 /**
  * The most cells of one Pane SpaceTerm Core sends today, `MAX_WINDOW_CELLS` in
- * https://github.com/sadiksaifi/SpaceTerm/blob/e29dbd1f19ab847454b74359c11a6d4ff0311df8/src/runtime/core_host/preview.rs#L23-L24.
- * It is the Core's policy, not the protocol's, and may change.
+ * https://github.com/sadiksaifi/SpaceTerm/blob/958baaf49a8a1f2b80fc6a3903a5d9997d6560e8/src/runtime/core_host/preview.rs#L24-L26:
+ * a 1,400 by 1,600 point window at a tile's text. It is the Core's policy, not the protocol's, and
+ * may change. A Core before work 3.4 sends at most 32,768, and cuts rows from the bottom of
+ * a larger window asked for.
  */
-export const PREVIEW_CELLS = 32 * 1024;
+export const PREVIEW_CELLS = 72 * 1024;
 
 /** A cell of the live terminal on the page, in points, as the native view measures its font. */
 export type Cell = { width: number; height: number };

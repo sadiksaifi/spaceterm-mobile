@@ -808,6 +808,7 @@ describe("Pane previews through libspaceterm", () => {
       { pane: "b", read: "unchanged" },
       { pane: "c", read: "unavailable" },
       { pane: "d", read: "ended" },
+      { pane: "e", read: "ended", cause: { kind: "exited", code: 1 } },
     ]);
     const client = createNativeClient(native);
 
@@ -823,7 +824,11 @@ describe("Pane previews through libspaceterm", () => {
       b: "unchanged",
       c: "unavailable",
       d: expect.objectContaining({ session: "ended", stamp: null, rows: [] }),
+      e: expect.objectContaining({ session: "ended", cause: { kind: "exited", code: 1 } }),
     });
+    expect(read).not.toBe("unsupported");
+    // A Machine before work 3.4, or one that did not see why, gives no cause.
+    expect(read !== "unsupported" && read.d).not.toHaveProperty("cause");
 
     // A Machine on an older SpaceTerm sends none.
     vi.mocked(native.panePreviewWindows).mockResolvedValue(null);

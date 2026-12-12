@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { SessionEnded } from "@/modules/libspaceterm";
 import type { Pane, Tab } from "@/shared/machines/model";
 
-import { closeAlertText, sessionText } from "./text";
+import { closeAlertText, coverText, sessionText } from "./text";
 
 function pane(id: string, name: string): Pane {
   return { id, name, source: null, side: "right", running: true };
@@ -21,15 +22,33 @@ describe("sessionText", () => {
   });
 
   it("says where a Terminal Session with no screen is, and nothing for a live one", () => {
-    expect(sessionText("not-started")).toBe("Terminal Session not started");
-    expect(sessionText("ended")).toBe("Terminal Session ended");
-    expect(sessionText("live")).toBeNull();
+    expect(sessionText({ session: "not-started" })).toBe("Terminal Session not started");
+    expect(sessionText({ session: "ended" })).toBe("Terminal Session ended");
+    expect(sessionText({ session: "live" })).toBeNull();
+  });
+
+  it("says what ended a Terminal Session where the Machine says, as the Pane's page does", () => {
+    const ended = (cause: SessionEnded) => {
+      const page = coverText({ kind: "ended", cause, starting: false }, null);
+      expect(sessionText({ session: "ended", cause })).toBe(`${page.title}\n${page.body}`);
+      return sessionText({ session: "ended", cause });
+    };
+    expect(ended({ kind: "exited", code: 1 })).toBe(
+      "Terminal Session ended\nThe shell exited with code 1.",
+    );
+    expect(ended({ kind: "signaled" })).toBe("Terminal Session ended\nA signal ended the shell.");
+    expect(ended({ kind: "end-all-sessions" })).toBe(
+      "Terminal Session ended\nEnd All Sessions ended this Pane’s Terminal Session and cleared its output.",
+    );
   });
 
   it("uses title case on iOS", () => {
     vi.stubEnv("EXPO_OS", "ios");
-    expect(sessionText("not-started")).toBe("Terminal Session Not Started");
-    expect(sessionText("ended")).toBe("Terminal Session Ended");
+    expect(sessionText({ session: "not-started" })).toBe("Terminal Session Not Started");
+    expect(sessionText({ session: "ended" })).toBe("Terminal Session Ended");
+    expect(sessionText({ session: "ended", cause: { kind: "exited", code: 1 } })).toBe(
+      "Terminal Session Ended\nThe shell exited with code 1.",
+    );
   });
 });
 

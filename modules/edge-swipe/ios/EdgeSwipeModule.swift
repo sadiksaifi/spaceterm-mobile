@@ -305,7 +305,9 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     var zoom: UIViewController.Transition?
     /// Once the finger has lifted, whether the screen goes.
     var leaves: Bool?
-    /// The size the page lands at on its target, which it is never drawn smaller than.
+    /// How the page meets its target, as the target showed when the swipe began: the page lands
+    /// so, and is never drawn smaller than that size on the way.
+    var fit: (anchor: CGPoint, scale: CGFloat)?
     var least: CGFloat = 0
     /// What the picture of a screen that goes waits for before it goes too: to be on its
     /// target, and the pop to be over.
@@ -445,8 +447,10 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     let held = Hold(
       stack: stack, navigation: navigation, screen: screen, controller: controller, under: under,
       place: place, flight: flight, start: CGPoint(x: now.x - moved.x, y: now.y - moved.y))
-    let target = self.target.flatMap { EdgeSwipeTargetView.named($0, under: under) }
-    held.least = min(1, 1 / CGFloat(target?.scale ?? scale))
+    if let target = self.target.flatMap({ EdgeSwipeTargetView.named($0, under: under) }) {
+      held.fit = (target.anchor ?? anchor, CGFloat(target.scale ?? scale))
+    }
+    held.least = min(1, 1 / (held.fit?.scale ?? CGFloat(scale)))
     hold = held
     Self.take(held)
     let link = CADisplayLink(target: Ticks(self), selector: #selector(Ticks.tick))
@@ -526,9 +530,10 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
         Self.settle(held)
       }
       if let rect = rect, rect.width > 0, rect.height > 0, rect.intersects(flight.bounds) {
-        // Read with the target's place, so the page meets the target as it is drawn now.
-        let anchor = tile?.anchor ?? anchor
-        let scale = tile?.scale.map { CGFloat($0) } ?? scale
+        // As the target showed when the swipe began, which it shows until the page lands, or as
+        // it shows now if it was not there then.
+        let anchor = held.fit?.anchor ?? tile?.anchor ?? anchor
+        let scale = held.fit?.scale ?? tile?.scale.map { CGFloat($0) } ?? scale
         flight.land(on: rect, anchor: anchor, scale: scale, speed: speed, then: done)
       } else {
         flight.fade(then: done)

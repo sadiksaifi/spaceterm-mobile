@@ -30,7 +30,7 @@ import { CANVAS } from "./canvas";
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
 import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
-import { useTileDrawn, useZoomTarget } from "./content-slide";
+import { useHeldWhile, useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
@@ -246,8 +246,14 @@ function Tile({
     return () => clearTimeout(timer);
   }, [touch]);
   const size = { width: tile.width, height: snapshotHeight };
-  // The Pane's text covers the tile, as large as it goes: see `cardZoom`.
-  const zoom = cardZoom(size, session.screens[pane.id], usePageCell(fontSize), fontSize);
+  // The Pane's text covers the tile, as large as it goes: see `cardZoom`. One size from the start
+  // of a zoom or swipe through its landing, for the tile and the page that meets it.
+  const shown = session.screens[pane.id];
+  const zoom = useHeldWhile(
+    cardZoom(size, shown, usePageCell(fontSize), fontSize),
+    zooming || session.swiping,
+    shown !== undefined && shown.sourceColumns > 0 && shown.sourceRows > 0,
+  );
   // The page meets the tile at the tile's text: its corner under the header, `zoom` times larger.
   const fit = { anchor: pageCorner(header, TILE_TEXT, zoom), scale: zoom };
   // A Pane screen that came in another way than from this tile zooms out into it all the same,

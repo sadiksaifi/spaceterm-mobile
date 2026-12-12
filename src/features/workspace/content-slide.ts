@@ -4,6 +4,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useState,
   type ComponentRef,
   type RefObject,
 } from "react";
@@ -176,6 +177,20 @@ export function useContentSlide(): ContentSlide {
 /** Whether the content is moving now, over a picture of what showed. */
 export function useSliding(): boolean {
   return (use(SlideContext).stage?.slide ?? null) !== null;
+}
+
+/**
+ * `value`, or while `held`, the value it had as it began to be held, once that was `ready`: a
+ * hold that begins on a value not ready takes the first ready one. A tile holds its text's size
+ * while its Pane's screen zooms in, is on top, and zooms or is swiped back out: a preview that
+ * arrives meanwhile would draw the tile at another size than the page meets it at. Until its
+ * first screen, a tile has no size of its own to hold.
+ */
+export function useHeldWhile<T>(value: T, held: boolean, ready = true): T {
+  const [kept, setKept] = useState({ value, ready });
+  const takes = !held || !kept.ready;
+  if (takes && (!Object.is(kept.value, value) || kept.ready !== ready)) setKept({ value, ready });
+  return held && kept.ready ? kept.value : value;
 }
 
 /**

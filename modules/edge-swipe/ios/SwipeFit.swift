@@ -17,6 +17,17 @@ struct SwipeFit: Equatable {
     self.init(anchor: anchor ?? fallback.anchor, scale: scale.map { CGFloat($0) } ?? fallback.scale)
   }
 
+  /// The fit a swipe lands at: the one its target showed as the swipe `began`, which holds until
+  /// the page lands, or, for a target that was not there then, the one it shows `now`. Each part a
+  /// target does not say is the swipe's `own`, as is all of it with no target.
+  static func landing(
+    began: SwipeFit?, now target: (anchor: CGPoint?, scale: Double?)?, own: SwipeFit
+  ) -> SwipeFit {
+    if let began = began { return began }
+    guard let target = target else { return own }
+    return SwipeFit(anchor: target.anchor, scale: target.scale, or: own)
+  }
+
   /// The page's picture landed on the tile: its top-left corner from the tile's, and its size. The
   /// point at `anchor` lands on the tile's corner, with the text at the tile's own size.
   var landed: (corner: CGPoint, size: CGFloat) {

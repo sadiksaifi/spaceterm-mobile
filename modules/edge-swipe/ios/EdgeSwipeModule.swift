@@ -438,7 +438,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     held.fit = self.target.flatMap { EdgeSwipeTargetView.named($0, under: under) }.map {
       SwipeFit(anchor: $0.anchor, scale: $0.scale, or: own)
     }
-    held.least = (held.fit ?? own).least
+    held.least = SwipeFit.landing(began: held.fit, now: nil, own: own).least
     hold = held
     Self.take(held)
     let link = CADisplayLink(target: Ticks(self), selector: #selector(Ticks.tick))
@@ -518,10 +518,11 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
         Self.settle(held)
       }
       if let rect = rect, rect.width > 0, rect.height > 0, rect.intersects(flight.bounds) {
-        // As the target showed when the swipe began, which it shows until the page lands, or as
-        // it shows now if it was not there then.
-        let fit = held.fit ?? SwipeFit(anchor: tile?.anchor, scale: tile?.scale, or: own)
-        flight.land(on: rect, fit: fit, speed: speed, then: done)
+        // See `SwipeFit.landing`.
+        let now = tile.map { (anchor: $0.anchor, scale: $0.scale) }
+        flight.land(
+          on: rect, fit: SwipeFit.landing(began: held.fit, now: now, own: own), speed: speed,
+          then: done)
       } else {
         flight.fade(then: done)
       }

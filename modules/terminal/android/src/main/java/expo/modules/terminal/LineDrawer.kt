@@ -32,6 +32,10 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   var columns = 0
   /** The line's right edge: the view's side. */
   var right = 0f
+  /**
+   * The line's height, which its background fills. A card's rows can be a pixel taller or shorter
+   * than the text's height, which the lines under and over the text keep to: see `underline`.
+   */
   var height = metrics.height
   /** The text's baseline from the line's top. */
   var baseline = metrics.baseline
@@ -96,6 +100,12 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   /** The thickness of an underline or a strikethrough. */
   val thickness: Float get() = max(1f, (metrics.height / 16).roundToInt().toFloat())
 
+  /**
+   * Where an underline's top is: low enough to clear the text, with room for a double or curly
+   * underline under it in a row of the text's height. It keeps to the text, wherever the row ends.
+   */
+  val underline: Float get() = min(baseline + thickness, metrics.height - thickness * 3)
+
   /** Where column `column` starts. */
   fun x(column: Int): Float = left + column * metrics.width
 
@@ -116,8 +126,7 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   /** The line's underlines, its links' among them, and overlines, or with `over` its strikethroughs. */
   private fun drawLines(line: TerminalLine, over: Boolean, canvas: Canvas) {
     val thickness = thickness
-    // Low enough to clear the text, with room for a double or curly underline in the row.
-    val underline = min(baseline + thickness, height - thickness * 3)
+    val underline = underline
     for (drawn in if (over) line.lines else line.lines + line.links) {
       if ((drawn.kind == LineKind.STRIKETHROUGH) != over || !shows(drawn.blinking)) continue
       val cells = span(drawn.start.toInt(), drawn.len.toInt(), RectF())

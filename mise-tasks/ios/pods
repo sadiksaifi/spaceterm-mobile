@@ -24,6 +24,20 @@ fingerprint() {
 
 [[ -f $stamp && $(<"$stamp") == "$(fingerprint)" ]] && exit 0
 
-(cd ios && pod install)
+# Through Expo's installer, as `expo run:ios` would, so its recoveries apply, such as installing
+# again with --repo-update when the specs cache is stale.
+node - <<'JS'
+const path = require("path");
+const from = (name, dir) => require.resolve(name, { paths: [dir] });
+const expo = path.dirname(from("expo/package.json", process.cwd()));
+const cli = path.dirname(from("@expo/cli/package.json", expo));
+const { CocoaPodsPackageManager } = require(from("@expo/package-manager", cli));
+new CocoaPodsPackageManager({ cwd: path.resolve("ios"), silent: false })
+  .installAsync()
+  .catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+  });
+JS
 mkdir -p .expo
 fingerprint >"$stamp"

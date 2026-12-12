@@ -32,11 +32,13 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   var columns = 0
   /** The line's right edge: the view's side. */
   var right = 0f
-  /**
-   * The line's height, which its background fills. A card's rows can be a pixel taller or shorter
-   * than the text's height, which the lines under and over the text keep to: see `underline`.
-   */
+  /** The line's height, which its background fills. */
   var height = metrics.height
+  /**
+   * The height every line drawn with this one has at least, which the lines under the text fit
+   * in: see `underline`. A card's lines are a pixel taller or shorter than the text's height.
+   */
+  var room = metrics.height
   /** The text's baseline from the line's top. */
   var baseline = metrics.baseline
   /** Whether blinking text and lines show: in the first half of each blink, or when nothing blinks. */
@@ -102,9 +104,10 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
 
   /**
    * Where an underline's top is: low enough to clear the text, with room for a double or curly
-   * underline under it in a row of the text's height. It keeps to the text, wherever the row ends.
+   * underline under it in the shortest line, `room`. So it keeps the same place under the text
+   * on every line, and none cuts it short.
    */
-  val underline: Float get() = min(baseline + thickness, metrics.height - thickness * 3)
+  val underline: Float get() = min(baseline + thickness, room - thickness * 3)
 
   /** Where column `column` starts. */
   fun x(column: Int): Float = left + column * metrics.width

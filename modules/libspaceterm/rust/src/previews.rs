@@ -283,7 +283,7 @@ fn rows(screen: &Window) -> Vec<Vec<ScreenRun>> {
     let mut rows = Vec::new();
     for row in &screen.rows {
         rows.resize_with(usize::from(row.index), Vec::new);
-        rows.push(runs(row));
+        rows.push(runs(row, screen.reversed));
     }
     while rows.last().is_some_and(Vec::is_empty) {
         rows.pop();
@@ -291,8 +291,9 @@ fn rows(screen: &Window) -> Vec<Vec<ScreenRun>> {
     rows
 }
 
-/// The row's runs, alike neighbors merged and the blank end dropped.
-fn runs(row: &Row) -> Vec<ScreenRun> {
+/// The row's runs, alike neighbors merged and the blank end dropped, on a screen in reverse
+/// video or not.
+fn runs(row: &Row, reversed: bool) -> Vec<ScreenRun> {
     let mut runs: Vec<ScreenRun> = Vec::new();
     for run in &row.runs {
         let next = screen_run(run);
@@ -301,7 +302,7 @@ fn runs(row: &Row) -> Vec<ScreenRun> {
             _ => runs.push(next),
         }
     }
-    while let Some(last) = runs.last_mut().filter(|last| draws_no_cell(last)) {
+    while let Some(last) = runs.last_mut().filter(|last| draws_no_cell(last, reversed)) {
         let kept = last.text.trim_end_matches(' ').len();
         if !last.cells.is_empty() {
             // Whole cells only: a wide cell keeps the empty one after it.
@@ -472,8 +473,11 @@ fn cell_style(run: &ScreenRun) -> CellStyle {
 }
 
 /// A space in this run draws nothing over the terminal's background.
-fn draws_no_cell(run: &ScreenRun) -> bool {
+/// Whether a blank `run` looks like the canvas it is drawn on. In reverse video a cell's own
+/// foreground is its background, so one with a color of its own draws a cell.
+fn draws_no_cell(run: &ScreenRun, reversed: bool) -> bool {
     run.background.is_none()
+        && !(reversed && run.foreground.is_some())
         && !run.inverse
         && run.underline.is_none()
         && !run.overline
@@ -730,6 +734,30 @@ mod tests {
             .map(|span| (span.start, span.len, span.color))
             .collect();
         assert_eq!(backgrounds, [(1, 1, 0x0000_00ff)]);
+    }
+
+    #[test]
+    fn a_reversed_screen_keeps_a_trailing_space_with_its_own_foreground_as_a_block_of_it() {
+        let red = inline(|style| style.foreground = Color::Palette(1));
+        let rows = vec![row(0, vec![run("a", StyleRef::Default), run("  ", red)])];
+        let screen = read(window(rows, true));
+        let spaces = ScreenRun {
+            foreground: Some(RunColor::Palette { index: 1 }),
+            ..plain("  ")
+        };
+        assert_eq!(screen.rows, vec![vec![plain("a"), spaces]]);
+
+        let drawn = draw_screen(screen.rows, 80, screen.colors, style());
+        let backgrounds: Vec<_> = drawn.lines[0]
+            .backgrounds
+            .iter()
+            .map(|span| (span.start, span.len, span.color))
+            .collect();
+        assert_eq!(backgrounds, [(1, 2, 0xff00_00ff)]);
+
+        // Not reversed, the same spaces show nothing and are dropped.
+        let rows = vec![row(0, vec![run("a", StyleRef::Default), run("  ", red)])];
+        assert_eq!(live_rows(rows), vec![vec![plain("a")]]);
     }
 
     fn live_rows(rows: Vec<Row>) -> Vec<Vec<ScreenRun>> {

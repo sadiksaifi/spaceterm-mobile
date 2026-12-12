@@ -201,6 +201,7 @@ function Tile({
                 terminal={terminal}
                 zoom={zoom}
                 hidden
+                clear={CLOSE_INSET + CLOSE_SIZE}
               />
               {half !== null && (
                 <Box

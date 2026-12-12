@@ -15,6 +15,7 @@ import {
   PREVIEW_EVERY,
   pruneScreens,
   readAhead,
+  SHOWN_WAIT,
   usePanePreviews,
 } from "./use-pane-previews";
 
@@ -309,6 +310,74 @@ describe("Pane previews", () => {
       jest.advanceTimersByTime(PREVIEW_EVERY);
     });
     expect(asked(panePreviews).at(-1)).toEqual(["a (stamp a1)"]);
+  });
+
+  it("asks first for the Panes whose cards are on screen, the unavailable ones first among them", async () => {
+    // More Panes than one request takes, with the cards of two past the first request's on screen.
+    const panes = Array.from({ length: 40 }, (_, index) => `p${index}`);
+    let onScreen: ReadonlySet<string> = new Set(["p34", "p35"]);
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ p2: "unavailable", p35: "unavailable" })
+      .mockResolvedValue({});
+    const { rerender } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "busy", panes, true, SIZE, panes, "", () => ({
+        panes: onScreen,
+        current: true,
+        window: { width: 402, height: 874 },
+      })),
+    );
+    await act(async () => {});
+    expect(asked(panePreviews)[0]?.slice(0, 3)).toEqual(["p34", "p35", "p0"]);
+
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(asked(panePreviews)[1]?.slice(0, 4)).toEqual(["p35", "p34", "p2", "p0"]);
+
+    // A scroll brings other cards on screen: the reads go on at their pace, the next asking first
+    // for those.
+    onScreen = new Set(["p38"]);
+    await rerender({});
+    await act(async () => {});
+    expect(panePreviews).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(asked(panePreviews)[2]?.slice(0, 4)).toEqual(["p38", "p2", "p35", "p0"]);
+    expect(asked(panePreviews)[2]).toHaveLength(40);
+  });
+
+  it("goes by what the canvas last said once a wait for it at the window's size runs out", async () => {
+    // The canvas measured itself before the window said it changed size, so what it said is right
+    // but told at the window's size before.
+    const panes = Array.from({ length: 40 }, (_, index) => `p${index}`);
+    const told: ReadonlySet<string> = new Set(["p38"]);
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews.mockResolvedValue({});
+    await renderHook(() =>
+      usePanePreviews({ panePreviews }, "remeasured", panes, true, SIZE, panes, "", () => ({
+        panes: told,
+        current: false,
+        window: { width: 402, height: 874 },
+      })),
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(SHOWN_WAIT - 100);
+    });
+    expect(panePreviews).not.toHaveBeenCalled();
+
+    await act(async () => {
+      jest.advanceTimersByTime(200);
+    });
+    expect(asked(panePreviews)[0]?.slice(0, 2)).toEqual(["p38", "p0"]);
+
+    // The next read, due soon as no Pane has its screen yet, waits no more for that report.
+    await act(async () => {
+      jest.advanceTimersByTime(FRESH_EVERY + 10);
+    });
+    expect(panePreviews).toHaveBeenCalledTimes(2);
+    expect(asked(panePreviews)[1]?.slice(0, 2)).toEqual(["p38", "p0"]);
   });
 
   it("reads again at once at a new size", async () => {

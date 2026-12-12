@@ -18,6 +18,7 @@ import expo.modules.kotlin.views.FunctionalComposableScope
 import expo.modules.kotlin.views.OptimizedComposeProps
 import expo.modules.ui.ModifierList
 import expo.modules.ui.ModifierRegistry
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.DrawnScreen
@@ -120,16 +121,36 @@ private class SnapshotDrawing(context: Context) {
     val bottom = canvas.clipBounds.bottom * scale
     canvas.save()
     canvas.scale(1 / scale, 1 / scale)
-    for ((row, line) in lines.withIndex()) {
-      val start = (row.toDouble() * rowHeight).roundToInt()
-      val y = (top + start).toFloat()
-      if (y >= bottom) break
-      drawer.height = ((row + 1).toDouble() * rowHeight).roundToInt() - start.toFloat()
-      canvas.save()
-      canvas.translate(0f, y)
-      canvas.clipRect(0f, 0f, drawer.right, drawer.height)
-      drawer.draw(line, canvas)
-      canvas.restore()
+    // Each row starts and ends on one of the view's own pixels, where the next row starts. One on
+    // whole pixels of the page alone falls between the view's, and the background under it shows
+    // through the pixel two rows share, as a faint line between them.
+    val pixel = { y: Int -> (y / scale).roundToInt() * scale }
+    val rowTop = { row: Int -> pixel(top + (row.toDouble() * rowHeight).roundToInt()) }
+    // A row on the view's pixels is the text's height in them rounded down or up, so the shortest
+    // any can be comes of the text and the scale alone, and the lines under the text stay where
+    // they are as the screen's rows come and go.
+    drawer.room = floor(rowHeight / scale + 0.001f) * scale
+    // Every row's backgrounds, then every row's text, so a glyph that reaches past a short row
+    // keeps its ink over the next row's background.
+    for (foreground in listOf(false, true)) {
+      for ((row, line) in lines.withIndex()) {
+        val y = rowTop(row)
+        if (y >= bottom) break
+        drawer.height = rowTop(row + 1) - y
+        canvas.save()
+        canvas.translate(0f, y)
+        if (foreground) {
+          // The symbols and lines keep to the row's own pixels, as `drawer` draws them, while the
+          // text keeps the room it has on the page: a glyph that reaches near the bottom of a row
+          // of the text's height isn't cut on a row a pixel shorter.
+          canvas.clipRect(0f, 0f, drawer.right, max(drawer.height, rowHeight))
+          drawer.drawForeground(line, canvas)
+        } else {
+          canvas.clipRect(0f, 0f, drawer.right, drawer.height)
+          drawer.drawBackgrounds(line, canvas)
+        }
+        canvas.restore()
+      }
     }
     canvas.restore()
     // The live terminal's fade into the top app bar, above its grid.

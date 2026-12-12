@@ -10,6 +10,8 @@ import type {
   PreviewSize,
 } from "@/shared/machines/model";
 
+import type { Size } from "./canvas";
+
 /** How long a card's screen stands before it is read again. */
 export const PREVIEW_EVERY = 2000;
 /**
@@ -20,6 +22,24 @@ export const PREVIEW_EVERY = 2000;
  */
 export const FRESH_EVERY = 250;
 export const FRESH_FOR = 5000;
+/**
+ * The most Panes one preview request asks for, libspaceterm's `preview::MAX_WINDOW_PANES`: a Tab
+ * of more has the Panes it asks for first in the first request.
+ */
+export const REQUEST_PANES = 32;
+/**
+ * How long a read in a Tab of more than `REQUEST_PANES` Panes waits for its canvas to say which
+ * cards are on screen at the window's size, which it then asks for first. A canvas that says
+ * nothing by then has its Panes read in the Tab's order.
+ */
+export const SHOWN_WAIT = 500;
+/**
+ * The longest one read waits, however often the window changes size meanwhile, each change
+ * starting `SHOWN_WAIT` over, as while a split view's divider is dragged.
+ */
+export const SHOWN_MOST = 1000;
+/** How often a read looks for the canvas's say while it waits. */
+const SHOWN_EVERY = 50;
 
 /** Whether the Session of `screen` is live with no text on its screen yet. */
 const blank = (screen: PaneScreen) =>
@@ -61,6 +81,19 @@ export type Screens = Readonly<Record<string, PaneScreen>>;
 
 const NONE: Screens = {};
 const NO_READS: Readonly<Record<string, PaneRead>> = {};
+const NOWHERE: ReadonlySet<string> = new Set();
+
+/**
+ * The Panes whose cards a canvas last said are on screen, `null` until it has said, and whether it
+ * said so at the window's size now, `window`: after the window changes size, it says again once it
+ * has measured itself.
+ */
+export type OnScreen = { panes: ReadonlySet<string> | null; current: boolean; window: Size };
+
+const ANYWHERE: OnScreen = { panes: NOWHERE, current: true, window: { width: 0, height: 0 } };
+
+const sameSize = (one: Size, other: Size) =>
+  one.width === other.width && one.height === other.height;
 
 /**
  * The last screen read of each Pane, by Machine and Pane, above any one Workspace. Another
@@ -215,20 +248,44 @@ export async function readAhead(
 }
 
 /**
+ * The Panes whose cards the canvas of Tab `tab` says are on screen: `tell` is its `onShown`, and
+ * `read` the `onScreen` of `usePanePreviews`, its Panes `null` until that canvas has said, and
+ * current while the window it measured itself in is `window`. Kept out of state, so a scroll
+ * renders nothing.
+ */
+export function useTilesShown(tab: string | null, window: Size) {
+  const told = useRef<{ tab: string; window: Size; panes: ReadonlySet<string> } | null>(null);
+  return {
+    tell: (panes: ReadonlySet<string>, measuredIn: Size) => {
+      if (tab !== null) told.current = { tab, window: measuredIn, panes };
+    },
+    read: (): OnScreen => {
+      const now = told.current;
+      if (now === null || now.tab !== tab) return { panes: null, current: false, window };
+      return { panes: now.panes, current: sameSize(now.window, window), window };
+    },
+  };
+}
+
+/**
  * The last screens of the Workspace's `listed` Panes, by Pane, so a Tab shows its Panes' screens
  * at once when it comes back. While `reading` and the app is in front, `size` of the shown Tab's
  * `panes` are read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a
  * starting shell does. Each read also reads every listed Pane with no screen yet that no read has
  * answered for, after the shown ones, so a Tab shown for the first time has its screens too, though
- * a read is refused. A Pane that answered Unavailable goes first in each read until one answers
- * for it, and a listed one goes in them even when not shown. A Machine that sends no previews shows none: its screens go.
- * The
- * reads start over at once when the shown Panes or `size` change, or `told`, what the Machine's
- * list says of them: a Terminal Session that starts, or a command in it, changes the list before
- * the next read is due. A Pane whose Session has just started keeps what it said until its first
- * text is read: see `settled`. A Pane keeps its screen while a read leaves it out, as one that did
- * not arrive in time or was unavailable, and until it is no longer listed. Until its first read, a
- * Pane shows the screen last read of it anywhere, as by `readAhead`.
+ * a read is refused. The shown Panes whose cards are on screen, as `onScreen` says when a read
+ * starts, go first, so a Tab of more Panes than one request takes has them in the first. In such
+ * a Tab each read waits up to `SHOWN_WAIT` until `onScreen` is current, as after the window
+ * changes size, then goes by what it last said, if anything, and waits no more for that until
+ * the window changes size again. A Pane
+ * that answered Unavailable goes first in its group in each read until one answers for it, and a
+ * listed one goes in them even when not shown. A Machine that sends no previews shows none: its
+ * screens go. The reads start over at once when the shown Panes or `size` change, or `told`, what
+ * the Machine's list says of them: a Terminal Session that starts, or a command in it, changes the
+ * list before the next read is due. A Pane whose Session has just started keeps what it said until
+ * its first text is read: see `settled`. A Pane keeps its screen while a read leaves it out, as one
+ * that did not arrive in time or was unavailable, and until it is no longer listed. Until its first
+ * read, a Pane shows the screen last read of it anywhere, as by `readAhead`.
  */
 export function usePanePreviews(
   client: Pick<MachineClient, "panePreviews">,
@@ -238,6 +295,7 @@ export function usePanePreviews(
   size: PreviewSize,
   listed: readonly string[] = panes,
   told = "",
+  onScreen: () => OnScreen = () => ANYWHERE,
 ): Screens {
   const [screens, setScreens] = useState<Screens>(NONE);
   const [inFront, setInFront] = useState(AppState.currentState !== "background");
@@ -250,6 +308,8 @@ export function usePanePreviews(
 
   const kept = listed.join(" ");
   const listedNow = useEffectEvent(() => listed);
+  // Read as each read starts, so scrolling the canvas never starts the reads over.
+  const onScreenNow = useEffectEvent(() => onScreen());
   // What each Pane shows as a read answers.
   const shownNow = useEffectEvent((id: string) => screens[id] ?? lastRead.get(at(machineId, id)));
   // The listed Panes other than `ids` with no screen yet.
@@ -282,15 +342,52 @@ export function usePanePreviews(
       );
     };
     for (const id of missing(ids)) warming.current.add(id);
+    // Only a Tab of more Panes than a request takes waits to know which come first. A report it
+    // gave up waiting on at a window's size stays given up at that size, so the reads keep their
+    // pace while nothing new is said, and wait again when the window changes size again.
+    const busy = ids.length > REQUEST_PANES;
+    let gaveUp: OnScreen | undefined;
+    const shown = async () => {
+      // The wait is for the window's size now: one that changes size meanwhile starts it over, up to
+      // `SHOWN_MOST` in all. A read that waited that long gives up on nothing, so the next waits
+      // again at the size then.
+      let at = onScreenNow().window;
+      let until = Date.now() + SHOWN_WAIT;
+      const most = Date.now() + SHOWN_MOST;
+      while (!stopped && Date.now() < most) {
+        const said = onScreenNow();
+        if (!sameSize(said.window, at)) {
+          at = said.window;
+          until = Date.now() + SHOWN_WAIT;
+        }
+        if (said.current) return;
+        if (gaveUp?.panes === said.panes && sameSize(gaveUp.window, at)) return;
+        if (Date.now() >= until) {
+          gaveUp = said;
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, SHOWN_EVERY));
+      }
+    };
     const next = () => {
       // A new read waits for the one under way, so switching Workspaces never stacks reads.
       const read = (polls.get(machineId) ?? Promise.resolve()).then(async () => {
+        if (busy) await shown();
         if (stopped) return;
         const listedIds = listedNow();
         const others = [...warming.current, ...late.current].filter(
           (id) => !ids.includes(id) && listedIds.includes(id),
         );
-        const { asks, held } = asking([ids, [...new Set(others)]], late.current, shownNow);
+        const seen = onScreenNow().panes ?? NOWHERE;
+        const { asks, held } = asking(
+          [
+            ids.filter((id) => seen.has(id)),
+            ids.filter((id) => !seen.has(id)),
+            [...new Set(others)],
+          ],
+          late.current,
+          shownNow,
+        );
         const asked = ask();
         const reply = await panePreviews(machineId, asks, { columns, rows }).catch(() => NO_READS);
         if (stopped) return;

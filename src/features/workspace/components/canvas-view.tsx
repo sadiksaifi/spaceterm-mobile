@@ -2,12 +2,14 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type ComponentRef,
   type ReactNode,
 } from "react";
 import {
+  Dimensions,
   Platform,
   Pressable,
   ScrollView,
@@ -34,9 +36,11 @@ import {
   canvasLayout,
   entrance,
   reveal,
+  tilesIn,
   visibleArea,
   type Point,
   type Rect,
+  type Size,
   type Tile,
 } from "../canvas";
 import { BarInset, HeaderInset } from "../frame-model";
@@ -48,6 +52,9 @@ const GAP_TOP = 8;
 const BOTTOM = 24;
 const MOTION = { duration: 320 };
 
+/** The canvas's size, and the window's size it was measured in. */
+type Measured = { window: Size; viewport: Size };
+
 /**
  * The size the canvas was last laid out at, and the window's size then. Each Tab's canvas mounts
  * anew, and hears its size a frame or more after: until then it has no layout and draws no tile,
@@ -55,7 +62,7 @@ const MOTION = { duration: 320 };
  * page first. Every canvas fills the same space, so one that mounts starts at the size the last
  * one had, as long as the window is the size it was, and draws its tiles as it mounts.
  */
-let lastSize = { window: { width: 0, height: 0 }, viewport: { width: 0, height: 0 } };
+let lastSize: Measured = { window: { width: 0, height: 0 }, viewport: { width: 0, height: 0 } };
 
 export type TileProps = {
   tile: Tile;
@@ -72,30 +79,38 @@ export type TileProps = {
  * as `entrance` says and the canvas scrolls just enough to show it; the tiles move into place as
  * Panes come and go. A tap on the canvas outside the tiles reports `onEmpty`. While the screen of
  * the Pane `covered` is over the canvas, the canvas keeps that Pane's tile in view, so Zoom Out
- * lands on a tile the person can see.
+ * lands on a tile the person can see. `onShown` hears the Panes whose tiles are on screen each
+ * time they change, a tile on its way to a new place counting where it moves from too, with the
+ * window's size the canvas measured itself in.
  */
 export function CanvasView({
   tab,
   covered = null,
   renderTile,
   onEmpty,
+  onShown,
 }: {
   tab: Tab;
   covered?: string | null;
   renderTile: (props: TileProps) => ReactNode;
   onEmpty: () => void;
+  onShown?: (panes: ReadonlySet<string>, window: Size) => void;
 }) {
   const inset = use(BarInset);
   // On iOS the canvas runs under the header, so the tiles scroll under its glass.
   const header = use(HeaderInset);
   const top = header + GAP_TOP;
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const [viewport, setViewport] = useState(() =>
+  const [measured, setMeasured] = useState<Measured>(() =>
     lastSize.window.width === windowWidth && lastSize.window.height === windowHeight
-      ? lastSize.viewport
-      : { width: 0, height: 0 },
+      ? lastSize
+      : { window: { width: windowWidth, height: windowHeight }, viewport: { width: 0, height: 0 } },
   );
+  const { viewport } = measured;
   const offset = useRef<Point>({ x: 0, y: 0 });
+  // Where the scroll view says it is. `offset` runs ahead of it to where a scroll was asked to go,
+  // so a scroll asked right after measures from there, while the cards on screen are where this is.
+  const scrolled = useRef<Point>({ x: 0, y: 0 });
   const vertical = useRef<ComponentRef<typeof ScrollView>>(null);
   const horizontal = useRef<ComponentRef<typeof ScrollView>>(null);
   const split = splitOf(tab.panes);
@@ -193,6 +208,49 @@ export function CanvasView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [covered, laidOut, viewport.width, viewport.height]);
 
+  // The Panes on screen, told only when they change, so a scroll costs no more than this check.
+  const told = useRef<string | null>(null);
+  const tellShown = () => {
+    if (layout === null || onShown === undefined) return;
+    const area = visibleArea(
+      scrolled.current,
+      viewport,
+      { top: header, bottom: inset },
+      { x: CANVAS.side, y: top },
+    );
+    const panes = [...new Set(tilesIn([...layout.tiles, ...movingFrom.current], area))];
+    const key = `${measured.window.width}x${measured.window.height} ${panes.join(" ")}`;
+    if (key === told.current) return;
+    told.current = key;
+    onShown(new Set(panes), measured.window);
+  };
+  // As the canvas is when the tiles' move ends, which may be another size by then.
+  const tellShownNow = useEffectEvent(tellShown);
+  // Where the tiles were placed last, and where tiles still moving to their new places move from.
+  // A tile on screen where it moves from is on screen until its move ends.
+  const placedLast = useRef<readonly Tile[] | null>(null);
+  const movingFrom = useRef<readonly Tile[]>([]);
+  const placed =
+    layout?.tiles
+      .map(({ pane, x, y, width, height }) => `${pane.id} ${x} ${y} ${width} ${height}`)
+      .join("\n") ?? "";
+  useEffect(() => {
+    if (layout === null) return;
+    const last = placedLast.current;
+    placedLast.current = layout.tiles;
+    if (last === null) return;
+    movingFrom.current = [...movingFrom.current, ...last];
+    const moved = setTimeout(() => {
+      movingFrom.current = [];
+      tellShownNow();
+    }, MOTION.duration);
+    return () => clearTimeout(moved);
+    // Only a new placement moves the tiles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placed]);
+
+  useEffect(tellShown);
+
   const tiles =
     layout === null ? null : (
       <Pressable
@@ -244,14 +302,29 @@ export function CanvasView({
         x: axis === "y" ? offset.current.x : x,
         y: axis === "x" ? offset.current.y : y,
       };
+      scrolled.current = {
+        x: axis === "y" ? scrolled.current.x : x,
+        y: axis === "x" ? scrolled.current.y : y,
+      };
+      tellShown();
     };
   const onLayout = ({ nativeEvent }: LayoutChangeEvent) => {
     const { width, height } = nativeEvent.layout;
-    lastSize = {
-      window: { width: windowWidth, height: windowHeight },
+    // The window as it is now, which a render may have yet to hear of.
+    const window = Dimensions.get("window");
+    const next = {
+      window: { width: window.width, height: window.height },
       viewport: { width, height },
     };
-    setViewport((now) => (now.width === width && now.height === height ? now : { width, height }));
+    lastSize = next;
+    setMeasured((now) =>
+      now.viewport.width === width &&
+      now.viewport.height === height &&
+      now.window.width === window.width &&
+      now.window.height === window.height
+        ? now
+        : next,
+    );
   };
 
   // iOS scrolls both ways in one view. Android's scroll views take one axis each.

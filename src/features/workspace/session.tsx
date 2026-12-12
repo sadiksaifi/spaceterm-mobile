@@ -29,7 +29,7 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
 import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceAction } from "./entry";
-import { previewRoom } from "./canvas";
+import { previewRoom, type Size } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
@@ -38,7 +38,7 @@ import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
 import { previewSize } from "./snapshot";
 import { useTerminalFontSize } from "./terminal";
-import { readAhead, usePanePreviews, type Screens } from "./use-pane-previews";
+import { readAhead, usePanePreviews, useTilesShown, type Screens } from "./use-pane-previews";
 import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
 import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
 import { tabSlide, workspaceSlide } from "./slide";
@@ -79,6 +79,11 @@ export type WorkspaceSession = {
   removal: RemoveWorktree;
   /** The last screens of the Workspace's Panes, by Pane. */
   screens: Screens;
+  /**
+   * The canvas tells the Panes whose tiles are on screen, which the next read of `screens` asks
+   * for first.
+   */
+  tilesShown: (panes: ReadonlySet<string>, window: Size) => void;
   /** The Tab the bar has selected, `null` while the Workspace has none. */
   tab: Tab | null;
   /**
@@ -734,10 +739,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // One size for every Pane, so a card shows as much as it can, a card wider or taller than the
   // window included, and the zoom into its Pane as much as the page does.
-  const previews = previewSize(
-    previewRoom(useWindowDimensions(), tab?.panes ?? []),
-    useTerminalFontSize(),
-  );
+  const window = useWindowDimensions();
+  const previews = previewSize(previewRoom(window, tab?.panes ?? []), useTerminalFontSize());
+  const tilesShown = useTilesShown(tab?.id ?? null, window);
   const screens = usePanePreviews(
     client,
     machineId,
@@ -746,6 +750,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     previews,
     workspace.tabs.flatMap((each) => each.panes.map((pane) => pane.id)),
     tab?.panes.map((pane) => `${pane.name}/${pane.revision ?? ""}`).join("\n"),
+    tilesShown.read,
   );
 
   // Kill Workspace, or the Machine leaving, ends the Workspace: Home shows without it. A
@@ -850,6 +855,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     alerts,
     removal,
     screens,
+    tilesShown: tilesShown.tell,
     tab,
     only,
     zoomed: connected ? wanted : null,

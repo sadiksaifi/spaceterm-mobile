@@ -128,6 +128,7 @@ export default function CanvasScreen({
       // swipe is let go short, and never under a screen that leaves.
       covered={session.swiping ? null : session.settled}
       onEmpty={() => session.pickSplit(null)}
+      onShown={session.tilesShown}
       renderTile={(props) => (
         <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />
       )}

@@ -386,7 +386,7 @@ class TerminalCanvas(context: Context) :
       canvas.drawRect(rect, fill)
       drawer.drawText(drawn.text, rect.left, false, color, metrics.regular, canvas)
       fill.color = argb(color)
-      val underline = min(drawer.baseline + thickness, drawer.height - thickness * 3)
+      val underline = drawer.underline
       canvas.drawRect(rect.left, underline, rect.right, underline + thickness, fill)
       canvas.restore()
     }

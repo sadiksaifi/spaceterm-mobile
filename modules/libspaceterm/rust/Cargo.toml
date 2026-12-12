@@ -34,6 +34,12 @@ zeroize = "=1.9.0"
 unicode-normalization = "0.1"
 caseless = "0.2"
 
+[dev-dependencies]
+# Its saved routes without a Core, to unpair in tests.
+spaceterm-client = { git = "https://github.com/sadiksaifi/SpaceTerm", tag = "libspaceterm@v0.5.0", features = [
+  "test-support",
+] }
+
 [profile.release]
 lto = true
 codegen-units = 1

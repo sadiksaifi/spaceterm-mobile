@@ -32,7 +32,13 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   var columns = 0
   /** The line's right edge: the view's side. */
   var right = 0f
+  /** The line's height, which its background fills. */
   var height = metrics.height
+  /**
+   * The height every line drawn with this one has at least, which the lines under the text fit
+   * in: see `underline`. A card's lines are a pixel taller or shorter than the text's height.
+   */
+  var room = metrics.height
   /** The text's baseline from the line's top. */
   var baseline = metrics.baseline
   /** Whether blinking text and lines show: in the first half of each blink, or when nothing blinks. */
@@ -58,6 +64,16 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
    * as its turn comes.
    */
   fun draw(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
+    drawBackgrounds(line, canvas, images)
+    drawForeground(line, canvas, images)
+  }
+
+  /**
+   * Draws what goes under `line`'s text: its backgrounds and Find's matches, over the images under
+   * them. Lines drawn in two passes, each line's backgrounds before any line's text, let a glyph
+   * that reaches past its line keep its ink over the next line's background.
+   */
+  fun drawBackgrounds(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
     images?.invoke(ImageLayer.BELOW_BACKGROUND)
     // A program's full-width row colors the margins beside it too, out to the screen's sides, so
     // it looks edge to edge. Any other line keeps its margins.
@@ -75,6 +91,10 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
       fill.color = argb(found.color)
       canvas.drawRect(span(found.start.toInt(), found.len.toInt(), rect), fill)
     }
+  }
+
+  /** Draws `line`'s text, symbols and lines, with the images under and over the text. */
+  fun drawForeground(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
     images?.invoke(ImageLayer.BELOW_TEXT)
     drawLines(line, over = false, canvas)
     for (run in line.text) {
@@ -96,6 +116,13 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   /** The thickness of an underline or a strikethrough. */
   val thickness: Float get() = max(1f, (metrics.height / 16).roundToInt().toFloat())
 
+  /**
+   * Where an underline's top is: low enough to clear the text, with room for a double or curly
+   * underline under it in the shortest line, `room`. So it keeps the same place under the text
+   * on every line, and none cuts it short.
+   */
+  val underline: Float get() = min(baseline + thickness, room - thickness * 3)
+
   /** Where column `column` starts. */
   fun x(column: Int): Float = left + column * metrics.width
 
@@ -116,8 +143,7 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
   /** The line's underlines, its links' among them, and overlines, or with `over` its strikethroughs. */
   private fun drawLines(line: TerminalLine, over: Boolean, canvas: Canvas) {
     val thickness = thickness
-    // Low enough to clear the text, with room for a double or curly underline in the row.
-    val underline = min(baseline + thickness, height - thickness * 3)
+    val underline = underline
     for (drawn in if (over) line.lines else line.lines + line.links) {
       if ((drawn.kind == LineKind.STRIKETHROUGH) != over || !shows(drawn.blinking)) continue
       val cells = span(drawn.start.toInt(), drawn.len.toInt(), RectF())

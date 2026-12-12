@@ -42,7 +42,7 @@ modules/                            # Local Expo modules with native code
 
 - `.mise.toml` owns tool versions; `package.json` owns dependencies and scripts. Inspect them instead of duplicating their contents.
 - Use `pnpm` and project scripts. Install Expo/RN packages with `pnpm expo install <package>` and dev tools with `pnpm add -D <package>`.
-- Use `*.test.ts` for Vitest and `*.test.tsx` for Jest (`jest-expo`). Diagnose dependency/configuration issues with `pnpm dlx expo-doctor`.
+- Use `*.test.ts` for Vitest and `*.test.tsx` for Jest (`jest-expo`). Swift that needs no UIKit can have Swift Testing tests in its module's SwiftPM package, which `pnpm test:swift` runs on a Mac. Diagnose dependency/configuration issues with `pnpm dlx expo-doctor`.
 - Before declaring a task done, run `pnpm fmt:check`, `pnpm lint`, `pnpm typecheck`, and `pnpm test`.
 
 ## Expo APIs

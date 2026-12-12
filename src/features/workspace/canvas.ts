@@ -116,6 +116,19 @@ export function visibleArea(
   };
 }
 
+/** The Panes whose tiles show in `area`, in part or whole, in the order of `tiles`. */
+export function tilesIn(tiles: readonly Tile[], area: Rect): string[] {
+  return tiles
+    .filter(
+      (tile) =>
+        tile.x < area.x + area.width &&
+        area.x < tile.x + tile.width &&
+        tile.y < area.y + area.height &&
+        area.y < tile.y + tile.height,
+    )
+    .map((tile) => tile.pane.id);
+}
+
 /** How far past the visible edge a new tile starts when it slides in from there. */
 const BEYOND = 24;
 

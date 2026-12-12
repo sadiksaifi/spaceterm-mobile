@@ -6,6 +6,7 @@ uniffi::setup_scaffolding!();
 mod edits;
 mod inventories;
 mod keys;
+mod preview_reads;
 mod previews;
 mod record_file;
 mod tabs;
@@ -17,9 +18,9 @@ mod worktrees;
 use crate::uploads::Uploads;
 use edits::{Edits, Repeat};
 use inventories::Inventories;
+use preview_reads::PreviewReads;
 use previews::{PreviewTarget, PreviewWindows};
 use record_file::{PrivateRecordFile, hex};
-use spaceterm_client::connection::link::PendingReply;
 use spaceterm_client::direct::{DirectError, Endpoint, Invitation, default_port};
 use spaceterm_client::hierarchy::{
     Axis, CloseTarget, CreateControl, Id, Mutation, Outcome, TabPosition,
@@ -31,7 +32,7 @@ use spaceterm_client::protocol::{InventoryRevision, Operation, ReplyBody};
 use spaceterm_client::records::PrivateRecords;
 use spaceterm_client::{
     CredentialError, CredentialStore, DeviceName, DirectConnections, DirectRouteId,
-    DirectRouteStatus, Interaction, JoinId, JoinStatus, UnpairKey,
+    DirectRouteStatus, Interaction, JoinId, JoinStatus, RouteCleanup, UnpairKey,
 };
 use spaceterm_protocol::worktree::{self, Read, ReadReply};
 use std::collections::HashMap;
@@ -185,13 +186,9 @@ pub struct Machines {
     /// terminal: the platform may draw the Pane's screen again, with a terminal of its own. See
     /// `sweep_uploads`.
     uploads: Arc<UploadsByPane>,
-    /// Each Machine's Pane preview read: see `pane_preview_windows`.
-    preview_reads: Mutex<HashMap<String, Arc<PreviewRead>>>,
+    /// Each Machine's Pane preview reads: see `pane_preview_windows`.
+    preview_reads: Arc<PreviewReads>,
 }
-
-/// One Machine's Pane preview reads, one at a time, with the request a read stopped waiting for
-/// while the Machine had yet to answer it.
-type PreviewRead = Mutex<Option<PendingReply>>;
 
 type UploadsByPane = Mutex<HashMap<(DirectRouteId, Id), Arc<Uploads>>>;
 
@@ -250,19 +247,14 @@ impl Machines {
             None,
         );
         let edits = Arc::new(Edits::new(directory.clone()));
-        let forgotten = Arc::clone(&edits);
-        let saved = Arc::clone(&records);
         let uploads: Arc<UploadsByPane> = Arc::default();
-        let unpaired = Arc::clone(&uploads);
-        // libspaceterm reports a removal even when saving it failed. A pairing still saved keeps
-        // its journal, as it comes back on the next start. Its uploads end either way: the
-        // Machine no longer takes them.
-        connections.on_route_removed(Arc::new(move |route| {
-            if saved.durably_without(route) {
-                forgotten.forget(route);
-            }
-            retire_uploads(&unpaired, true, |machine, _| machine == route);
-        }));
+        let preview_reads = Arc::new(PreviewReads::default());
+        connections.on_route_removed(route_cleanup(
+            Arc::clone(&records),
+            Arc::clone(&edits),
+            Arc::clone(&uploads),
+            Arc::clone(&preview_reads),
+        ));
         connections.resume_retained();
         // After the Saved Connections are read, so only a durably removed pairing is swept.
         edits.sweep(|route| records.durably_without(route));
@@ -302,7 +294,7 @@ impl Machines {
                     .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)),
             ),
             uploads,
-            preview_reads: Mutex::default(),
+            preview_reads,
         })
     }
 
@@ -452,7 +444,6 @@ impl Machines {
     /// Removes the Machine from this device and asks it to revoke this device's pairing.
     pub fn unpair(&self, machine_id: String) -> Result<(), MachinesError> {
         let route = self.known(&machine_id)?;
-        self.forget_preview_reads(Some(&machine_id));
         self.connections
             .unpair_self(&route)
             .map_err(|_| MachinesError::Unavailable)
@@ -723,10 +714,12 @@ impl Machines {
         let none = || PreviewWindows::Read {
             previews: Vec::new(),
         };
+        let Ok(route) = self.known(&machine_id) else {
+            return none();
+        };
         let Some(link) = self
-            .known(&machine_id)
-            .ok()
-            .and_then(|route| self.connections.core(&route))
+            .connections
+            .core(&route)
             .and_then(|machine| machine.work().live_link())
         else {
             return none();
@@ -743,24 +736,6 @@ impl Machines {
         }
         // Every request shares one wait, the wait for an earlier read included.
         let deadline = Instant::now() + PREVIEW_WAIT;
-        self.forget_preview_reads(None);
-        let read = Arc::clone(
-            self.preview_reads
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(machine_id)
-                .or_default(),
-        );
-        let mut unanswered = read.lock().unwrap_or_else(|e| e.into_inner());
-        // The Machine answers an earlier request first, or the link ends. Its answer is old, and
-        // goes with the request here.
-        if let Some(earlier) = unanswered.take() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if earlier.wait_for(left).is_none() {
-                *unanswered = Some(earlier);
-                return none();
-            }
-        }
         let mut asked: Vec<preview::Target> = Vec::new();
         for target in targets {
             let Some(pane) = decode(&target.pane) else {
@@ -777,28 +752,10 @@ impl Machines {
                 known: target.known.as_deref().and_then(previews::read_stamp),
             });
         }
-        let mut found = Vec::new();
-        for chunk in asked.chunks(preview::MAX_WINDOW_PANES) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let Ok(reply) = link.read_pane_preview_windows(chunk.to_vec()) else {
-                continue;
-            };
-            match reply.wait_for(left) {
-                Some(Ok(ReplyBody::PanePreviewWindows(windows))) => {
-                    found.extend(previews::previews(windows));
-                }
-                // Refused, as for want of room, or the link ended.
-                Some(_) => {}
-                // Still on its way: the next read waits for it, and the rest go then.
-                None => {
-                    *unanswered = Some(reply);
-                    break;
-                }
-            }
-        }
+        let paired = |route: &DirectRouteId| self.connections.route(route).is_some();
+        let found = self
+            .preview_reads
+            .read(route, paired, &link, &asked, deadline);
         PreviewWindows::Read { previews: found }
     }
 
@@ -1160,15 +1117,6 @@ impl Machines {
         }
     }
 
-    /// Lets go of what preview reads hold for `machine_id`, and for every Machine no longer
-    /// paired: a request held for a later read keeps the link, and its reply once it arrives.
-    fn forget_preview_reads(&self, machine_id: Option<&str>) {
-        self.preview_reads
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|each, _| Some(each.as_str()) != machine_id && self.known(each).is_ok());
-    }
-
     fn known(&self, machine_id: &str) -> Result<DirectRouteId, MachinesError> {
         decode(machine_id)
             .filter(|id| self.connections.route(id).is_some())
@@ -1260,6 +1208,25 @@ fn sweep_uploads(connections: &DirectConnections, uploads: &UploadsByPane) {
         .retain(|_, entry| Arc::strong_count(entry) > 1 || !entry.idle());
 }
 
+/// What goes with a route the person removes, as by unpairing. libspaceterm reports a removal even
+/// when saving it failed. A pairing still saved keeps its journal, as it comes back on the next
+/// start. Its uploads end either way, as the Machine no longer takes them, and so do its preview
+/// reads.
+fn route_cleanup(
+    records: Arc<PrivateRecordFile>,
+    edits: Arc<Edits>,
+    uploads: Arc<UploadsByPane>,
+    preview_reads: Arc<PreviewReads>,
+) -> Arc<RouteCleanup> {
+    Arc::new(move |route| {
+        if records.durably_without(route) {
+            edits.forget(route);
+        }
+        retire_uploads(&uploads, true, |machine, _| machine == route);
+        preview_reads.let_go(route);
+    })
+}
+
 /// Ends and forgets the uploads of each Pane `gone` names, by Machine and Pane: see
 /// [`Uploads::retire`] for `unpaired`.
 fn retire_uploads(
@@ -1338,6 +1305,47 @@ mod tests {
         let id = [7u8; 32];
         assert_eq!(decode(&hex(&id)), Some(id));
         assert_eq!(decode("not an id"), None);
+    }
+
+    #[test]
+    fn unpairing_lets_go_of_a_held_preview_request_and_a_read_under_way_sends_none() {
+        use preview_reads::tests::{Core, soon, target};
+        let mut nonce = [0u8; 8];
+        getrandom::fill(&mut nonce).unwrap();
+        let directory = std::env::temp_dir().join(format!("spaceterm-unpair-{}", hex(&nonce)));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (connections, route) = spaceterm_client::tests::offline("mac");
+        let preview_reads = Arc::new(PreviewReads::default());
+        connections.on_route_removed(route_cleanup(
+            Arc::new(PrivateRecordFile::new(directory.clone())),
+            Arc::new(Edits::new(directory.clone())),
+            Arc::default(),
+            Arc::clone(&preview_reads),
+        ));
+        let paired = |route: &DirectRouteId| connections.route(route).is_some();
+        let mut core = Core::new();
+        let asked = [target(1)];
+        preview_reads.read(route, paired, &core.link, &asked, soon());
+        assert_eq!(
+            core.requests().len(),
+            1,
+            "a request the Machine has yet to answer"
+        );
+
+        let _ = connections.unpair_self(&route);
+        assert!(connections.route(&route).is_none());
+
+        // A read that took the link before the unpair.
+        preview_reads.read(route, paired, &core.link, &asked, soon());
+        assert_eq!(
+            core.requests(),
+            [],
+            "a read of an unpaired Machine sends nothing"
+        );
+        // One that still found the Machine paired would send at once: nothing is held any more.
+        preview_reads.read(route, |_| true, &core.link, &asked, soon());
+        assert_eq!(core.requests().len(), 1, "the held request is let go");
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

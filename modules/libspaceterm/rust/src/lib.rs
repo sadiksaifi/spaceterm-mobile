@@ -6,6 +6,7 @@ uniffi::setup_scaffolding!();
 mod edits;
 mod inventories;
 mod keys;
+mod preview_reads;
 mod previews;
 mod record_file;
 mod tabs;
@@ -17,9 +18,9 @@ mod worktrees;
 use crate::uploads::Uploads;
 use edits::{Edits, Repeat};
 use inventories::Inventories;
+use preview_reads::PreviewReads;
 use previews::{PreviewTarget, PreviewWindows};
 use record_file::{PrivateRecordFile, hex};
-use spaceterm_client::connection::link::PendingReply;
 use spaceterm_client::direct::{DirectError, Endpoint, Invitation, default_port};
 use spaceterm_client::hierarchy::{
     Axis, CloseTarget, CreateControl, Id, Mutation, Outcome, TabPosition,
@@ -185,13 +186,9 @@ pub struct Machines {
     /// terminal: the platform may draw the Pane's screen again, with a terminal of its own. See
     /// `sweep_uploads`.
     uploads: Arc<UploadsByPane>,
-    /// Each Machine's Pane preview read: see `pane_preview_windows`.
-    preview_reads: Mutex<HashMap<String, Arc<PreviewRead>>>,
+    /// Each Machine's Pane preview reads: see `pane_preview_windows`.
+    preview_reads: PreviewReads,
 }
-
-/// One Machine's Pane preview reads, one at a time, with the request a read stopped waiting for
-/// while the Machine had yet to answer it.
-type PreviewRead = Mutex<Option<PendingReply>>;
 
 type UploadsByPane = Mutex<HashMap<(DirectRouteId, Id), Arc<Uploads>>>;
 
@@ -302,7 +299,7 @@ impl Machines {
                     .map_or(0, |now| u64::try_from(now.as_nanos()).unwrap_or(u64::MAX)),
             ),
             uploads,
-            preview_reads: Mutex::default(),
+            preview_reads: PreviewReads::default(),
         })
     }
 
@@ -744,23 +741,6 @@ impl Machines {
         // Every request shares one wait, the wait for an earlier read included.
         let deadline = Instant::now() + PREVIEW_WAIT;
         self.forget_preview_reads(None);
-        let read = Arc::clone(
-            self.preview_reads
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entry(machine_id)
-                .or_default(),
-        );
-        let mut unanswered = read.lock().unwrap_or_else(|e| e.into_inner());
-        // The Machine answers an earlier request first, or the link ends. Its answer is old, and
-        // goes with the request here.
-        if let Some(earlier) = unanswered.take() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if earlier.wait_for(left).is_none() {
-                *unanswered = Some(earlier);
-                return none();
-            }
-        }
         let mut asked: Vec<preview::Target> = Vec::new();
         for target in targets {
             let Some(pane) = decode(&target.pane) else {
@@ -777,28 +757,7 @@ impl Machines {
                 known: target.known.as_deref().and_then(previews::read_stamp),
             });
         }
-        let mut found = Vec::new();
-        for chunk in asked.chunks(preview::MAX_WINDOW_PANES) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            let Ok(reply) = link.read_pane_preview_windows(chunk.to_vec()) else {
-                continue;
-            };
-            match reply.wait_for(left) {
-                Some(Ok(ReplyBody::PanePreviewWindows(windows))) => {
-                    found.extend(previews::previews(windows));
-                }
-                // Refused, as for want of room, or the link ended.
-                Some(_) => {}
-                // Still on its way: the next read waits for it, and the rest go then.
-                None => {
-                    *unanswered = Some(reply);
-                    break;
-                }
-            }
-        }
+        let found = self.preview_reads.read(machine_id, &link, &asked, deadline);
         PreviewWindows::Read { previews: found }
     }
 
@@ -1164,9 +1123,7 @@ impl Machines {
     /// paired: a request held for a later read keeps the link, and its reply once it arrives.
     fn forget_preview_reads(&self, machine_id: Option<&str>) {
         self.preview_reads
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|each, _| Some(each.as_str()) != machine_id && self.known(each).is_ok());
+            .let_go(machine_id, |each| self.known(each).is_ok());
     }
 
     fn known(&self, machine_id: &str) -> Result<DirectRouteId, MachinesError> {

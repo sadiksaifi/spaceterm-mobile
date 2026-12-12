@@ -151,3 +151,40 @@ it("keeps a card on screen told while the cards move to new places", async () =>
   expect(moved).toContain("p40");
   expect(before.filter((each) => !moved.has(each))).not.toEqual([]);
 });
+
+it("tells the cards on screen at the canvas's size when the cards end their move", async () => {
+  const onShown = jest.fn<(panes: ReadonlySet<string>) => void>();
+  const canvasOf = (shown: Tab, told = onShown) => (
+    <CanvasView tab={shown} renderTile={() => null} onEmpty={() => {}} onShown={told} />
+  );
+  const { rerender, unmount } = await render(canvasOf(tab));
+  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
+  });
+  const more = { ...tab, panes: [...panes, pane("p40", "p0", "down")] };
+  await rerender(canvasOf(more));
+
+  // While the cards move, the canvas grows taller, as in split view, and shows more of them. The
+  // tiles keep their places: the Panes need more room than either size.
+  await fireEvent(canvas, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 1300 } },
+  });
+  expect(canvasLayout(splitOf(more.panes)!, { width: 370, height: 1268 }).tiles).toEqual(
+    canvasLayout(splitOf(more.panes)!, { width: 370, height: 842 }).tiles,
+  );
+  await act(async () => {
+    jest.advanceTimersByTime(MOVE);
+  });
+  const told = [...onShown.mock.lastCall![0]].sort();
+  await unmount();
+
+  // The same canvas, laid out at the taller size from the start.
+  const settled = jest.fn<(panes: ReadonlySet<string>) => void>();
+  await render(canvasOf(more, settled));
+  const [again] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(again, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 1300 } },
+  });
+  expect(told).toEqual([...settled.mock.lastCall![0]].sort());
+});

@@ -2,6 +2,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
   type ComponentRef,
@@ -200,29 +201,6 @@ export function CanvasView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [covered, laidOut, viewport.width, viewport.height]);
 
-  // Where the tiles were placed last, and where tiles still moving to their new places move from.
-  // A tile on screen where it moves from is on screen until its move ends.
-  const placedLast = useRef<readonly Tile[] | null>(null);
-  const movingFrom = useRef<readonly Tile[]>([]);
-  const placed =
-    layout?.tiles
-      .map(({ pane, x, y, width, height }) => `${pane.id} ${x} ${y} ${width} ${height}`)
-      .join("\n") ?? "";
-  useEffect(() => {
-    if (layout === null) return;
-    const last = placedLast.current;
-    placedLast.current = layout.tiles;
-    if (last === null) return;
-    movingFrom.current = [...movingFrom.current, ...last];
-    const moved = setTimeout(() => {
-      movingFrom.current = [];
-      tellShown();
-    }, MOTION.duration);
-    return () => clearTimeout(moved);
-    // Only a new placement moves the tiles; the timer reads this render's layout.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [placed]);
-
   // The Panes on screen, told only when they change, so a scroll costs no more than this check.
   const told = useRef<string | null>(null);
   const tellShown = () => {
@@ -239,6 +217,31 @@ export function CanvasView({
     told.current = key;
     onShown(new Set(panes));
   };
+  // As the canvas is when the tiles' move ends, which may be another size by then.
+  const tellShownNow = useEffectEvent(tellShown);
+  // Where the tiles were placed last, and where tiles still moving to their new places move from.
+  // A tile on screen where it moves from is on screen until its move ends.
+  const placedLast = useRef<readonly Tile[] | null>(null);
+  const movingFrom = useRef<readonly Tile[]>([]);
+  const placed =
+    layout?.tiles
+      .map(({ pane, x, y, width, height }) => `${pane.id} ${x} ${y} ${width} ${height}`)
+      .join("\n") ?? "";
+  useEffect(() => {
+    if (layout === null) return;
+    const last = placedLast.current;
+    placedLast.current = layout.tiles;
+    if (last === null) return;
+    movingFrom.current = [...movingFrom.current, ...last];
+    const moved = setTimeout(() => {
+      movingFrom.current = [];
+      tellShownNow();
+    }, MOTION.duration);
+    return () => clearTimeout(moved);
+    // Only a new placement moves the tiles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placed]);
+
   useEffect(tellShown);
 
   const tiles =

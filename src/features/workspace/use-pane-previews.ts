@@ -61,6 +61,7 @@ export type Screens = Readonly<Record<string, PaneScreen>>;
 
 const NONE: Screens = {};
 const NO_READS: Readonly<Record<string, PaneRead>> = {};
+const NOWHERE: ReadonlySet<string> = new Set();
 
 /**
  * The last screen read of each Pane, by Machine and Pane, above any one Workspace. Another
@@ -220,15 +221,16 @@ export async function readAhead(
  * `panes` are read again every `PREVIEW_EVERY`, or `FRESH_EVERY` while one shows no text yet, as a
  * starting shell does. Each read also reads every listed Pane with no screen yet that no read has
  * answered for, after the shown ones, so a Tab shown for the first time has its screens too, though
- * a read is refused. A Pane that answered Unavailable goes first in each read until one answers
- * for it, and a listed one goes in them even when not shown. A Machine that sends no previews shows none: its screens go.
- * The
- * reads start over at once when the shown Panes or `size` change, or `told`, what the Machine's
- * list says of them: a Terminal Session that starts, or a command in it, changes the list before
- * the next read is due. A Pane whose Session has just started keeps what it said until its first
- * text is read: see `settled`. A Pane keeps its screen while a read leaves it out, as one that did
- * not arrive in time or was unavailable, and until it is no longer listed. Until its first read, a
- * Pane shows the screen last read of it anywhere, as by `readAhead`.
+ * a read is refused. The shown Panes whose cards are on screen, as `onScreen` says when a read
+ * starts, go first, so a Tab of more Panes than one request takes has them in the first. A Pane
+ * that answered Unavailable goes first in its group in each read until one answers for it, and a
+ * listed one goes in them even when not shown. A Machine that sends no previews shows none: its
+ * screens go. The reads start over at once when the shown Panes or `size` change, or `told`, what
+ * the Machine's list says of them: a Terminal Session that starts, or a command in it, changes the
+ * list before the next read is due. A Pane whose Session has just started keeps what it said until
+ * its first text is read: see `settled`. A Pane keeps its screen while a read leaves it out, as one
+ * that did not arrive in time or was unavailable, and until it is no longer listed. Until its first
+ * read, a Pane shows the screen last read of it anywhere, as by `readAhead`.
  */
 export function usePanePreviews(
   client: Pick<MachineClient, "panePreviews">,
@@ -238,6 +240,7 @@ export function usePanePreviews(
   size: PreviewSize,
   listed: readonly string[] = panes,
   told = "",
+  onScreen: () => ReadonlySet<string> = () => NOWHERE,
 ): Screens {
   const [screens, setScreens] = useState<Screens>(NONE);
   const [inFront, setInFront] = useState(AppState.currentState !== "background");
@@ -250,6 +253,8 @@ export function usePanePreviews(
 
   const kept = listed.join(" ");
   const listedNow = useEffectEvent(() => listed);
+  // Read as each read starts, so scrolling the canvas never starts the reads over.
+  const onScreenNow = useEffectEvent(() => onScreen());
   // What each Pane shows as a read answers.
   const shownNow = useEffectEvent((id: string) => screens[id] ?? lastRead.get(at(machineId, id)));
   // The listed Panes other than `ids` with no screen yet.
@@ -290,7 +295,16 @@ export function usePanePreviews(
         const others = [...warming.current, ...late.current].filter(
           (id) => !ids.includes(id) && listedIds.includes(id),
         );
-        const { asks, held } = asking([ids, [...new Set(others)]], late.current, shownNow);
+        const seen = onScreenNow();
+        const { asks, held } = asking(
+          [
+            ids.filter((id) => seen.has(id)),
+            ids.filter((id) => !seen.has(id)),
+            [...new Set(others)],
+          ],
+          late.current,
+          shownNow,
+        );
         const asked = ask();
         const reply = await panePreviews(machineId, asks, { columns, rows }).catch(() => NO_READS);
         if (stopped) return;

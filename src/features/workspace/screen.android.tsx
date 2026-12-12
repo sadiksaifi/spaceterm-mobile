@@ -113,6 +113,7 @@ export default function CanvasScreen({
       tab={tab}
       covered={session.settled}
       onEmpty={() => session.pickSplit(null)}
+      onShown={session.tilesShown}
       renderTile={(props) => <Tile {...props} session={session} onOpen={open} />}
     />
   );

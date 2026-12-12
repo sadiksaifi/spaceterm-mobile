@@ -79,6 +79,11 @@ export type WorkspaceSession = {
   removal: RemoveWorktree;
   /** The last screens of the Workspace's Panes, by Pane. */
   screens: Screens;
+  /**
+   * The canvas tells the Panes whose tiles are on screen, which the next read of `screens` asks
+   * for first.
+   */
+  tilesShown: (panes: ReadonlySet<string>) => void;
   /** The Tab the bar has selected, `null` while the Workspace has none. */
   tab: Tab | null;
   /**
@@ -738,6 +743,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     previewRoom(useWindowDimensions(), tab?.panes ?? []),
     useTerminalFontSize(),
   );
+  // Kept out of state: a scroll of the canvas renders nothing, and the next read takes it in.
+  const tilesShown = useRef<ReadonlySet<string>>(new Set());
   const screens = usePanePreviews(
     client,
     machineId,
@@ -746,6 +753,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     previews,
     workspace.tabs.flatMap((each) => each.panes.map((pane) => pane.id)),
     tab?.panes.map((pane) => `${pane.name}/${pane.revision ?? ""}`).join("\n"),
+    () => tilesShown.current,
   );
 
   // Kill Workspace, or the Machine leaving, ends the Workspace: Home shows without it. A
@@ -850,6 +858,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     alerts,
     removal,
     screens,
+    tilesShown: (panes) => {
+      tilesShown.current = panes;
+    },
     tab,
     only,
     zoomed: connected ? wanted : null,

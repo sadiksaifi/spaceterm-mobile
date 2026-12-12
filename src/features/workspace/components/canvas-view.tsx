@@ -34,6 +34,7 @@ import {
   canvasLayout,
   entrance,
   reveal,
+  tilesIn,
   visibleArea,
   type Point,
   type Rect,
@@ -72,18 +73,21 @@ export type TileProps = {
  * as `entrance` says and the canvas scrolls just enough to show it; the tiles move into place as
  * Panes come and go. A tap on the canvas outside the tiles reports `onEmpty`. While the screen of
  * the Pane `covered` is over the canvas, the canvas keeps that Pane's tile in view, so Zoom Out
- * lands on a tile the person can see.
+ * lands on a tile the person can see. `onShown` hears the Panes whose tiles are on screen each
+ * time they change.
  */
 export function CanvasView({
   tab,
   covered = null,
   renderTile,
   onEmpty,
+  onShown,
 }: {
   tab: Tab;
   covered?: string | null;
   renderTile: (props: TileProps) => ReactNode;
   onEmpty: () => void;
+  onShown?: (panes: ReadonlySet<string>) => void;
 }) {
   const inset = use(BarInset);
   // On iOS the canvas runs under the header, so the tiles scroll under its glass.
@@ -193,6 +197,24 @@ export function CanvasView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [covered, laidOut, viewport.width, viewport.height]);
 
+  // The Panes on screen, told only when they change, so a scroll costs no more than this check.
+  const told = useRef<string | null>(null);
+  const tellShown = () => {
+    if (layout === null || onShown === undefined) return;
+    const area = visibleArea(
+      offset.current,
+      viewport,
+      { top: header, bottom: inset },
+      { x: CANVAS.side, y: top },
+    );
+    const panes = tilesIn(layout.tiles, area);
+    const key = panes.join(" ");
+    if (key === told.current) return;
+    told.current = key;
+    onShown(new Set(panes));
+  };
+  useEffect(tellShown);
+
   const tiles =
     layout === null ? null : (
       <Pressable
@@ -244,6 +266,7 @@ export function CanvasView({
         x: axis === "y" ? offset.current.x : x,
         y: axis === "x" ? offset.current.y : y,
       };
+      tellShown();
     };
   const onLayout = ({ nativeEvent }: LayoutChangeEvent) => {
     const { width, height } = nativeEvent.layout;

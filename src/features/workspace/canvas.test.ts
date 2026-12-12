@@ -2,7 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import type { Pane, PaneSide } from "@/shared/machines/model";
 
-import { canvasLayout, entrance, previewRoom, reveal, visibleArea, type Rect } from "./canvas";
+import {
+  canvasLayout,
+  entrance,
+  previewRoom,
+  reveal,
+  tilesIn,
+  visibleArea,
+  type Rect,
+} from "./canvas";
 import { splitOf } from "./layout";
 import { previewSize } from "./snapshot";
 
@@ -157,6 +165,23 @@ describe("visibleArea", () => {
     const onScreen = from.y - 100 + 124;
     expect(onScreen).toBe(808);
     expect(onScreen).toBeGreaterThanOrEqual(874 - 90);
+  });
+});
+
+describe("tilesIn", () => {
+  // Four Panes side by side, each at its least width, on a phone's canvas.
+  const { tiles } = layoutOf([pane("a"), pane("b", "a"), pane("c", "b"), pane("d", "c")]);
+
+  it("names the Panes whose tiles show in part or whole, and none just past the edge", () => {
+    expect(tilesIn(tiles, { x: 0, y: 0, width: 343, height: 584 })).toEqual(["a", "b"]);
+    // Scrolled so the view ends where the third tile starts, 416 points across.
+    expect(tilesIn(tiles, { x: 73, y: 0, width: 343, height: 584 })).toEqual(["a", "b"]);
+    expect(tilesIn(tiles, { x: 74, y: 0, width: 343, height: 584 })).toEqual(["a", "b", "c"]);
+    expect(tilesIn(tiles, { x: 624, y: 0, width: 343, height: 584 })).toEqual(["d"]);
+  });
+
+  it("names none of the tiles above or below the view", () => {
+    expect(tilesIn(tiles, { x: 0, y: 584, width: 343, height: 584 })).toEqual([]);
   });
 });
 

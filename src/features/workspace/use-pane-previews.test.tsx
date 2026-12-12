@@ -311,6 +311,38 @@ describe("Pane previews", () => {
     expect(asked(panePreviews).at(-1)).toEqual(["a (stamp a1)"]);
   });
 
+  it("asks first for the Panes whose cards are on screen, the unavailable ones first among them", async () => {
+    // More Panes than one request takes, with the cards of two past the first request's on screen.
+    const panes = Array.from({ length: 40 }, (_, index) => `p${index}`);
+    let onScreen: ReadonlySet<string> = new Set(["p34", "p35"]);
+    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
+    panePreviews
+      .mockResolvedValueOnce({ p2: "unavailable", p35: "unavailable" })
+      .mockResolvedValue({});
+    const { rerender } = await renderHook(() =>
+      usePanePreviews({ panePreviews }, "busy", panes, true, SIZE, panes, "", () => onScreen),
+    );
+    await act(async () => {});
+    expect(asked(panePreviews)[0]?.slice(0, 3)).toEqual(["p34", "p35", "p0"]);
+
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(asked(panePreviews)[1]?.slice(0, 4)).toEqual(["p35", "p34", "p2", "p0"]);
+
+    // A scroll brings other cards on screen: the reads go on at their pace, the next asking first
+    // for those.
+    onScreen = new Set(["p38"]);
+    await rerender({});
+    await act(async () => {});
+    expect(panePreviews).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      jest.advanceTimersByTime(PREVIEW_EVERY);
+    });
+    expect(asked(panePreviews)[2]?.slice(0, 4)).toEqual(["p38", "p2", "p35", "p0"]);
+    expect(asked(panePreviews)[2]).toHaveLength(40);
+  });
+
   it("reads again at once at a new size", async () => {
     const panePreviews = jest.fn<MachineClient["panePreviews"]>();
     panePreviews.mockResolvedValue({ a: screen("a1") });

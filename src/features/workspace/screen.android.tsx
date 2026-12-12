@@ -148,6 +148,8 @@ function Tile({
   const closing = commands.closing(pane.id);
   const splits = session.canSplit(pane);
   const half = picking === null || !splits ? null : splitHalf(picking, tile.width, snapshotHeight);
+  // While a split waits for its Pane, the tile has no Close.
+  const closable = picking === null;
   const item = (label: string, onPress: () => void) => (
     <DropdownMenuItem
       key={label}
@@ -201,7 +203,7 @@ function Tile({
                 terminal={terminal}
                 zoom={zoom}
                 hidden
-                clear={CLOSE_INSET + CLOSE_SIZE}
+                clear={closable ? CLOSE_INSET + CLOSE_SIZE : undefined}
               />
               {half !== null && (
                 <Box
@@ -230,7 +232,7 @@ function Tile({
                   />
                 </Box>
               )}
-              {picking === null && (
+              {closable && (
                 <FilledTonalIconButton
                   enabled={!closing}
                   onClick={() => tab && commands.closePane(tab, pane)}

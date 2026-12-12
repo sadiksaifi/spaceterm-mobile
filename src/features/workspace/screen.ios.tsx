@@ -19,8 +19,14 @@ import {
   strokeBorder,
 } from "@expo/ui/swift-ui/modifiers";
 import { Link, useNavigation, type NativeStackNavigationProp } from "expo-router";
-import { use, useEffect, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { use, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import {
+  Pressable,
+  StyleSheet,
+  View,
+  type GestureResponderEvent,
+  type PressableProps,
+} from "react-native";
 
 import { EdgeSwipeTarget } from "@/modules/edge-swipe";
 import type { SplitSide } from "@/shared/machines/model";
@@ -240,6 +246,7 @@ function Tile({
   const closing = commands.closing(pane.id);
   const splits = session.canSplit(pane);
   const [touch, setTouch] = useState<"none" | "down" | "up">("none");
+  const link = useRef<LinkPress>(null);
   // A tap zooms after the touch ends, and the Pane screen counts as on top a little later.
   useEffect(() => {
     if (touch !== "up") return;
@@ -289,13 +296,7 @@ function Tile({
   );
   const body =
     picking !== null ? (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={pane.name}
-        accessibilityValue={spoken}
-        disabled={!splits}
-        onPress={() => session.split(pane, picking)}
-      >
+      <Pressable accessible={false} disabled={!splits} onPress={() => session.split(pane, picking)}>
         {snapshot}
         {splits && <SplitOverlay side={picking} width={tile.width} height={snapshotHeight} />}
       </Pressable>
@@ -303,16 +304,15 @@ function Tile({
       <Link href={session.paneHref(pane)} asChild>
         <Link.Trigger>
           <Link.AppleZoom alignmentRect={zoomAlignment(tile.width, snapshotHeight, header, zoom)}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={pane.name}
-              accessibilityValue={spoken}
+            <LinkPressable
+              ref={link}
+              accessible={false}
               style={styles.source}
               onPressIn={() => setTouch("down")}
               onPressOut={() => setTouch("up")}
             >
               {snapshot}
-            </Pressable>
+            </LinkPressable>
           </Link.AppleZoom>
         </Link.Trigger>
         <Link.Menu>
@@ -334,10 +334,34 @@ function Tile({
       </Link>
     );
 
+  // VoiceOver's double tap does what a tap does, wherever the tile's middle is: under the bars
+  // or off screen, where a tap VoiceOver made there would land on something else.
+  const activate = () => {
+    if (picking !== null) {
+      if (splits) session.split(pane, picking);
+      return;
+    }
+    // The copy under the zoom comes with the touch, and draws before the zoom starts.
+    setTouch("up");
+    requestAnimationFrame(() => link.current?.press());
+  };
+
   return (
     <View style={styles.fill}>
       {copy}
-      {body}
+      {/* VoiceOver finds no view inside the link's native views, which take no room, so the tile
+          speaks from a view of its size. */}
+      <View
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={pane.name}
+        accessibilityValue={spoken}
+        accessibilityState={{ disabled: picking !== null && !splits }}
+        onAccessibilityTap={activate}
+        style={size}
+      >
+        {body}
+      </View>
       {picking === null && (
         <Host style={styles.close} ignoreSafeArea="all">
           <Button
@@ -380,6 +404,27 @@ function Tile({
       </Host>
     </View>
   );
+}
+
+/** Presses the link from outside it, as a tap on its tile does: with its zoom. */
+type LinkPress = { press: () => void };
+
+/**
+ * A `Pressable` in a link, which takes the press the link hands it. `ref` presses the link as a
+ * tap does, zoom and all, which a press of its own `href` would not: the link adds the zoom's
+ * source to the press it hands its child.
+ */
+function LinkPressable({
+  ref,
+  onPress,
+  ...props
+}: Omit<PressableProps, "onPress"> & {
+  ref: Ref<LinkPress>;
+  /** The link's press, which needs no touch. */
+  onPress?: (event?: GestureResponderEvent) => void;
+}) {
+  useImperativeHandle(ref, () => ({ press: () => onPress?.() }), [onPress]);
+  return <Pressable {...props} onPress={onPress} />;
 }
 
 /** The half of a tile that Split Right or Split Down gives the new Pane, with a plus in it. */

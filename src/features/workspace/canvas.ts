@@ -1,4 +1,4 @@
-import type { NameMetrics } from "@/modules/text-metrics";
+import type { TitleLine } from "@/modules/text-metrics";
 import type { Pane, SplitSide } from "@/shared/machines/model";
 
 import { splitOf, type Split } from "./layout";
@@ -38,15 +38,21 @@ export type NameBand = { height: number; offset: number };
 const SAME = 1 / 1000;
 
 /**
- * The space a tile's name takes under its snapshot, where `line` measures the names in their text
- * style at the system's text size. The name keeps its one line at every text size and in every
- * script, so the space grows and shrinks with its tallest line, and keeps the room around it that
- * `CANVAS.label` has at the default size. It has no greatest size: the canvas moves its tiles
- * apart instead. Every tile has the same space, so the tiles line up.
+ * The space a tile's name takes under its snapshot, where `lines` measure the names on their tiles
+ * in their text style at the system's text size, and `standard` is the style's line at the
+ * system's default size. A name keeps its one line at every text size and in every script, so the
+ * space grows and shrinks with the tallest line, and keeps the room around it that `CANVAS.label`
+ * has at the default size. Every name sits as far down as the one whose glyphs reach highest above
+ * its line needs. It has no greatest size: the canvas moves its tiles apart instead. Every tile has
+ * the same space, so the tiles line up.
  */
-export function nameBand(line: NameMetrics): NameBand {
-  const tallest = line.current + line.above + line.below;
-  return { height: CANVAS.label + Math.ceil(tallest - line.standard - SAME), offset: line.above };
+export function nameBand(standard: number, lines: readonly TitleLine[]): NameBand {
+  const offset = Math.max(0, ...lines.map(({ above }) => above));
+  const reach =
+    lines.length === 0
+      ? standard
+      : Math.max(...lines.map(({ height, above }) => offset - above + height));
+  return { height: CANVAS.label + Math.ceil(reach - standard - SAME), offset };
 }
 
 /**
@@ -63,6 +69,18 @@ export function canvasLayout(split: Split, view: Size, band: number): CanvasLayo
   const tiles: Tile[] = [];
   place(split, { x: 0, y: 0, width, height }, band, tiles);
   return { width, height, tiles };
+}
+
+/**
+ * The name and width of each tile of `split` on a canvas at least `view` in size, which the space
+ * for the names leaves as they are, so the names can be measured at their widths before it is known.
+ */
+export function namedTiles(split: Split | null, view: Size): { name: string; width: number }[] {
+  if (split === null || view.width === 0) return [];
+  return canvasLayout(split, view, CANVAS.label).tiles.map(({ pane, width }) => ({
+    name: pane.name,
+    width,
+  }));
 }
 
 /**

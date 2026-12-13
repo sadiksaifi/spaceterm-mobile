@@ -18,10 +18,17 @@ afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
 // The line of a Pane's name as the system sets it at the default text size.
 jest.mock("@/modules/text-metrics", () => {
-  const line = { current: 18, standard: 18, above: 0, below: 0 };
+  // Every name's line at the default text size.
+  const lines = (count: number) => ({
+    revision: 0,
+    standard: 18,
+    lines: Array.from({ length: count }, () => ({ height: 18, above: 0 })),
+  });
   return {
-    measureSwiftUI: () => line,
-    measureCompose: () => line,
+    measureSwiftUI: (_style: string, _weight: string, texts: readonly string[]) =>
+      lines(texts.length),
+    measureCompose: (_typography: string, titles: readonly unknown[]) => lines(titles.length),
+    textSizeRevision: () => 0,
     addTextSizeListener: () => ({ remove: () => {} }),
   };
 });

@@ -90,6 +90,8 @@ export default function CanvasScreen({
   const terminal = useTerminalColors();
   const fontSize = useTerminalFontSize();
   const zooming = useZooming(session);
+  // A Pane screen has left and shrinks into its tile.
+  const landing = zooming !== null && (session.zoomed ?? session.named) == null;
   if (tab === null) return <View style={styles.fill} />;
   if (only !== null) {
     // As a Pane screen draws it, lined up with the live terminal over it.
@@ -136,6 +138,9 @@ export default function CanvasScreen({
       // in. So the canvas does not scroll to the Pane's tile under a swipe: it scrolls once the
       // swipe is let go short, and never under a screen that leaves.
       covered={session.swiping ? null : session.settled}
+      // Nor do the tiles move from a swipe's start through a Pane screen's landing on its tile, as
+      // when a name's change takes more room for them: it lands where it aimed.
+      held={session.swiping || landing}
       onEmpty={() => session.pickSplit(null)}
       onShown={session.tilesShown}
       renderTile={(props) => (
@@ -398,7 +403,7 @@ function Tile({
           modifiers={[
             font(PANE_NAME_FONT),
             lineLimit(1),
-            frame({ maxWidth: FILL, maxHeight: FILL, alignment: "leading" }),
+            frame({ maxWidth: FILL, maxHeight: FILL, alignment: "topLeading" }),
             padding({ horizontal: 4 }),
             // The canvas makes room for the tallest line, so this only guards the card below
             // from a glyph drawn past its font's line.

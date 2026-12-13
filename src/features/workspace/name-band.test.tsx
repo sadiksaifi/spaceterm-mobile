@@ -5,34 +5,47 @@ import { Dimensions, ScrollView } from "react-native";
 
 import type { Pane, SplitSide, Tab } from "@/shared/machines/model";
 
+import type { NameBand } from "./canvas";
 import { CanvasView, type TileProps } from "./components/canvas-view";
+// iOS's, which Jest renders for unless asked.
+import { usePaneNameBand } from "./pane-name";
 
-// The line of a Pane's name as the native module measures it, at the text size the test picks:
-// iOS Subheadline at the default size until a test changes it. A name with a Burmese letter in it
-// takes Burmese's taller line. The module tells of a change of the text size through
-// `mockTextSize`.
-const mockLine = { current: 17.9, standard: 17.9, above: 0, below: 0 };
-const mockBurmese = { current: 27.3 };
+// The native module on iOS as the tests set it: the line of a name, iOS Subheadline at the default size
+// until a test changes the text size, each change a new revision. A name with a Burmese letter in
+// it takes Burmese's taller line. Every measure is kept in `mockMeasured`, and
+// `mockBeforeListening` runs once after the next measure, as the system may change the text size
+// before anything listens.
+const mockSize = { current: 17.9, revision: 0 };
+const mockBurmese = 27.3;
 const mockTextSize = new Set<() => void>();
+const mockMeasured: string[][] = [];
+let mockBeforeListening: (() => void) | null = null;
 jest.mock("@/modules/text-metrics", () => {
-  const measure = (names: readonly string[]) => ({
-    ...mockLine,
-    current: names.some((name) => /[\u1000-\u109f]/.test(name))
-      ? Math.max(mockLine.current, mockBurmese.current)
-      : mockLine.current,
+  const lineOf = (text: string) => ({
+    height: /[က-႟]/.test(text) ? Math.max(mockSize.current, mockBurmese) : mockSize.current,
+    above: 0,
   });
+  const measure = (texts: readonly string[]) => {
+    mockMeasured.push([...texts]);
+    const measured = { revision: mockSize.revision, standard: 17.9, lines: texts.map(lineOf) };
+    const then = mockBeforeListening;
+    mockBeforeListening = null;
+    then?.();
+    return measured;
+  };
   return {
-    measureSwiftUI: (_style: string, _weight: string, names: readonly string[]) => measure(names),
-    measureCompose: (_typography: string, names: readonly string[]) => measure(names),
+    measureSwiftUI: (_style: string, _weight: string, texts: readonly string[]) => measure(texts),
+    textSizeRevision: () => mockSize.revision,
     addTextSizeListener: (listener: () => void) => {
       mockTextSize.add(listener);
       return { remove: () => mockTextSize.delete(listener) };
     },
   };
 });
-/** The system changes the text size to one whose name line is `current` high. */
+/** The system changes the text size to one whose name line is `current` high, and says so. */
 const changeTextSize = (current: number) => {
-  mockLine.current = current;
+  mockSize.current = current;
+  mockSize.revision += 1;
   mockTextSize.forEach((tell) => tell());
 };
 jest.mock("react-native-reanimated", () => {
@@ -65,44 +78,72 @@ const tab: Tab = {
   name: "t",
   panes: ids.map((id, index) => pane(id, index === 0 ? null : ids[index - 1]!, "down")),
 };
+const BURMESE = "./မင်္ဂလာပါ";
+/** `tab` with its first Pane named in Burmese. */
+const burmese: Tab = {
+  ...tab,
+  panes: tab.panes.map((each, index) => (index === 0 ? { ...each, name: BURMESE } : each)),
+};
 
 const WINDOW = Dimensions.get("window");
 const setFontScale = (fontScale: number) =>
   Dimensions.set({ window: { ...WINDOW, fontScale }, screen: { ...WINDOW, fontScale } });
 
 afterEach(async () => {
+  mockBeforeListening = null;
   await act(async () => changeTextSize(17.9));
   setFontScale(WINDOW.fontScale);
+  mockMeasured.length = 0;
 });
 
+type Shown = { tab?: Tab; covered?: string | null; held?: boolean };
+
 /** The canvas laid out on a phone, and the tiles it asked for as of its last render. */
-async function renderCanvas(shown: Tab = tab, covered: string | null = null) {
+async function renderCanvas(first: Shown = {}) {
   const tiles = new Map<string, TileProps>();
-  await render(
+  const canvas = ({ tab: shown = tab, covered = null, held = false }: Shown) => (
     <CanvasView
       tab={shown}
       covered={covered}
+      held={held}
       renderTile={(props) => {
         tiles.set(props.tile.pane.id, props);
         return null;
       }}
       onEmpty={() => {}}
-    />,
+    />
   );
-  const [canvas] = screen.container.queryAll((each) => each.type === "RCTScrollView");
-  await fireEvent(canvas, "layout", {
+  await render(canvas(first));
+  const [scroll] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(scroll, "layout", {
     nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
   });
   const content = () => {
-    const [scroll] = screen.container.queryAll((each) => each.type === "RCTScrollView");
-    const style = [scroll!.props.contentContainerStyle].flat() as { height?: number }[];
+    const [scrolled] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+    const style = [scrolled!.props.contentContainerStyle].flat() as { height?: number }[];
     return style.reduce((height, each) => each?.height ?? height, 0);
   };
-  return { tiles, content };
+  const show = (next: Shown) => act(async () => screen.rerender(canvas(next)));
+  return { tiles, content, show };
 }
 
 const bands = (tiles: Map<string, TileProps>) =>
   [...tiles.values()].map(({ tile, snapshotHeight }) => tile.height - snapshotHeight);
+
+/** The band one platform's hook gives for `tiles`, as of the last render. */
+async function renderBand(tiles: readonly { name: string; width: number }[]) {
+  const seen: NameBand[] = [];
+  const Probe = ({ shown }: { shown: readonly { name: string; width: number }[] }) => {
+    seen.push(usePaneNameBand(shown));
+    return null;
+  };
+  await render(<Probe shown={tiles} />);
+  return {
+    band: () => seen.at(-1)!,
+    show: (next: readonly { name: string; width: number }[]) =>
+      act(async () => screen.rerender(<Probe shown={next} />)),
+  };
+}
 
 it("leaves the name the 26 points under each tile it had at the default text size", async () => {
   const { tiles } = await renderCanvas();
@@ -145,24 +186,60 @@ it("measures at the new text size when React Native hears of it before the modul
   expect(bands(tiles)).toEqual([34, 34, 34, 34, 34]);
 });
 
+it("takes a change of the text size the module told of before anything listened", async () => {
+  // The module reads the text size the person chose just after the first measure, and tells of
+  // it before the band listens.
+  mockBeforeListening = () => {
+    mockSize.current = 25.06;
+    mockSize.revision += 1;
+  };
+  const { band } = await renderBand([{ name: "a", width: 370 }]);
+
+  expect(band().height).toBe(34);
+});
+
 it("makes room under every tile for the tallest name, one in a taller script among them", async () => {
-  const [first, ...rest] = tab.panes;
-  const { tiles } = await renderCanvas({
-    ...tab,
-    panes: [
-      { ...first!, name: "./\u1019\u1004\u103a\u1039\u1002\u101c\u102c\u1015\u102b" },
-      ...rest,
-    ],
-  });
+  const { tiles } = await renderCanvas({ tab: burmese });
 
   // Burmese's line is 27.3 points at the default size, 9.4 more than San Francisco's.
   expect(bands(tiles)).toEqual([36, 36, 36, 36, 36]);
 });
 
+it("measures only a name that changes, and every name again at a new text size", async () => {
+  const { band, show } = await renderBand([
+    { name: "a", width: 370 },
+    { name: "b", width: 370 },
+  ]);
+  mockMeasured.length = 0;
+
+  await show([
+    { name: "a", width: 370 },
+    { name: BURMESE, width: 370 },
+  ]);
+  expect(mockMeasured).toEqual([[BURMESE]]);
+  expect(band().height).toBe(36);
+
+  await act(async () => changeTextSize(25.06));
+  expect(mockMeasured.at(-1)).toEqual(["a", BURMESE]);
+  expect(band().height).toBe(36);
+});
+
+it("keeps the lines of only so many names", async () => {
+  const { show } = await renderBand([{ name: "name 0", width: 370 }]);
+  for (let index = 1; index < 300; index += 1) await show([{ name: `name ${index}`, width: 370 }]);
+  mockMeasured.length = 0;
+
+  // The latest names are kept; the first is long gone and measured again.
+  await show([{ name: "name 299", width: 370 }]);
+  expect(mockMeasured).toEqual([]);
+  await show([{ name: "name 0", width: 370 }]);
+  expect(mockMeasured).toEqual([["name 0"]]);
+});
+
 it("keeps the tile of the Pane on screen in view as the names above it take more room", async () => {
   const scrollTo = jest.spyOn(ScrollView.prototype, "scrollTo");
   // The last of the five Panes' screen covers the canvas.
-  const { tiles } = await renderCanvas(tab, "e");
+  const { tiles } = await renderCanvas({ covered: "e" });
   const before = tiles.get("e")!.tile.y;
   scrollTo.mockClear();
 
@@ -173,6 +250,33 @@ it("keeps the tile of the Pane on screen in view as the names above it take more
   // The canvas scrolls at once to show all of the tile at its new place, 874 points high.
   const last = scrollTo.mock.lastCall?.[0] as { y: number; animated?: boolean } | undefined;
   expect(last?.animated).toBe(false);
+  expect(last!.y).toBeLessThanOrEqual(after.y);
+  expect(last!.y + 874).toBeGreaterThanOrEqual(after.y + after.height);
+  scrollTo.mockRestore();
+});
+
+it("keeps the tiles where they are while held, and moves them and the Pane's tile in view after", async () => {
+  const scrollTo = jest.spyOn(ScrollView.prototype, "scrollTo");
+  const { tiles, show } = await renderCanvas({ covered: "e" });
+  const aimed = tiles.get("e")!.tile;
+
+  // A swipe takes the Pane's screen back to its tile, and the first Pane's name changes to one
+  // in a taller script meanwhile.
+  await show({ covered: null, held: true });
+  scrollTo.mockClear();
+  await show({ tab: burmese, covered: null, held: true });
+  expect(tiles.get("e")!.tile).toEqual(aimed);
+  expect(bands(tiles)).toEqual([26, 26, 26, 26, 26]);
+  expect(scrollTo).not.toHaveBeenCalled();
+
+  // The swipe lands and lets go.
+  await show({ tab: burmese, covered: null, held: false });
+  const after = tiles.get("e")!.tile;
+  expect(bands(tiles)).toEqual([36, 36, 36, 36, 36]);
+  expect(after.y).toBe(aimed.y + 4 * (36 - 26));
+  // In sight of the person, so the canvas moves to the tile's new place as they watch.
+  const last = scrollTo.mock.lastCall?.[0] as { y: number; animated?: boolean } | undefined;
+  expect(last?.animated).toBe(true);
   expect(last!.y).toBeLessThanOrEqual(after.y);
   expect(last!.y + 874).toBeGreaterThanOrEqual(after.y + after.height);
   scrollTo.mockRestore();

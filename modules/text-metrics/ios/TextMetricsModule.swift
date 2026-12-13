@@ -21,33 +21,39 @@ public class TextMetricsModule: Module {
       self?.textSize = nil
     }
 
-    // See `measureNames` in index.ts.
-    Function("measure") { (textStyle: String, weight: String, texts: [String]) -> [String: Double] in
+    Function("revision") { [weak self] () -> Int in
+      self?.textSize?.now.revision ?? 0
+    }
+
+    // See `measureSwiftUI` in index.ts.
+    Function("measure") { [weak self] (textStyle: String, weight: String, texts: [String]) -> [String: Any] in
       guard let style = TextSize.styles[textStyle] else { throw UnknownTextStyleException(textStyle) }
       let fontWeight = TextSize.weights[weight] ?? .regular
-      let category = textSize?.current ?? .large
-      let font = TextSize.font(style, fontWeight, category)
+      let now = self?.textSize?.now ?? (category: .large, revision: 0)
+      let font = TextSize.font(style, fontWeight, now.category)
       // SwiftUI sets a line as tall as the tallest font in it, a fallback font for another
       // script included, so a text is measured with the fonts it falls back to.
-      let current = texts.reduce(Double(font.lineHeight)) { tallest, text in
-        max(tallest, TextSize.lineHeight(of: text, in: font))
+      let lines = texts.map { text in
+        ["height": max(Double(font.lineHeight), TextSize.lineHeight(of: text, in: font)), "above": 0]
       }
       return [
-        "current": current,
+        "revision": now.revision,
         "standard": Double(TextSize.font(style, fontWeight, .large).lineHeight),
-        "above": 0,
-        "below": 0,
+        "lines": lines,
       ]
     }
   }
 }
 
 /// The text size the person chose. UIKit gives it on the main thread only, and JavaScript asks
-/// for measures on its own thread, so it is kept here as the system changes it, and `changed`
-/// runs after each change. Each measure then reads the size the last `changed` told of.
+/// for measures on its own thread, so it is kept here as the system changes it, with a revision
+/// that counts the changes, and `changed` runs after each change. Each measure then reads the size
+/// the last `changed` told of. The size is read on the main thread soon after the module starts,
+/// so a measure before that is of the default size, at revision 0.
 private final class TextSize {
   private let lock = NSLock()
   private var category = UIContentSizeCategory.large
+  private var revision = 0
   private var observers: [NSObjectProtocol] = []
   private let changed: () -> Void
 
@@ -72,19 +78,20 @@ private final class TextSize {
     for observer in observers { NotificationCenter.default.removeObserver(observer) }
   }
 
-  var current: UIContentSizeCategory {
-    lock.withLock { category }
+  var now: (category: UIContentSizeCategory, revision: Int) {
+    lock.withLock { (category, revision) }
   }
 
   /// On the main thread.
   private func read() {
     let now = MainActor.assumeIsolated { UIApplication.shared.preferredContentSizeCategory }
-    let before = lock.withLock {
-      let before = category
+    let moved = lock.withLock {
+      guard category != now else { return false }
       category = now
-      return before
+      revision += 1
+      return true
     }
-    if now != before { changed() }
+    if moved { changed() }
   }
 
   /// SwiftUI's font for `style` at `weight`, at the text size `category`.

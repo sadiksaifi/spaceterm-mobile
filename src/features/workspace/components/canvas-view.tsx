@@ -35,6 +35,7 @@ import {
   CANVAS,
   canvasLayout,
   entrance,
+  namedTiles,
   reveal,
   tilesIn,
   visibleArea,
@@ -82,19 +83,23 @@ export type TileProps = {
  * as `entrance` says and the canvas scrolls just enough to show it; the tiles move into place as
  * Panes come and go. A tap on the canvas outside the tiles reports `onEmpty`. While the screen of
  * the Pane `covered` is over the canvas, the canvas keeps that Pane's tile in view, so Zoom Out
- * lands on a tile the person can see. `onShown` hears the Panes whose tiles are on screen each
+ * lands on a tile the person can see. While `held`, as while a swipe takes a Pane's screen back to
+ * its tile and it lands there, the tiles keep the space they had for their names, so the screen
+ * lands where it aimed; let go, they take the space for the names now and keep the tile in view. `onShown` hears the Panes whose tiles are on screen each
  * time they change, a tile on its way to a new place counting where it moves from too, with the
  * window's size the canvas measured itself in.
  */
 export function CanvasView({
   tab,
   covered = null,
+  held = false,
   renderTile,
   onEmpty,
   onShown,
 }: {
   tab: Tab;
   covered?: string | null;
+  held?: boolean;
   renderTile: (props: TileProps) => ReactNode;
   onEmpty: () => void;
   onShown?: (panes: ReadonlySet<string>, window: Size) => void;
@@ -117,11 +122,16 @@ export function CanvasView({
   const vertical = useRef<ComponentRef<typeof ScrollView>>(null);
   const horizontal = useRef<ComponentRef<typeof ScrollView>>(null);
   const split = splitOf(tab.panes);
-  const band = usePaneNameBand(tab.panes.map(({ name }) => name));
   const view = {
     width: Math.max(viewport.width - 2 * CANVAS.side, 0),
     height: Math.max(viewport.height - top - BOTTOM - inset, 0),
   };
+  const named = usePaneNameBand(namedTiles(split, view));
+  // While `held`, the tiles keep the space for the names they had, so they stay where they are.
+  const [kept, keep] = useState(named);
+  const moved = kept.height !== named.height || kept.offset !== named.offset;
+  if (!held && moved) keep(named);
+  const band = held ? kept : named;
   const layout = split === null || view.width === 0 ? null : canvasLayout(split, view, band.height);
   const content = {
     width: (layout?.width ?? 0) + 2 * CANVAS.side,
@@ -217,6 +227,19 @@ export function CanvasView({
     // makes room for the names of the tiles above it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [covered, laidOut, viewport.width, viewport.height, coveredPlace]);
+  // The Pane last covered, which a Pane screen held over the canvas leaves for.
+  const left = useRef<string | null>(null);
+  useEffect(() => {
+    if (covered !== null) left.current = covered;
+  }, [covered]);
+  useEffect(() => {
+    if (held || covered !== null || left.current === null || !laidOut) return;
+    // Let go with no Pane over the canvas: the screen has left for the tile, which then takes its
+    // place for the names' space now, so it is kept in view there. A Pane still covered is shown
+    // as above.
+    show([left.current], true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [held]);
 
   // The Panes on screen, told only when they change, so a scroll costs no more than this check.
   const told = useRef<string | null>(null);

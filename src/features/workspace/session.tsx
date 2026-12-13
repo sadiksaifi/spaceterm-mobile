@@ -29,10 +29,11 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
 import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceAction } from "./entry";
-import { previewRoom, type Size } from "./canvas";
+import { namedTiles, previewRoom, type Size } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
+import { splitOf } from "./layout";
 import { usePaneNameBand } from "./pane-name";
 import { workspaceView, type WorkspaceView } from "./model";
 import { settledView, shownView } from "./saved-view";
@@ -745,7 +746,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     previewRoom(
       window,
       tab?.panes ?? [],
-      usePaneNameBand(tab?.panes.map(({ name }) => name) ?? []).height,
+      usePaneNameBand(namedTiles(splitOf(tab?.panes ?? []), window)).height,
     ),
     useTerminalFontSize(),
   );

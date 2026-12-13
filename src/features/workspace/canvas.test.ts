@@ -7,6 +7,7 @@ import {
   canvasLayout,
   entrance,
   nameBand,
+  namedTiles,
   previewRoom,
   reveal,
   tilesIn,
@@ -112,43 +113,66 @@ describe("canvasLayout", () => {
 });
 
 describe("nameBand", () => {
-  const line = (current: number, standard: number, above = 0, below = 0) => ({
-    current,
-    standard,
-    above,
-    below,
-  });
-  const height = (...args: Parameters<typeof line>) => nameBand(line(...args)).height;
+  const line = (height: number, above = 0) => ({ height, above });
+  const height = (standard: number, ...heights: number[]) =>
+    nameBand(
+      standard,
+      heights.map((each) => line(each)),
+    ).height;
 
   it("is the band the canvas had before at the default text size", () => {
-    expect(nameBand(line(17.9, 17.9))).toEqual({ height: 26, offset: 0 });
+    expect(nameBand(17.9, [line(17.9), line(17.9)])).toEqual({ height: 26, offset: 0 });
     expect(height(20, 20)).toBe(CANVAS.label);
     // A Latin name measures its line a hair off the font's own.
-    expect(height(17.9004, 17.9)).toBe(26);
+    expect(height(17.9, 17.9004)).toBe(26);
+    // With no names, as with no tiles.
+    expect(nameBand(17.9, [])).toEqual({ height: 26, offset: 0 });
   });
 
   it("grows with the line at larger text sizes, rounded up to whole points", () => {
     // iOS Subheadline at the largest standard size and the largest accessibility size.
-    expect(height(25.06, 17.9)).toBe(34);
-    expect(height(50.12, 17.9)).toBe(59);
+    expect(height(17.9, 25.06)).toBe(34);
+    expect(height(17.9, 50.12)).toBe(59);
     // Title Small at Android's font scale 2.0.
-    expect(height(37.14, 20)).toBe(44);
+    expect(height(20, 37.14)).toBe(44);
   });
 
   it("has no greatest size", () => {
-    expect(height(400, 17.9)).toBe(26 + 383);
+    expect(height(17.9, 400)).toBe(26 + 383);
   });
 
   it("shrinks with the line at smaller text sizes", () => {
-    expect(height(14.32, 17.9)).toBe(23);
+    expect(height(17.9, 14.32)).toBe(23);
   });
 
-  it("makes room for a name in a script whose font is taller", () => {
+  it("makes room for the tallest name, one in a script whose font is taller", () => {
     // iOS: a Burmese name's line is taller than San Francisco's at the default size.
-    expect(height(27.3, 17.9)).toBe(36);
-    // Android: the line keeps its height, and the font draws past it above and below, so the
-    // name moves down by what it draws above.
-    expect(nameBand(line(20, 20, 4.5, 3.25))).toEqual({ height: 34, offset: 4.5 });
+    expect(height(17.9, 17.9, 27.3, 17.9)).toBe(36);
+    // Android: the line keeps its height, and the font draws past it above and below, so every
+    // name moves down by what the highest one draws above.
+    expect(nameBand(20, [line(20), line(27.75, 4.5)])).toEqual({ height: 34, offset: 4.5 });
+  });
+
+  it("makes room for names that reach past their lines in different ways", () => {
+    // One reaches 6 above its line, which moves every name down 6; another reaches 10 below.
+    const band = nameBand(20, [line(26, 6), line(30, 0)]);
+
+    expect(band.offset).toBe(6);
+    // The second, 6 down, ends 36 under the top of the space.
+    expect(band.height).toBe(26 + 36 - 20);
+  });
+});
+
+describe("namedTiles", () => {
+  it("gives each tile's name and its width, which the space for the names leaves as it is", () => {
+    const panes = [pane("logs"), pane("api", "logs", "down"), pane("db", "api", "right")];
+
+    expect(namedTiles(splitOf(panes), VIEW)).toEqual([
+      { name: "logs", width: 408 },
+      { name: "api", width: 200 },
+      { name: "db", width: 200 },
+    ]);
+    expect(namedTiles(null, VIEW)).toEqual([]);
   });
 });
 

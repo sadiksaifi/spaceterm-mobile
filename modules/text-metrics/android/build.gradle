@@ -18,6 +18,7 @@ android {
 }
 
 dependencies {
-  // ../../compose-versions.test.ts fails when this differs from @expo/ui's build.gradle.
+  // ../../compose-versions.test.ts fails when these differ from @expo/ui's build.gradle.
   implementation 'androidx.compose.ui:ui-android:1.12.1'
+  implementation 'androidx.compose.material3:material3-android:1.5.0-beta01'
 }

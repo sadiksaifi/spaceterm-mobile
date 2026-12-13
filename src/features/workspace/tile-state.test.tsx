@@ -45,8 +45,12 @@ const mockOpened = jest.fn<(paneId: string) => void>();
 
 // The line of a Pane's name as the system sets it at the default text size.
 jest.mock("@/modules/text-metrics", () => {
-  const line = { current: 18, standard: 18 };
-  return { swiftUILineHeight: () => line, composeLineHeight: () => line };
+  const line = { current: 18, standard: 18, above: 0, below: 0 };
+  return {
+    measureSwiftUI: () => line,
+    measureCompose: () => line,
+    addTextSizeListener: () => ({ remove: () => {} }),
+  };
 });
 jest.mock("expo-router", () => {
   const { Children, cloneElement, isValidElement, useEffect, useSyncExternalStore } =

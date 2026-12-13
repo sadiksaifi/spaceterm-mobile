@@ -742,7 +742,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // window included, and the zoom into its Pane as much as the page does.
   const window = useWindowDimensions();
   const previews = previewSize(
-    previewRoom(window, tab?.panes ?? [], usePaneNameBand()),
+    previewRoom(
+      window,
+      tab?.panes ?? [],
+      usePaneNameBand(tab?.panes.map(({ name }) => name) ?? []).height,
+    ),
     useTerminalFontSize(),
   );
   const tilesShown = useTilesShown(tab?.id ?? null, window);

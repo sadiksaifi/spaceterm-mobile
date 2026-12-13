@@ -1,4 +1,4 @@
-import type { LineHeight } from "@/modules/text-metrics";
+import type { NameMetrics } from "@/modules/text-metrics";
 import type { Pane, SplitSide } from "@/shared/machines/model";
 
 import { splitOf, type Split } from "./layout";
@@ -28,13 +28,25 @@ export type Tile = Rect & { pane: Pane };
 export type CanvasLayout = Size & { tiles: readonly Tile[] };
 
 /**
- * The space a tile's name takes under its snapshot, where a `line` of the name's text style is as
- * high as the system sets it. The name keeps its one line at every text size, so the space grows
- * and shrinks with the line and keeps the room around it that `CANVAS.label` has at the default
- * size. It has no greatest size: the canvas moves its tiles apart instead.
+ * The space under every tile for its name: `height` in all, the gap above the name included, and
+ * how far below its usual place the name's line sits, its `offset`, so a font that draws above the
+ * line has room there too.
  */
-export function nameBand(line: LineHeight): number {
-  return CANVAS.label + Math.ceil(line.current - line.standard);
+export type NameBand = { height: number; offset: number };
+
+/** Measures closer than this are the same, as a font's line and a text's line in that font. */
+const SAME = 1 / 1000;
+
+/**
+ * The space a tile's name takes under its snapshot, where `line` measures the names in their text
+ * style at the system's text size. The name keeps its one line at every text size and in every
+ * script, so the space grows and shrinks with its tallest line, and keeps the room around it that
+ * `CANVAS.label` has at the default size. It has no greatest size: the canvas moves its tiles
+ * apart instead. Every tile has the same space, so the tiles line up.
+ */
+export function nameBand(line: NameMetrics): NameBand {
+  const tallest = line.current + line.above + line.below;
+  return { height: CANVAS.label + Math.ceil(tallest - line.standard - SAME), offset: line.above };
 }
 
 /**

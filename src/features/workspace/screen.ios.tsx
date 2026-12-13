@@ -4,6 +4,7 @@ import {
   accessibilityLabel,
   background,
   buttonStyle,
+  clipped,
   clipShape,
   contentShape,
   disabled,
@@ -397,8 +398,11 @@ function Tile({
           modifiers={[
             font(PANE_NAME_FONT),
             lineLimit(1),
-            frame({ maxWidth: FILL, alignment: "leading" }),
+            frame({ maxWidth: FILL, maxHeight: FILL, alignment: "leading" }),
             padding({ horizontal: 4 }),
+            // The canvas makes room for the tallest line, so this only guards the card below
+            // from a glyph drawn past its font's line.
+            clipped(),
           ]}
         >
           {pane.name}

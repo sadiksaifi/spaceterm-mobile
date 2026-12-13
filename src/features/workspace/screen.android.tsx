@@ -41,7 +41,7 @@ import { LiveTerminal } from "./components/android/live-terminal";
 import { PaneSnapshot } from "./components/android/pane-snapshot";
 import { BarInset, closePaneAction } from "./frame-model";
 import { paneOpener } from "./open-pane";
-import { PANE_NAME_TYPE } from "./pane-name.android";
+import { PANE_NAME_TYPOGRAPHY } from "./pane-name.android";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom } from "./snapshot";
@@ -52,6 +52,8 @@ import { spokenSession, text } from "./text";
 const CORNER = 16;
 const CLOSE_SIZE = 32;
 const CLOSE_INSET = 6;
+/** The space between the snapshot and the name under it. */
+const NAME_GAP = 6;
 const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 196;
@@ -128,6 +130,7 @@ export default function CanvasScreen({
 function Tile({
   tile,
   snapshotHeight,
+  nameOffset,
   nameHidden,
   session,
   onOpen,
@@ -257,14 +260,28 @@ function Tile({
             {item(text.splitDown, () => session.split(pane, "down"))}
           </DropdownMenu.Items>
         </DropdownMenu>
-        <Text
-          maxLines={1}
-          overflow="ellipsis"
-          style={{ typography: PANE_NAME_TYPE.typography }}
-          modifiers={[width(tile.width), padding(4, 6, 4, 0), alpha(nameHidden ? 0 : 1)]}
+        {/* The canvas makes room for the tallest line, so the clip only guards the card below
+            from a glyph drawn past its font's line. */}
+        <Box
+          modifiers={[
+            width(tile.width),
+            height(tile.height - snapshotHeight),
+            clip(Shapes.Rectangle),
+          ]}
         >
-          {pane.name}
-        </Text>
+          <Text
+            maxLines={1}
+            overflow="ellipsis"
+            style={{ typography: PANE_NAME_TYPOGRAPHY }}
+            modifiers={[
+              fillMaxWidth(),
+              padding(4, NAME_GAP + nameOffset, 4, 0),
+              alpha(nameHidden ? 0 : 1),
+            ]}
+          >
+            {pane.name}
+          </Text>
+        </Box>
       </Column>
     </ScreenHost>
   );

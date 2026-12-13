@@ -37,8 +37,12 @@ afterEach(() => pruneCommands({ starting: false, machines: [] }));
 const mockBack: (() => boolean | null | undefined)[] = [];
 // The line of a Pane's name as the system sets it at the default text size.
 jest.mock("@/modules/text-metrics", () => {
-  const line = { current: 18, standard: 18 };
-  return { swiftUILineHeight: () => line, composeLineHeight: () => line };
+  const line = { current: 18, standard: 18, above: 0, below: 0 };
+  return {
+    measureSwiftUI: () => line,
+    measureCompose: () => line,
+    addTextSizeListener: () => ({ remove: () => {} }),
+  };
 });
 jest.mock("react-native/Libraries/Utilities/BackHandler", () => ({
   __esModule: true,

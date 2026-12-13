@@ -112,25 +112,43 @@ describe("canvasLayout", () => {
 });
 
 describe("nameBand", () => {
+  const line = (current: number, standard: number, above = 0, below = 0) => ({
+    current,
+    standard,
+    above,
+    below,
+  });
+  const height = (...args: Parameters<typeof line>) => nameBand(line(...args)).height;
+
   it("is the band the canvas had before at the default text size", () => {
-    expect(nameBand({ current: 17.9, standard: 17.9 })).toBe(26);
-    expect(nameBand({ current: 20, standard: 20 })).toBe(CANVAS.label);
+    expect(nameBand(line(17.9, 17.9))).toEqual({ height: 26, offset: 0 });
+    expect(height(20, 20)).toBe(CANVAS.label);
+    // A Latin name measures its line a hair off the font's own.
+    expect(height(17.9004, 17.9)).toBe(26);
   });
 
   it("grows with the line at larger text sizes, rounded up to whole points", () => {
     // iOS Subheadline at the largest standard size and the largest accessibility size.
-    expect(nameBand({ current: 25.06, standard: 17.9 })).toBe(34);
-    expect(nameBand({ current: 50.12, standard: 17.9 })).toBe(59);
+    expect(height(25.06, 17.9)).toBe(34);
+    expect(height(50.12, 17.9)).toBe(59);
     // Title Small at Android's font scale 2.0.
-    expect(nameBand({ current: 37.14, standard: 20 })).toBe(44);
+    expect(height(37.14, 20)).toBe(44);
   });
 
   it("has no greatest size", () => {
-    expect(nameBand({ current: 400, standard: 17.9 })).toBe(26 + 383);
+    expect(height(400, 17.9)).toBe(26 + 383);
   });
 
   it("shrinks with the line at smaller text sizes", () => {
-    expect(nameBand({ current: 14.32, standard: 17.9 })).toBe(23);
+    expect(height(14.32, 17.9)).toBe(23);
+  });
+
+  it("makes room for a name in a script whose font is taller", () => {
+    // iOS: a Burmese name's line is taller than San Francisco's at the default size.
+    expect(height(27.3, 17.9)).toBe(36);
+    // Android: the line keeps its height, and the font draws past it above and below, so the
+    // name moves down by what it draws above.
+    expect(nameBand(line(20, 20, 4.5, 3.25))).toEqual({ height: 34, offset: 4.5 });
   });
 });
 

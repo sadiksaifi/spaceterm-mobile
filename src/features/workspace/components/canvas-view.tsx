@@ -69,6 +69,8 @@ export type TileProps = {
   tile: Tile;
   /** The snapshot's height: the tile's, less the space its name takes under it. */
   snapshotHeight: number;
+  /** How far below its usual place the name's line sits: see `NameBand`. */
+  nameOffset: number;
   /** While a new tile comes out from under its source, its name waits, so the names don't overlap. */
   nameHidden: boolean;
 };
@@ -115,12 +117,12 @@ export function CanvasView({
   const vertical = useRef<ComponentRef<typeof ScrollView>>(null);
   const horizontal = useRef<ComponentRef<typeof ScrollView>>(null);
   const split = splitOf(tab.panes);
-  const band = usePaneNameBand();
+  const band = usePaneNameBand(tab.panes.map(({ name }) => name));
   const view = {
     width: Math.max(viewport.width - 2 * CANVAS.side, 0),
     height: Math.max(viewport.height - top - BOTTOM - inset, 0),
   };
-  const layout = split === null || view.width === 0 ? null : canvasLayout(split, view, band);
+  const layout = split === null || view.width === 0 ? null : canvasLayout(split, view, band.height);
   const content = {
     width: (layout?.width ?? 0) + 2 * CANVAS.side,
     height: (layout?.height ?? 0) + top + BOTTOM + inset,
@@ -203,12 +205,18 @@ export function CanvasView({
   }, [arrived]);
   // Under a Pane's screen, at once: nobody sees the canvas move.
   const laidOut = layout !== null;
+  const coveredTile = layout?.tiles.find(({ pane }) => pane.id === covered);
+  const coveredPlace =
+    coveredTile === undefined
+      ? null
+      : `${coveredTile.x} ${coveredTile.y} ${coveredTile.width} ${coveredTile.height}`;
   useEffect(() => {
     if (covered !== null && laidOut) show([covered], false);
     // The Pane's tile is shown as its screen settles over the canvas, and as the canvas is laid out
-    // under it or to another size.
+    // under it, to another size, or with the tile in another place, as when a larger text size
+    // makes room for the names of the tiles above it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [covered, laidOut, viewport.width, viewport.height]);
+  }, [covered, laidOut, viewport.width, viewport.height, coveredPlace]);
 
   // The Panes on screen, told only when they change, so a scroll costs no more than this check.
   const told = useRef<string | null>(null);
@@ -286,7 +294,8 @@ export function CanvasView({
               >
                 {renderTile({
                   tile,
-                  snapshotHeight: tile.height - band,
+                  snapshotHeight: tile.height - band.height,
+                  nameOffset: band.offset,
                   nameHidden: beneath,
                 })}
               </Animated.View>

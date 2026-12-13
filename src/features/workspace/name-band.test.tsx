@@ -96,7 +96,7 @@ afterEach(async () => {
 });
 
 type Shown = { tab?: Tab; covered?: string | null };
-type BandShown = { tab: string; height: number } | null;
+type BandShown = { tab: string; height: number | null } | null;
 
 /** The canvas laid out on a phone, and the tiles it asked for as of its last render. */
 async function renderCanvas(
@@ -150,21 +150,21 @@ async function renderBand(tiles: readonly { name: string; width: number }[]) {
 
 // The canvas keeps the size it last had for the next one that mounts, so the test of a canvas that
 // mounts before it knows its size goes first.
-it("tells the space for the names once it has laid out its tiles, and nothing as it goes", async () => {
+it("tells its Tab as it mounts, the space for the names once laid out, and nothing as it goes", async () => {
   const told: [string, BandShown][] = [];
   const onBand = (canvas: string, shown: BandShown) => void told.push([canvas, shown]);
   await render(
     <CanvasView tab={burmese} renderTile={() => null} onEmpty={() => {}} onBand={onBand} />,
   );
-  // Before its first layout the canvas measures no names, and tells nothing.
-  expect(told).toEqual([]);
+  // Before its first layout the canvas measures no names, and tells only its Tab.
+  expect(told).toEqual([[expect.any(String), { tab: "t", height: null }]]);
 
   const [scroll] = screen.container.queryAll((each) => each.type === "RCTScrollView");
   await fireEvent(scroll, "layout", {
     nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
   });
-  expect(told).toEqual([[expect.any(String), { tab: "t", height: 36 }]]);
   const [[canvas]] = told;
+  expect(told.slice(1)).toEqual([[canvas, { tab: "t", height: 36 }]]);
 
   await act(async () => screen.unmount());
   expect(told.at(-1)).toEqual([canvas, null]);
@@ -270,6 +270,29 @@ it("lets go of the names a band showed once it goes, past so many", async () => 
   // The first names it showed are long gone, and measured again.
   await renderBand([{ name: "gone 0", width: 370 }]);
   expect(mockMeasured).toEqual([["gone 0"]]);
+});
+
+it("keeps the names of a band that comes as another goes", async () => {
+  const names = (prefix: string) =>
+    Array.from({ length: 300 }, (_, index) => ({ name: `${prefix} ${index}`, width: 370 }));
+  const [leaving, coming] = [names("leaving"), names("coming")];
+  const Band = ({ shown }: { shown: readonly { name: string; width: number }[] }) => {
+    usePaneNameBand(shown);
+    return null;
+  };
+  // One canvas goes and another comes in its place in the same commit, as at a Tab's switch.
+  const Canvas = ({ which }: { which: "leaving" | "coming" }) =>
+    which === "leaving" ? (
+      <Band key="leaving" shown={leaving} />
+    ) : (
+      <Band key="coming" shown={coming} />
+    );
+  await render(<Canvas which="leaving" />);
+  await act(async () => screen.rerender(<Canvas which="coming" />));
+  mockMeasured.length = 0;
+
+  await act(async () => screen.rerender(<Canvas which="coming" />));
+  expect(mockMeasured).toEqual([]);
 });
 
 it("keeps none of the names of a render React drops", async () => {

@@ -84,9 +84,9 @@ export type TileProps = {
  * as `entrance` says and the canvas scrolls just enough to show it; the tiles move into place as
  * Panes come and go. A tap on the canvas outside the tiles reports `onEmpty`. While the screen of
  * the Pane `covered` is over the canvas, the canvas keeps that Pane's tile in view, so Zoom Out
- * lands on a tile the person can see. `onBand` hears, by the canvas's own `id`, the height of the
- * space its tiles take for their names once it has laid out its Tab, again each time that changes,
- * and `null` as the canvas goes. `onShown` hears the Panes whose tiles are on screen each time they
+ * lands on a tile the person can see. `onBand` hears, by the canvas's own `id`, its Tab as it
+ * mounts, and the height of the space its tiles take for their names once it has laid out the Tab,
+ * again each time that changes, and `null` as the canvas goes. `onShown` hears the Panes whose tiles are on screen each time they
  * change, a tile on its way to a new place counting where it moves from too, with the window's size
  * the canvas measured itself in.
  */
@@ -102,7 +102,7 @@ export function CanvasView({
   covered?: string | null;
   renderTile: (props: TileProps) => ReactNode;
   onEmpty: () => void;
-  onBand?: (canvas: string, shown: { tab: string; height: number } | null) => void;
+  onBand?: (canvas: string, shown: { tab: string; height: number | null } | null) => void;
   onShown?: (panes: ReadonlySet<string>, window: Size) => void;
 }) {
   const inset = use(BarInset);
@@ -132,13 +132,11 @@ export function CanvasView({
   // Told once the tiles are laid out with it: before, the canvas measures no names yet.
   const canvas = useId();
   const laidOutBand = layout === null ? null : band.height;
-  const tellBand = useEffectEvent((height: number | null) =>
-    onBand?.(canvas, height === null ? null : { tab: tab.id, height }),
+  const tellBand = useEffectEvent((height: number | null | undefined) =>
+    onBand?.(canvas, height === undefined ? null : { tab: tab.id, height }),
   );
-  useEffect(() => {
-    if (laidOutBand !== null) tellBand(laidOutBand);
-  }, [tab.id, laidOutBand]);
-  useEffect(() => () => tellBand(null), []);
+  useEffect(() => tellBand(laidOutBand), [tab.id, laidOutBand]);
+  useEffect(() => () => tellBand(undefined), []);
   const content = {
     width: (layout?.width ?? 0) + 2 * CANVAS.side,
     height: (layout?.height ?? 0) + top + BOTTOM + inset,

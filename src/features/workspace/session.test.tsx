@@ -1138,39 +1138,46 @@ describe("the size the cards' screens are read at", () => {
       ([, , size]) => size,
     );
 
-  it("follows the space for names the canvas lays its tiles out with", async () => {
+  it("follows the space for names of the last canvas mounted for the Tab", async () => {
     const { client } = await open([stacked], { tab: "t1", zoom: {} });
     await settle();
-    // Before the canvas lays out the Tab, the space the names take now: the default 26 points.
+    // Before a canvas lays out the Tab, the space the names take now: 26 points.
     const [before] = sizes(client);
     expect(before).toBeDefined();
+    const sized = async (canvas: string, height: number | null, tab = "t1") => {
+      await act(async () => session.bandShown(canvas, { tab, height }));
+      await settle();
+      return sizes(client).at(-1)!;
+    };
 
-    // The canvas lays out its tiles with more space for the names than the window's tiles take,
-    // as on Android for names cut at the canvas's narrower tiles.
-    const tall = { tab: "t1", height: 26 + 400 };
-    await act(async () => session.bandShown("canvas", tall));
-    await settle();
-    const after = sizes(client).at(-1)!;
-    expect(after.rows).toBeGreaterThan(before!.rows);
-    expect(after.columns).toBe(before!.columns);
+    // Two canvases draw the Tab, as at a switch from a Pane screen. The older has laid it out,
+    // with more space for the names than the window's tiles take, as on Android for names cut at
+    // the canvas's narrower tiles. The newer has only mounted, and changes nothing yet.
+    expect(await sized("older", null)).toEqual(before);
+    const older = await sized("older", 26 + 400);
+    expect(older.rows).toBeGreaterThan(before!.rows);
+    expect(older.columns).toBe(before!.columns);
+    expect(await sized("newer", null)).toEqual(older);
 
-    // Another canvas that comes for the Tab counts over it, and the first counts again as that
-    // one goes, whichever tells last.
-    await act(async () => session.bandShown("another", { tab: "t1", height: 26 }));
+    // The newer lays out, and counts. The older lays out again after, at another width, which
+    // changes nothing while the newer is there.
+    const newer = await sized("newer", 26 + 100);
+    expect(newer.rows).toBeLessThan(older.rows);
+    expect(newer.rows).toBeGreaterThan(before!.rows);
+    expect(await sized("older", 26 + 300)).toEqual(newer);
+
+    // The newer goes, and the older counts.
+    await act(async () => session.bandShown("newer", null));
     await settle();
-    expect(sizes(client).at(-1)).toEqual(before);
-    await act(async () => session.bandShown("canvas", { tab: "t1", height: 26 + 400 }));
-    await act(async () => session.bandShown("another", null));
-    await settle();
-    expect(sizes(client).at(-1)).toEqual(after);
+    const left = sizes(client).at(-1)!;
+    expect(left.rows).toBeGreaterThan(newer.rows);
+    expect(left.rows).toBeLessThan(older.rows);
 
     // Laid out for another Tab, the canvas says nothing of this one's, which takes the space the
     // names take now again. Gone, it says nothing at all.
-    await act(async () => session.bandShown("canvas", { tab: "t2", height: 26 + 400 }));
-    await settle();
-    expect(sizes(client).at(-1)).toEqual(before);
-    await act(async () => session.bandShown("canvas", tall));
-    await act(async () => session.bandShown("canvas", null));
+    expect(await sized("older", 26 + 400, "t2")).toEqual(before);
+    expect(await sized("older", 26 + 400)).toEqual(older);
+    await act(async () => session.bandShown("older", null));
     await settle();
     expect(sizes(client).at(-1)).toEqual(before);
   });

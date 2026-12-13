@@ -87,11 +87,11 @@ export type WorkspaceSession = {
    */
   tilesShown: (panes: ReadonlySet<string>, window: Size) => void;
   /**
-   * Each canvas tells, by its own id, the height of the space under its tiles for their names, which
-   * the cards' screens are sized by, as it lays out a Tab and each time that space changes, and
-   * `null` as it goes.
+   * Each canvas tells, by its own id, its Tab as it mounts, the height of the space under its tiles
+   * for their names, which the cards' screens are sized by, once it has laid out the Tab and each
+   * time that space changes, and `null` as it goes.
    */
-  bandShown: (canvas: string, shown: { tab: string; height: number } | null) => void;
+  bandShown: (canvas: string, shown: { tab: string; height: number | null } | null) => void;
   /** The Tab the bar has selected, `null` while the Workspace has none. */
   tab: Tab | null;
   /**
@@ -749,28 +749,32 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // window included, and the zoom into its Pane as much as the page does. The cards take the
   // space for names the canvas lays them out with, which on Android depends on the tiles' widths
   // in the canvas's own size; until a canvas lays out the Tab, the space the names take on tiles
-  // the window's size. Of canvases that show the Tab, the one that came last counts.
+  // the window's size. Of canvases that have laid out the Tab, the one mounted last counts.
   const window = useWindowDimensions();
   const [canvasBands, setCanvasBands] = useState<
-    ReadonlyMap<string, { tab: string; height: number }>
+    ReadonlyMap<string, { tab: string; height: number | null }>
   >(new Map());
   const namesNow = usePaneNameBand(namedTiles(splitOf(tab?.panes ?? []), window)).height;
   const band =
-    [...canvasBands.values()].findLast((shown) => shown.tab === tab?.id)?.height ?? namesNow;
-  const bandShown = useCallback((canvas: string, shown: { tab: string; height: number } | null) => {
-    setCanvasBands((before) => {
-      const was = before.get(canvas);
-      if (
-        shown === null ? was === undefined : was?.tab === shown.tab && was.height === shown.height
-      )
-        return before;
-      // A canvas keeps its place among them as its space changes.
-      const next = new Map(before);
-      if (shown === null) next.delete(canvas);
-      else next.set(canvas, shown);
-      return next;
-    });
-  }, []);
+    [...canvasBands.values()].findLast((shown) => shown.tab === tab?.id && shown.height !== null)
+      ?.height ?? namesNow;
+  const bandShown = useCallback(
+    (canvas: string, shown: { tab: string; height: number | null } | null) => {
+      setCanvasBands((before) => {
+        const was = before.get(canvas);
+        if (
+          shown === null ? was === undefined : was?.tab === shown.tab && was.height === shown.height
+        )
+          return before;
+        // A canvas keeps the place it took as it mounted, whatever it tells after.
+        const next = new Map(before);
+        if (shown === null) next.delete(canvas);
+        else next.set(canvas, shown);
+        return next;
+      });
+    },
+    [],
+  );
   const previews = previewSize(previewRoom(window, tab?.panes ?? [], band), useTerminalFontSize());
   const tilesShown = useTilesShown(tab?.id ?? null, window);
   const screens = usePanePreviews(

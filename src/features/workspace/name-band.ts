@@ -99,6 +99,24 @@ function linesOf(titles: readonly Title[], measure: NameMeasure) {
   return { standard: at.standard ?? 0, lines, keys };
 }
 
+/** The measures to trim once the commit under way has registered every band and let go of those gone. */
+const trimming = new Set<NameMeasure>();
+
+/**
+ * Trims `measure`'s lines once React has run every effect of the commit under way, so a band that
+ * goes in the same commit as another comes drops none of the names the new one shows.
+ */
+function trimSoon(measure: NameMeasure) {
+  if (trimming.size === 0) {
+    queueMicrotask(() => {
+      const each = [...trimming];
+      trimming.clear();
+      each.forEach(trim);
+    });
+  }
+  trimming.add(measure);
+}
+
 /** Drops the least recently used lines of `measure` past `KEPT` of those no band shows now. */
 function trim(measure: NameMeasure) {
   const at = kept.get(measure);
@@ -126,12 +144,12 @@ export function useNameBand(titles: readonly Title[], measure: NameMeasure): Nam
   const showing = JSON.stringify(keys);
   useEffect(() => {
     shown.set(band, new Set(JSON.parse(showing) as string[]));
-    trim(measure);
+    trimSoon(measure);
   }, [band, measure, showing]);
   useEffect(
     () => () => {
       shown.delete(band);
-      trim(measure);
+      trimSoon(measure);
     },
     [band, measure],
   );

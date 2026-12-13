@@ -1,4 +1,4 @@
-import { requireNativeModule, requireNativeView, type EventSubscription } from "expo";
+import { requireNativeView } from "expo";
 import type { ColorValue, ViewProps } from "react-native";
 
 /**
@@ -36,19 +36,3 @@ export const EdgeSwipe = requireNativeView<
 export const EdgeSwipeTarget = requireNativeView<
   ViewProps & { name: string; anchor?: { x: number; y: number }; scale?: number }
 >("SpaceTermEdgeSwipe", "EdgeSwipeTargetView");
-
-type EdgeSwipeModule = {
-  addListener(event: "onSwipeSettled", listener: () => void): EventSubscription;
-};
-
-/**
- * Calls `listener` each time the pictures of the swipes that held a screen come to rest, none left
- * on the move: landed on its target and gone, faded, or sprung back into place. It comes after the
- * last swipe's `end`, once its picture no longer moves. iOS only.
- */
-export function addSwipeSettledListener(listener: () => void): EventSubscription {
-  return requireNativeModule<EdgeSwipeModule>("SpaceTermEdgeSwipe").addListener(
-    "onSwipeSettled",
-    listener,
-  );
-}

@@ -24,7 +24,7 @@ export type NameMeasure = {
  */
 const KEPT = 256;
 
-/** The keys of the titles each band shows now, by the band's `useId`. */
+/** The keys of the titles each band shows now, as of its last commit, by the band's `useId`. */
 const shown = new Map<string, ReadonlySet<string>>();
 
 /** The lines measured at one revision of the text size, by key, the least recently used first. */
@@ -65,11 +65,11 @@ function take(at: Kept, titles: readonly Title[], measure: NameMeasure): string[
 }
 
 /**
- * The lines of `titles`, which `band` shows, each title measured once at each revision of the text
+ * The lines of `titles` and their keys, each title measured once at each revision of the text
  * size, so a title new to the list is measured alone. When the text size changes, every title is
  * measured again.
  */
-function linesOf(band: string, titles: readonly Title[], measure: NameMeasure) {
+function linesOf(titles: readonly Title[], measure: NameMeasure) {
   const fresh = (): Kept => {
     const at = {
       revision: measure.revision(),
@@ -96,7 +96,13 @@ function linesOf(band: string, titles: readonly Title[], measure: NameMeasure) {
     at.lines.delete(key);
     at.lines.set(key, line);
   }
-  shown.set(band, new Set(keys));
+  return { standard: at.standard ?? 0, lines, keys };
+}
+
+/** Drops the least recently used lines of `measure` past `KEPT` of those no band shows now. */
+function trim(measure: NameMeasure) {
+  const at = kept.get(measure);
+  if (at === undefined) return;
   const showing = new Set([...shown.values()].flatMap((each) => [...each]));
   let past = [...at.lines.keys()].filter((key) => !showing.has(key)).length;
   for (const key of at.lines.keys()) {
@@ -105,7 +111,6 @@ function linesOf(band: string, titles: readonly Title[], measure: NameMeasure) {
     at.lines.delete(key);
     past -= 1;
   }
-  return { standard: at.standard ?? 0, lines };
 }
 
 /**
@@ -116,12 +121,19 @@ export function useNameBand(titles: readonly Title[], measure: NameMeasure): Nam
   // Read for the render it asks for: the lines below read the revision again.
   useSyncExternalStore(subscribe, measure.revision);
   const band = useId();
+  const { standard, lines, keys } = linesOf(titles, measure);
+  // The titles a band shows count once it commits, so a render React drops keeps none of them.
+  const showing = JSON.stringify(keys);
+  useEffect(() => {
+    shown.set(band, new Set(JSON.parse(showing) as string[]));
+    trim(measure);
+  }, [band, measure, showing]);
   useEffect(
     () => () => {
       shown.delete(band);
+      trim(measure);
     },
-    [band],
+    [band, measure],
   );
-  const { standard, lines } = linesOf(band, titles, measure);
   return nameBand(standard, lines);
 }

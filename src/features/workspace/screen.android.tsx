@@ -262,8 +262,8 @@ function Tile({
           </DropdownMenu.Items>
         </DropdownMenu>
         {/* Every name is set at the line height that holds the tallest line's fonts, and the
-            canvas makes room for that line, so the clip only guards the card below from a glyph
-            drawn past its font's own line. */}
+            canvas makes room for that line. The name is clipped to this space, its band, so a
+            glyph drawn past its font's own line never reaches the card below. */}
         <Box
           modifiers={[
             width(tile.width),

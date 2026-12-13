@@ -175,7 +175,6 @@ jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/modules/edge-swipe", () => ({
   EdgeSwipe: ({ children }: { children: ReactNode }) => children,
   EdgeSwipeTarget: ({ children }: { children: ReactNode }) => children,
-  addSwipeSettledListener: () => ({ remove: () => {} }),
 }));
 // The picture shows at once, over a stage of 400 x 700 points.
 jest.mock("@/modules/still", () => {

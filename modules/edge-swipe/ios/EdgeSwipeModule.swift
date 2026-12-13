@@ -3,22 +3,9 @@ import RNScreens
 import UIKit
 
 public class EdgeSwipeModule: Module {
-  /// The module that tells JavaScript as the swipes' pictures come to rest. A swipe's own view may
-  /// have left the window with its screen by then, so the module tells, not the view.
-  nonisolated(unsafe) fileprivate static weak var running: EdgeSwipeModule?
-  /// The pictures of swipes that are on the move, on the main thread. One may still spring back
-  /// as the next swipe begins.
-  nonisolated(unsafe) fileprivate static var moving = 0
-
   public func definition() -> ModuleDefinition {
     // Expo module names share one namespace, so the name carries the app's.
     Name("SpaceTermEdgeSwipe")
-
-    Events("onSwipeSettled")
-
-    OnCreate { [weak self] in
-      EdgeSwipeModule.running = self
-    }
 
     View(EdgeSwipeView.self) {
       Events("onSwipe")
@@ -267,8 +254,7 @@ private final class Flight: UIView {
  * of this screen follows the finger over the screen under it. Let go far or fast enough, the
  * screen leaves its stack and the picture shrinks into the `EdgeSwipeTargetView` named `target`.
  * Let go short, the picture springs back. `onSwipe` says each of these as it happens, so nothing
- * of the swipe waits for JavaScript, and the module's `onSwipeSettled` says when the pictures of
- * the swipes that held a screen are all at rest, landed or back in place.
+ * of the swipe waits for JavaScript.
  *
  * What shows under the picture is the stack's own pop, held open, which puts the screen under in
  * the window. A stack cannot start a pop while a transition of its own is still under way, as it
@@ -315,8 +301,6 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     var finishing = false
     var landed = false
     var popped = false
-    /// Whether `settled` was told of the picture at rest.
-    var rested = false
 
     init(
       stack: RNSScreenStackView, navigation: UINavigationController, screen: UIView,
@@ -387,7 +371,6 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     held.flight.removeFromSuperview()
     if held.taken { Self.stay(held) }
     onSwipe(["phase": "end", "held": true, "out": false])
-    Self.rest(held)
   }
 
   @objc private func swiped() {
@@ -457,7 +440,6 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     }
     held.least = SwipeFit.landing(began: held.fit, now: nil, own: own).least
     hold = held
-    EdgeSwipeModule.moving += 1
     Self.take(held)
     let link = CADisplayLink(target: Ticks(self), selector: #selector(Ticks.tick))
     link.add(to: .main, forMode: .common)
@@ -572,18 +554,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   /// Takes away the picture of a screen that has gone, once it has landed and the screen under
   /// shows in its place.
   private static func settle(_ held: Hold) {
-    guard held.landed, held.popped else { return }
-    held.flight.removeFromSuperview()
-    rest(held)
-  }
-
-  /// Counts the picture of `held` at rest, landed and gone or back in place, after its swipe's
-  /// `end`, and tells JavaScript once no swipe's picture is on the move.
-  private static func rest(_ held: Hold) {
-    guard !held.rested else { return }
-    held.rested = true
-    EdgeSwipeModule.moving = max(EdgeSwipeModule.moving - 1, 0)
-    if EdgeSwipeModule.moving == 0 { EdgeSwipeModule.running?.sendEvent("onSwipeSettled", [:]) }
+    if held.landed, held.popped { held.flight.removeFromSuperview() }
   }
 
   /// The swipe was let go short: the picture goes back, and then the screen stays.
@@ -591,7 +562,6 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     held.flight.back(speed: speed) {
       held.flight.removeFromSuperview()
       if held.taken { Self.stay(held) }
-      Self.rest(held)
     }
   }
 

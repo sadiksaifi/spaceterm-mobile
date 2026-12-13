@@ -1145,16 +1145,32 @@ describe("the size the cards' screens are read at", () => {
     const [before] = sizes(client);
     expect(before).toBeDefined();
 
-    // The canvas keeps another space for a while, as under a swipe, or after the text grows.
-    await act(async () => session.bandShown("t1", 26 + 400));
+    // The canvas lays out its tiles with more space for the names than the window's tiles take,
+    // as on Android for names cut at the canvas's narrower tiles.
+    const tall = { tab: "t1", height: 26 + 400 };
+    await act(async () => session.bandShown("canvas", tall));
     await settle();
     const after = sizes(client).at(-1)!;
     expect(after.rows).toBeGreaterThan(before!.rows);
     expect(after.columns).toBe(before!.columns);
 
+    // Another canvas that comes for the Tab counts over it, and the first counts again as that
+    // one goes, whichever tells last.
+    await act(async () => session.bandShown("another", { tab: "t1", height: 26 }));
+    await settle();
+    expect(sizes(client).at(-1)).toEqual(before);
+    await act(async () => session.bandShown("canvas", { tab: "t1", height: 26 + 400 }));
+    await act(async () => session.bandShown("another", null));
+    await settle();
+    expect(sizes(client).at(-1)).toEqual(after);
+
     // Laid out for another Tab, the canvas says nothing of this one's, which takes the space the
-    // names take now again.
-    await act(async () => session.bandShown("t2", 26 + 400));
+    // names take now again. Gone, it says nothing at all.
+    await act(async () => session.bandShown("canvas", { tab: "t2", height: 26 + 400 }));
+    await settle();
+    expect(sizes(client).at(-1)).toEqual(before);
+    await act(async () => session.bandShown("canvas", tall));
+    await act(async () => session.bandShown("canvas", null));
     await settle();
     expect(sizes(client).at(-1)).toEqual(before);
   });

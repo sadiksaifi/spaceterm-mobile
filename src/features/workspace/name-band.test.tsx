@@ -1,6 +1,6 @@
 import { afterEach, expect, it, jest } from "@jest/globals";
 import { act, fireEvent, render, screen } from "@testing-library/react-native";
-import type { ReactNode } from "react";
+import { Component, type ReactNode } from "react";
 import { Dimensions, ScrollView } from "react-native";
 
 import type { Pane, SplitSide, Tab } from "@/shared/machines/model";
@@ -95,16 +95,20 @@ afterEach(async () => {
   mockMeasured.length = 0;
 });
 
-type Shown = { tab?: Tab; covered?: string | null; held?: boolean };
+type Shown = { tab?: Tab; covered?: string | null };
+type BandShown = { tab: string; height: number } | null;
 
 /** The canvas laid out on a phone, and the tiles it asked for as of its last render. */
-async function renderCanvas(first: Shown = {}) {
+async function renderCanvas(
+  first: Shown = {},
+  onBand: (canvas: string, shown: BandShown) => void = () => {},
+) {
   const tiles = new Map<string, TileProps>();
-  const canvas = ({ tab: shown = tab, covered = null, held = false }: Shown) => (
+  const canvas = ({ tab: shown = tab, covered = null }: Shown) => (
     <CanvasView
       tab={shown}
       covered={covered}
-      held={held}
+      onBand={onBand}
       renderTile={(props) => {
         tiles.set(props.tile.pane.id, props);
         return null;
@@ -143,6 +147,28 @@ async function renderBand(tiles: readonly { name: string; width: number }[]) {
       act(async () => screen.rerender(<Probe shown={next} />)),
   };
 }
+
+// The canvas keeps the size it last had for the next one that mounts, so the test of a canvas that
+// mounts before it knows its size goes first.
+it("tells the space for the names once it has laid out its tiles, and nothing as it goes", async () => {
+  const told: [string, BandShown][] = [];
+  const onBand = (canvas: string, shown: BandShown) => void told.push([canvas, shown]);
+  await render(
+    <CanvasView tab={burmese} renderTile={() => null} onEmpty={() => {}} onBand={onBand} />,
+  );
+  // Before its first layout the canvas measures no names, and tells nothing.
+  expect(told).toEqual([]);
+
+  const [scroll] = screen.container.queryAll((each) => each.type === "RCTScrollView");
+  await fireEvent(scroll, "layout", {
+    nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
+  });
+  expect(told).toEqual([[expect.any(String), { tab: "t", height: 36 }]]);
+  const [[canvas]] = told;
+
+  await act(async () => screen.unmount());
+  expect(told.at(-1)).toEqual([canvas, null]);
+});
 
 it("leaves the name the 26 points under each tile it had at the default text size", async () => {
   const { tiles } = await renderCanvas();
@@ -235,6 +261,50 @@ it("keeps the lines of only so many names", async () => {
   expect(mockMeasured).toEqual([["name 0"]]);
 });
 
+it("lets go of the names a band showed once it goes, past so many", async () => {
+  const many = Array.from({ length: 300 }, (_, index) => ({ name: `gone ${index}`, width: 370 }));
+  await renderBand(many);
+  await act(async () => screen.unmount());
+  mockMeasured.length = 0;
+
+  // The first names it showed are long gone, and measured again.
+  await renderBand([{ name: "gone 0", width: 370 }]);
+  expect(mockMeasured).toEqual([["gone 0"]]);
+});
+
+it("keeps none of the names of a render React drops", async () => {
+  class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+    state = { failed: false };
+    static getDerivedStateFromError() {
+      return { failed: true };
+    }
+    render() {
+      return this.state.failed ? null : this.props.children;
+    }
+  }
+  const many = Array.from({ length: 300 }, (_, index) => ({
+    name: `dropped ${index}`,
+    width: 370,
+  }));
+  const Fails = () => {
+    usePaneNameBand(many);
+    throw new Error("dropped");
+  };
+  const error = jest.spyOn(console, "error").mockImplementation(() => {});
+  await render(
+    <Boundary>
+      <Fails />
+    </Boundary>,
+  );
+  error.mockRestore();
+
+  // A band that commits drops the dropped render's names past so many.
+  const { show } = await renderBand([{ name: "kept", width: 370 }]);
+  mockMeasured.length = 0;
+  await show([{ name: "dropped 0", width: 370 }]);
+  expect(mockMeasured).toEqual([["dropped 0"]]);
+});
+
 it("keeps the tile of the Pane on screen in view as the names above it take more room", async () => {
   const scrollTo = jest.spyOn(ScrollView.prototype, "scrollTo");
   // The last of the five Panes' screen covers the canvas.
@@ -249,33 +319,6 @@ it("keeps the tile of the Pane on screen in view as the names above it take more
   // The canvas scrolls at once to show all of the tile at its new place, 874 points high.
   const last = scrollTo.mock.lastCall?.[0] as { y: number; animated?: boolean } | undefined;
   expect(last?.animated).toBe(false);
-  expect(last!.y).toBeLessThanOrEqual(after.y);
-  expect(last!.y + 874).toBeGreaterThanOrEqual(after.y + after.height);
-  scrollTo.mockRestore();
-});
-
-it("keeps the tiles where they are while held, and moves them and the Pane's tile in view after", async () => {
-  const scrollTo = jest.spyOn(ScrollView.prototype, "scrollTo");
-  const { tiles, show } = await renderCanvas({ covered: "e" });
-  const aimed = tiles.get("e")!.tile;
-
-  // A swipe takes the Pane's screen back to its tile, and the first Pane's name changes to one
-  // in a taller script meanwhile.
-  await show({ covered: null, held: true });
-  scrollTo.mockClear();
-  await show({ tab: burmese, covered: null, held: true });
-  expect(tiles.get("e")!.tile).toEqual(aimed);
-  expect(bands(tiles)).toEqual([26, 26, 26, 26, 26]);
-  expect(scrollTo).not.toHaveBeenCalled();
-
-  // The swipe lands and lets go.
-  await show({ tab: burmese, covered: null, held: false });
-  const after = tiles.get("e")!.tile;
-  expect(bands(tiles)).toEqual([36, 36, 36, 36, 36]);
-  expect(after.y).toBe(aimed.y + 4 * (36 - 26));
-  // In sight of the person, so the canvas moves to the tile's new place as they watch.
-  const last = scrollTo.mock.lastCall?.[0] as { y: number; animated?: boolean } | undefined;
-  expect(last?.animated).toBe(true);
   expect(last!.y).toBeLessThanOrEqual(after.y);
   expect(last!.y + 874).toBeGreaterThanOrEqual(after.y + after.height);
   scrollTo.mockRestore();

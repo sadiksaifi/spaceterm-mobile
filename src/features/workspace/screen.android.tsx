@@ -41,6 +41,7 @@ import { LiveTerminal } from "./components/android/live-terminal";
 import { PaneSnapshot } from "./components/android/pane-snapshot";
 import { BarInset, closePaneAction } from "./frame-model";
 import { paneOpener } from "./open-pane";
+import { PANE_NAME_TYPE } from "./pane-name.android";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom } from "./snapshot";
@@ -259,7 +260,7 @@ function Tile({
         <Text
           maxLines={1}
           overflow="ellipsis"
-          style={{ typography: "titleSmall" }}
+          style={{ typography: PANE_NAME_TYPE.typography }}
           modifiers={[width(tile.width), padding(4, 6, 4, 0), alpha(nameHidden ? 0 : 1)]}
         >
           {pane.name}

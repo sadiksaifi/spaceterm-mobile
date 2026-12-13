@@ -33,6 +33,7 @@ import { previewRoom, type Size } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
+import { usePaneNameBand } from "./pane-name";
 import { workspaceView, type WorkspaceView } from "./model";
 import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
@@ -740,7 +741,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // One size for every Pane, so a card shows as much as it can, a card wider or taller than the
   // window included, and the zoom into its Pane as much as the page does.
   const window = useWindowDimensions();
-  const previews = previewSize(previewRoom(window, tab?.panes ?? []), useTerminalFontSize());
+  const previews = previewSize(
+    previewRoom(window, tab?.panes ?? [], usePaneNameBand()),
+    useTerminalFontSize(),
+  );
   const tilesShown = useTilesShown(tab?.id ?? null, window);
   const screens = usePanePreviews(
     client,

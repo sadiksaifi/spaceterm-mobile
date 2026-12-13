@@ -45,6 +45,7 @@ import {
 } from "../canvas";
 import { BarInset, HeaderInset } from "../frame-model";
 import { splitOf } from "../layout";
+import { usePaneNameBand } from "../pane-name";
 
 /** The space above the tiles, under the header. */
 const GAP_TOP = 8;
@@ -66,7 +67,7 @@ let lastSize: Measured = { window: { width: 0, height: 0 }, viewport: { width: 0
 
 export type TileProps = {
   tile: Tile;
-  /** The snapshot's height: the tile's, less its name under it. */
+  /** The snapshot's height: the tile's, less the space its name takes under it. */
   snapshotHeight: number;
   /** While a new tile comes out from under its source, its name waits, so the names don't overlap. */
   nameHidden: boolean;
@@ -114,11 +115,12 @@ export function CanvasView({
   const vertical = useRef<ComponentRef<typeof ScrollView>>(null);
   const horizontal = useRef<ComponentRef<typeof ScrollView>>(null);
   const split = splitOf(tab.panes);
+  const band = usePaneNameBand();
   const view = {
     width: Math.max(viewport.width - 2 * CANVAS.side, 0),
     height: Math.max(viewport.height - top - BOTTOM - inset, 0),
   };
-  const layout = split === null || view.width === 0 ? null : canvasLayout(split, view);
+  const layout = split === null || view.width === 0 ? null : canvasLayout(split, view, band);
   const content = {
     width: (layout?.width ?? 0) + 2 * CANVAS.side,
     height: (layout?.height ?? 0) + top + BOTTOM + inset,
@@ -284,7 +286,7 @@ export function CanvasView({
               >
                 {renderTile({
                   tile,
-                  snapshotHeight: tile.height - CANVAS.label,
+                  snapshotHeight: tile.height - band,
                   nameHidden: beneath,
                 })}
               </Animated.View>

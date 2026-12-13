@@ -16,6 +16,11 @@ import { WorkspacesSheet } from "./workspaces-sheet";
 // The store and its expiry timer are module-wide, so a refusal left by one test keeps Jest open.
 afterEach(() => pruneCommands({ starting: false, machines: [] }));
 
+// The line of a Pane's name as the system sets it at the default text size.
+jest.mock("@/modules/text-metrics", () => {
+  const line = { current: 18, standard: 18 };
+  return { swiftUILineHeight: () => line, composeLineHeight: () => line };
+});
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
   default: { getItemSync: () => null, setItem: async () => {} },

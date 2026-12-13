@@ -1,3 +1,4 @@
+import type { LineHeight } from "@/modules/text-metrics";
 import type { Pane, SplitSide } from "@/shared/machines/model";
 
 import { splitOf, type Split } from "./layout";
@@ -9,8 +10,9 @@ import { splitOf, type Split } from "./layout";
 export const CANVAS = {
   gap: 8,
   minWidth: 200,
+  /** A tile's least height at the default text size, its name included. */
   minHeight: 230,
-  /** The space the name takes under the snapshot, with the gap above it. */
+  /** The space the name takes under the snapshot at the default text size, the gap above it too. */
   label: 26,
   /** The space between the canvas and the screen's left edge, and its right one at rest. */
   side: 16,
@@ -26,40 +28,57 @@ export type Tile = Rect & { pane: Pane };
 export type CanvasLayout = Size & { tiles: readonly Tile[] };
 
 /**
+ * The space a tile's name takes under its snapshot, where a `line` of the name's text style is as
+ * high as the system sets it. The name keeps its one line at every text size, so the space grows
+ * and shrinks with the line and keeps the room around it that `CANVAS.label` has at the default
+ * size. It has no greatest size: the canvas moves its tiles apart instead.
+ */
+export function nameBand(line: LineHeight): number {
+  return CANVAS.label + Math.ceil(line.current - line.standard);
+}
+
+/**
  * The tiles of `split` on a canvas at least `view` in size. Each split shares its space in halves
  * while both sides fit; a side that needs more gets the least it needs, and the canvas grows past
- * `view` instead of shrinking a tile under its least size. The layout mirrors SpaceTerm Desktop's:
- * a Pane split to the right sits right of its source, and one split down sits below it.
+ * `view` instead of shrinking a tile under its least size. A tile's name takes `band` under its
+ * snapshot, which keeps its least height. The layout mirrors SpaceTerm Desktop's: a Pane split to
+ * the right sits right of its source, and one split down sits below it.
  */
-export function canvasLayout(split: Split, view: Size): CanvasLayout {
-  const least = need(split);
+export function canvasLayout(split: Split, view: Size, band: number): CanvasLayout {
+  const least = need(split, band);
   const width = Math.max(view.width, least.width);
   const height = Math.max(view.height, least.height);
   const tiles: Tile[] = [];
-  place(split, { x: 0, y: 0, width, height }, tiles);
+  place(split, { x: 0, y: 0, width, height }, band, tiles);
   return { width, height, tiles };
 }
 
 /**
  * The room a read of `panes`' screens covers: `window`, or the largest card of theirs on a canvas
  * the window's size where one is larger, as a canvas grows past its view for its tiles' least
- * sizes. The view is smaller than the window, which gives the cards as large or larger.
+ * sizes. The view is smaller than the window, which gives the cards as large or larger. A card's
+ * name takes `band` under it, as on the canvas.
  */
-export function previewRoom(window: Size, panes: readonly Pane[]): Size {
+export function previewRoom(window: Size, panes: readonly Pane[], band: number): Size {
   const split = splitOf(panes);
   if (split === null) return window;
-  const { tiles } = canvasLayout(split, window);
+  const { tiles } = canvasLayout(split, window, band);
   return {
     width: Math.max(window.width, ...tiles.map((tile) => tile.width)),
-    height: Math.max(window.height, ...tiles.map((tile) => tile.height - CANVAS.label)),
+    height: Math.max(window.height, ...tiles.map((tile) => tile.height - band)),
   };
 }
 
-/** The least size `split` takes, with every tile at its least size. */
-function need(split: Split): Size {
-  if (split.kind === "pane") return { width: CANVAS.minWidth, height: CANVAS.minHeight };
-  const first = need(split.first);
-  const second = need(split.second);
+/**
+ * The least size `split` takes, with every tile at its least size: its snapshot at the least it
+ * has at the default text size, and its name in `band` under it.
+ */
+function need(split: Split, band: number): Size {
+  if (split.kind === "pane") {
+    return { width: CANVAS.minWidth, height: CANVAS.minHeight - CANVAS.label + band };
+  }
+  const first = need(split.first, band);
+  const second = need(split.second, band);
   return split.axis === "row"
     ? {
         width: first.width + CANVAS.gap + second.width,
@@ -79,21 +98,21 @@ function share(total: number, first: number, second: number): [number, number] {
   return [half, half];
 }
 
-function place(split: Split, rect: Rect, tiles: Tile[]) {
+function place(split: Split, rect: Rect, band: number, tiles: Tile[]) {
   if (split.kind === "pane") {
     tiles.push({ ...rect, pane: split.pane });
     return;
   }
-  const first = need(split.first);
-  const second = need(split.second);
+  const first = need(split.first, band);
+  const second = need(split.second, band);
   if (split.axis === "row") {
     const [a, b] = share(rect.width, first.width, second.width);
-    place(split.first, { ...rect, width: a }, tiles);
-    place(split.second, { ...rect, x: rect.x + a + CANVAS.gap, width: b }, tiles);
+    place(split.first, { ...rect, width: a }, band, tiles);
+    place(split.second, { ...rect, x: rect.x + a + CANVAS.gap, width: b }, band, tiles);
   } else {
     const [a, b] = share(rect.height, first.height, second.height);
-    place(split.first, { ...rect, height: a }, tiles);
-    place(split.second, { ...rect, y: rect.y + a + CANVAS.gap, height: b }, tiles);
+    place(split.first, { ...rect, height: a }, band, tiles);
+    place(split.second, { ...rect, y: rect.y + a + CANVAS.gap, height: b }, band, tiles);
   }
 }
 

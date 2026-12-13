@@ -41,6 +41,11 @@ const mockNavigation = {
 };
 const mockParams: Record<string, string> = {};
 
+// The line of a Pane's name as the system sets it at the default text size.
+jest.mock("@/modules/text-metrics", () => {
+  const line = { current: 18, standard: 18 };
+  return { swiftUILineHeight: () => line, composeLineHeight: () => line };
+});
 jest.mock("expo-router", () => {
   const { useEffect, useSyncExternalStore } = jest.requireActual<typeof import("react")>("react");
   const subscribe = (tell: () => void) => {

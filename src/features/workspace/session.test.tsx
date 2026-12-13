@@ -94,7 +94,7 @@ jest.mock("@/modules/text-metrics", () => {
   const lines = (count: number) => ({
     revision: 0,
     standard: 18,
-    lines: Array.from({ length: count }, () => ({ height: 18, above: 0 })),
+    lines: Array.from({ length: count }, () => ({ height: 18 })),
   });
   return {
     measureSwiftUI: (_style: string, _weight: string, texts: readonly string[]) =>
@@ -1114,6 +1114,49 @@ describe("a swipe from the left edge on a Pane screen", () => {
     mockNavigation.focused = false;
     await lifts(true, false);
     expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("the size the cards' screens are read at", () => {
+  // a1, with a2 right of it and four more stacked under a2: a1 is as tall as the five, so the
+  // space under each for its name changes how tall a1's card is.
+  const stacked: Tab = {
+    id: "t1",
+    name: "t1",
+    panes: [
+      pane("a1"),
+      { ...pane("a2"), source: "a1", side: "right" },
+      ...["a3", "a4", "a5", "a6"].map((id, index) => ({
+        ...pane(id),
+        source: `a${index + 2}`,
+        side: "down" as const,
+      })),
+    ],
+  };
+  const sizes = (client: MachineClient) =>
+    (client.panePreviews as jest.Mock<MachineClient["panePreviews"]>).mock.calls.map(
+      ([, , size]) => size,
+    );
+
+  it("follows the space for names the canvas lays its tiles out with", async () => {
+    const { client } = await open([stacked], { tab: "t1", zoom: {} });
+    await settle();
+    // Before the canvas lays out the Tab, the space the names take now: the default 26 points.
+    const [before] = sizes(client);
+    expect(before).toBeDefined();
+
+    // The canvas keeps another space for a while, as under a swipe, or after the text grows.
+    await act(async () => session.bandShown("t1", 26 + 400));
+    await settle();
+    const after = sizes(client).at(-1)!;
+    expect(after.rows).toBeGreaterThan(before!.rows);
+    expect(after.columns).toBe(before!.columns);
+
+    // Laid out for another Tab, the canvas says nothing of this one's, which takes the space the
+    // names take now again.
+    await act(async () => session.bandShown("t2", 26 + 400));
+    await settle();
+    expect(sizes(client).at(-1)).toEqual(before);
   });
 });
 

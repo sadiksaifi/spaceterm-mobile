@@ -2,6 +2,7 @@ package expo.modules.textmetrics
 
 import android.content.ComponentCallbacks
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.AnnotatedString
@@ -43,9 +44,7 @@ class TextMetricsModule : Module() {
       val heard = object : ComponentCallbacks {
         override fun onConfigurationChanged(next: Configuration) {
           val before = settings
-          val changed = before == null ||
-            before.configuration.fontScale != next.fontScale ||
-            before.configuration.densityDpi != next.densityDpi
+          val changed = before == null || before.configuration.diff(next) and SHAPES_TEXT != 0
           val revision = (before?.revision ?: 0) + if (changed) 1 else 0
           settings = Settings(Configuration(next), revision)
           if (changed) sendEvent("onTextSizeChange", emptyMap<String, Any>())
@@ -77,8 +76,8 @@ class TextMetricsModule : Module() {
         "revision" to now.revision,
         "standard" to standard.lineHeight(style).toDouble(),
         "lines" to titles.map { title ->
-          val (height, above) = current.line(title.text, title.width, style)
-          mapOf("height" to height.toDouble(), "above" to above.toDouble())
+          val (height, lineHeight) = current.line(title.text, title.width, style)
+          mapOf("height" to height.toDouble(), "lineHeight" to lineHeight.toDouble())
         },
       )
     }
@@ -114,29 +113,55 @@ private class Measure(context: Context, configuration: Configuration) {
     measurer.measure(AnnotatedString("A"), style, maxLines = 1, softWrap = false).size.height / density.density
 
   /**
-   * The height `text` takes as Compose's `Text` lays it out in `style` at `width`, on one line
-   * ended with an ellipsis where it is cut, and how far its glyphs reach above the top of that
-   * line. The style keeps its line height for every script, and a font taller than the style's
-   * draws past it: as far as the same line laid out without the style's line height, where the
-   * fonts set the height, reaches past the baseline further.
+   * The line `text` needs in `style` at `width`, on one line ended with an ellipsis where it is cut,
+   * as Compose's `Text` lays it out: its height in dp, and its line height in sp. The style keeps
+   * one line height for every script, and a font taller than the style's draws past it, where a
+   * cut text is clipped. So the line height grows, the line's extra room shared above and below
+   * as the style does, until the line holds the text's fonts: the same text laid out without the
+   * style's line height, where the fonts set it.
    */
   fun line(text: String, width: Double, style: TextStyle): Pair<Float, Float> {
     val constraints = Constraints(maxWidth = (width * density.density).roundToInt().coerceAtLeast(0))
-    fun layout(style: TextStyle) = measurer.measure(
+    fun layout(lineHeight: TextUnit) = measurer.measure(
       AnnotatedString(text),
-      style,
+      style.copy(lineHeight = lineHeight),
       overflow = TextOverflow.Ellipsis,
       softWrap = true,
       maxLines = 1,
       constraints = constraints,
     )
-    val set = layout(style)
-    val own = layout(style.copy(lineHeight = TextUnit.Unspecified))
-    val above = maxOf(own.firstBaseline - set.firstBaseline, 0f)
-    val bottom = maxOf(set.size.height.toFloat(), set.firstBaseline + own.size.height - own.firstBaseline)
-    return (above + bottom) / density.density to above / density.density
+    val own = layout(TextUnit.Unspecified)
+    var lineHeight = style.lineHeight
+    var set = layout(lineHeight)
+    var steps = 0
+    while (steps < MAX_STEPS) {
+      val short = maxOf(
+        own.firstBaseline - set.firstBaseline,
+        (own.size.height - own.firstBaseline) - (set.size.height - set.firstBaseline),
+      )
+      if (short <= CLOSE) break
+      lineHeight = with(density) { (lineHeight.toPx() + 2 * short).toSp() }
+      set = layout(lineHeight)
+      steps += 1
+    }
+    return set.size.height / density.density to lineHeight.value
+  }
+
+  companion object {
+    /** Pixels a line may fall short of its fonts by, as fonts round their metrics to pixels. */
+    const val CLOSE = 0.5f
+
+    /** Each step makes room for the fonts at the last line height; a few cover rounding. */
+    const val MAX_STEPS = 4
   }
 }
+
+/** The changes of the configuration that change how text is set: see `Configuration.diff`. */
+private const val SHAPES_TEXT = ActivityInfo.CONFIG_FONT_SCALE or
+  ActivityInfo.CONFIG_DENSITY or
+  ActivityInfo.CONFIG_LOCALE or
+  ActivityInfo.CONFIG_LAYOUT_DIRECTION or
+  ActivityInfo.CONFIG_FONT_WEIGHT_ADJUSTMENT
 
 private class UnknownTypographyException(name: String) :
   CodedException("'$name' is not a Material typography style this module measures")

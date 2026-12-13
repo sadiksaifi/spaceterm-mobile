@@ -29,10 +29,9 @@ export type CanvasLayout = Size & { tiles: readonly Tile[] };
 
 /**
  * The space under every tile for its name: `height` in all, the gap above the name included, and
- * how far below its usual place the name's line sits, its `offset`, so a font that draws above the
- * line has room there too.
+ * the line height every name is set at for it, in sp, where the platform sets one: `lineHeight`.
  */
-export type NameBand = { height: number; offset: number };
+export type NameBand = { height: number; lineHeight?: number };
 
 /** Measures closer than this are the same, as a font's line and a text's line in that font. */
 const SAME = 1 / 1000;
@@ -42,17 +41,15 @@ const SAME = 1 / 1000;
  * in their text style at the system's text size, and `standard` is the style's line at the
  * system's default size. A name keeps its one line at every text size and in every script, so the
  * space grows and shrinks with the tallest line, and keeps the room around it that `CANVAS.label`
- * has at the default size. Every name sits as far down as the one whose glyphs reach highest above
- * its line needs. It has no greatest size: the canvas moves its tiles apart instead. Every tile has
- * the same space, so the tiles line up.
+ * has at the default size. Every name is set at the tallest line's height, so each draws inside
+ * its line. It has no greatest size: the canvas moves its tiles apart instead. Every tile has the
+ * same space, so the tiles line up.
  */
 export function nameBand(standard: number, lines: readonly TitleLine[]): NameBand {
-  const offset = Math.max(0, ...lines.map(({ above }) => above));
-  const reach =
-    lines.length === 0
-      ? standard
-      : Math.max(...lines.map(({ height, above }) => offset - above + height));
-  return { height: CANVAS.label + Math.ceil(reach - standard - SAME), offset };
+  const reach = lines.length === 0 ? standard : Math.max(...lines.map(({ height }) => height));
+  const height = CANVAS.label + Math.ceil(reach - standard - SAME);
+  const set = lines.flatMap(({ lineHeight }) => (lineHeight === undefined ? [] : [lineHeight]));
+  return set.length === 0 ? { height } : { height, lineHeight: Math.max(...set) };
 }
 
 /**

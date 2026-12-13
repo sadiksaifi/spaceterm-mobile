@@ -22,7 +22,7 @@ jest.mock("@/modules/text-metrics", () => {
   const lines = (count: number) => ({
     revision: 0,
     standard: 18,
-    lines: Array.from({ length: count }, () => ({ height: 18, above: 0 })),
+    lines: Array.from({ length: count }, () => ({ height: 18 })),
   });
   return {
     measureSwiftUI: (_style: string, _weight: string, texts: readonly string[]) =>

@@ -34,7 +34,7 @@ public class TextMetricsModule: Module {
       // SwiftUI sets a line as tall as the tallest font in it, a fallback font for another
       // script included, so a text is measured with the fonts it falls back to.
       let lines = texts.map { text in
-        ["height": max(Double(font.lineHeight), TextSize.lineHeight(of: text, in: font)), "above": 0]
+        ["height": max(Double(font.lineHeight), TextSize.lineHeight(of: text, in: font))]
       }
       return [
         "revision": now.revision,

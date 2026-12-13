@@ -49,7 +49,7 @@ jest.mock("@/modules/text-metrics", () => {
   const lines = (count: number) => ({
     revision: 0,
     standard: 18,
-    lines: Array.from({ length: count }, () => ({ height: 18, above: 0 })),
+    lines: Array.from({ length: count }, () => ({ height: 18 })),
   });
   return {
     measureSwiftUI: (_style: string, _weight: string, texts: readonly string[]) =>
@@ -213,6 +213,7 @@ jest.mock("./pane-screen", () => ({ __esModule: true, default: () => null }));
 jest.mock("@/modules/edge-swipe", () => ({
   EdgeSwipe: ({ children }: { children: ReactNode }) => children,
   EdgeSwipeTarget: ({ children }: { children: ReactNode }) => children,
+  addSwipeSettledListener: () => ({ remove: () => {} }),
 }));
 // The picture shows at once, over a stage of 400 x 700 points.
 jest.mock("@/modules/still", () => {

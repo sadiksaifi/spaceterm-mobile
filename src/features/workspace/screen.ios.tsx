@@ -43,6 +43,7 @@ import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom, pageCorner, paneTextScale, TILE_TEXT, type SnapshotText } from "./snapshot";
 import { usePageCell, useTerminalColors, useTerminalFontSize } from "./terminal";
+import { useSwipeHeld } from "./swipe-held";
 import { spokenSession, text } from "./text";
 import { TILE_CORNER } from "./zoom-out";
 
@@ -92,6 +93,7 @@ export default function CanvasScreen({
   const zooming = useZooming(session);
   // A Pane screen has left and shrinks into its tile.
   const landing = zooming !== null && (session.zoomed ?? session.named) == null;
+  const swiped = useSwipeHeld(session.swiping);
   if (tab === null) return <View style={styles.fill} />;
   if (only !== null) {
     // As a Pane screen draws it, lined up with the live terminal over it.
@@ -138,10 +140,11 @@ export default function CanvasScreen({
       // in. So the canvas does not scroll to the Pane's tile under a swipe: it scrolls once the
       // swipe is let go short, and never under a screen that leaves.
       covered={session.swiping ? null : session.settled}
-      // Nor do the tiles move from a swipe's start through a Pane screen's landing on its tile, as
-      // when a name's change takes more room for them: it lands where it aimed.
-      held={session.swiping || landing}
+      // Nor do the tiles move while a Pane screen is on its way back to its tile, by a swipe or by
+      // Zoom Out, as when a name's change takes more room for them: it lands where it aimed.
+      held={swiped || landing}
       onEmpty={() => session.pickSplit(null)}
+      onBand={session.bandShown}
       onShown={session.tilesShown}
       renderTile={(props) => (
         <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />

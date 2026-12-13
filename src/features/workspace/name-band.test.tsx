@@ -23,7 +23,6 @@ let mockBeforeListening: (() => void) | null = null;
 jest.mock("@/modules/text-metrics", () => {
   const lineOf = (text: string) => ({
     height: /[က-႟]/.test(text) ? Math.max(mockSize.current, mockBurmese) : mockSize.current,
-    above: 0,
   });
   const measure = (texts: readonly string[]) => {
     mockMeasured.push([...texts]);

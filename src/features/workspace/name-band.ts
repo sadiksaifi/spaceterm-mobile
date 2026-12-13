@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useId, useSyncExternalStore } from "react";
 
 import {
   addTextSizeListener,
@@ -18,8 +18,14 @@ export type NameMeasure = {
   revision: () => number;
 };
 
-/** The most lines kept, the least recently used dropped first. */
+/**
+ * The most lines kept of titles no band shows now, the least recently used dropped first. The
+ * lines of the titles each band shows now are kept whatever their number.
+ */
 const KEPT = 256;
+
+/** The keys of the titles each band shows now, by the band's `useId`. */
+const shown = new Map<string, ReadonlySet<string>>();
 
 /** The lines measured at one revision of the text size, by key, the least recently used first. */
 type Kept = { revision: number; standard: number | null; lines: Map<string, TitleLine> };
@@ -59,10 +65,11 @@ function take(at: Kept, titles: readonly Title[], measure: NameMeasure): string[
 }
 
 /**
- * The lines of `titles`, each title measured once at each revision of the text size, so a title new
- * to the list is measured alone. When the text size changes, every title is measured again.
+ * The lines of `titles`, which `band` shows, each title measured once at each revision of the text
+ * size, so a title new to the list is measured alone. When the text size changes, every title is
+ * measured again.
  */
-function linesOf(titles: readonly Title[], measure: NameMeasure) {
+function linesOf(band: string, titles: readonly Title[], measure: NameMeasure) {
   const fresh = (): Kept => {
     const at = {
       revision: measure.revision(),
@@ -89,9 +96,14 @@ function linesOf(titles: readonly Title[], measure: NameMeasure) {
     at.lines.delete(key);
     at.lines.set(key, line);
   }
+  shown.set(band, new Set(keys));
+  const showing = new Set([...shown.values()].flatMap((each) => [...each]));
+  let past = [...at.lines.keys()].filter((key) => !showing.has(key)).length;
   for (const key of at.lines.keys()) {
-    if (at.lines.size <= KEPT) break;
+    if (past <= KEPT) break;
+    if (showing.has(key)) continue;
     at.lines.delete(key);
+    past -= 1;
   }
   return { standard: at.standard ?? 0, lines };
 }
@@ -103,6 +115,13 @@ function linesOf(titles: readonly Title[], measure: NameMeasure) {
 export function useNameBand(titles: readonly Title[], measure: NameMeasure): NameBand {
   // Read for the render it asks for: the lines below read the revision again.
   useSyncExternalStore(subscribe, measure.revision);
-  const { standard, lines } = linesOf(titles, measure);
+  const band = useId();
+  useEffect(
+    () => () => {
+      shown.delete(band);
+    },
+    [band],
+  );
+  const { standard, lines } = linesOf(band, titles, measure);
   return nameBand(standard, lines);
 }

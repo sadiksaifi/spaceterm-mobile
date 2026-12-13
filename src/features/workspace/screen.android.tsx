@@ -116,6 +116,7 @@ export default function CanvasScreen({
       tab={tab}
       covered={session.settled}
       onEmpty={() => session.pickSplit(null)}
+      onBand={session.bandShown}
       onShown={session.tilesShown}
       renderTile={(props) => <Tile {...props} session={session} onOpen={open} />}
     />
@@ -130,7 +131,7 @@ export default function CanvasScreen({
 function Tile({
   tile,
   snapshotHeight,
-  nameOffset,
+  nameLineHeight,
   nameHidden,
   session,
   onOpen,
@@ -260,8 +261,9 @@ function Tile({
             {item(text.splitDown, () => session.split(pane, "down"))}
           </DropdownMenu.Items>
         </DropdownMenu>
-        {/* The canvas makes room for the tallest line, so the clip only guards the card below
-            from a glyph drawn past its font's line. */}
+        {/* Every name is set at the line height that holds the tallest line's fonts, and the
+            canvas makes room for that line, so the clip only guards the card below from a glyph
+            drawn past its font's own line. */}
         <Box
           modifiers={[
             width(tile.width),
@@ -272,10 +274,10 @@ function Tile({
           <Text
             maxLines={1}
             overflow="ellipsis"
-            style={{ typography: PANE_NAME_TYPOGRAPHY }}
+            style={{ typography: PANE_NAME_TYPOGRAPHY, lineHeight: nameLineHeight }}
             modifiers={[
               fillMaxWidth(),
-              padding(PANE_NAME_SIDE, NAME_GAP + nameOffset, PANE_NAME_SIDE, 0),
+              padding(PANE_NAME_SIDE, NAME_GAP, PANE_NAME_SIDE, 0),
               alpha(nameHidden ? 0 : 1),
             ]}
           >

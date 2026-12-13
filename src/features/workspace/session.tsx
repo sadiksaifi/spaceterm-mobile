@@ -86,6 +86,11 @@ export type WorkspaceSession = {
    * for first.
    */
   tilesShown: (panes: ReadonlySet<string>, window: Size) => void;
+  /**
+   * The canvas tells the height of the space under its tiles for their names, which the cards'
+   * screens are sized by, as it lays out a Tab and each time that space changes.
+   */
+  bandShown: (tab: string, height: number) => void;
   /** The Tab the bar has selected, `null` while the Workspace has none. */
   tab: Tab | null;
   /**
@@ -740,16 +745,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // One size for every Pane, so a card shows as much as it can, a card wider or taller than the
-  // window included, and the zoom into its Pane as much as the page does.
+  // window included, and the zoom into its Pane as much as the page does. The cards take the
+  // space for names the canvas lays them out with, which stays as it was while the canvas holds
+  // its tiles still; until the canvas lays out the Tab, the space the names take now.
   const window = useWindowDimensions();
-  const previews = previewSize(
-    previewRoom(
-      window,
-      tab?.panes ?? [],
-      usePaneNameBand(namedTiles(splitOf(tab?.panes ?? []), window)).height,
-    ),
-    useTerminalFontSize(),
-  );
+  const [shownBand, setShownBand] = useState<{ tab: string; height: number } | null>(null);
+  const namesNow = usePaneNameBand(namedTiles(splitOf(tab?.panes ?? []), window)).height;
+  const band = shownBand !== null && shownBand.tab === tab?.id ? shownBand.height : namesNow;
+  const bandShown = useCallback((shown: string, height: number) => {
+    setShownBand((before) =>
+      before?.tab === shown && before.height === height ? before : { tab: shown, height },
+    );
+  }, []);
+  const previews = previewSize(previewRoom(window, tab?.panes ?? [], band), useTerminalFontSize());
   const tilesShown = useTilesShown(tab?.id ?? null, window);
   const screens = usePanePreviews(
     client,
@@ -865,6 +873,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     removal,
     screens,
     tilesShown: tilesShown.tell,
+    bandShown,
     tab,
     only,
     zoomed: connected ? wanted : null,

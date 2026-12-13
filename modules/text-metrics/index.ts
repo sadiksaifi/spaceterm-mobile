@@ -1,13 +1,13 @@
 import { requireNativeModule, type EventSubscription } from "expo";
 
 /**
- * How much height one title takes on its one line, in points or dp, at the text size the person
- * chose in the system's settings, the fonts it falls back to for another script included.
- * `height` runs from the highest any of its glyphs reaches to the lowest; `above` is how far that
- * is above the top of the line the renderer gives the text, as Android keeps one line height for
- * every script and a taller font draws past it.
+ * The line one title takes on its one line, at the text size the person chose in the system's
+ * settings, in a line that holds the fonts it falls back to for another script: its `height`, in
+ * points or dp, and on Android the `lineHeight`, in sp, the text is to be set at for that line.
+ * SwiftUI sets a line as tall as its fonts by itself; Compose keeps the style's line height for
+ * every script unless told another.
  */
-export type TitleLine = { height: number; above: number };
+export type TitleLine = { height: number; lineHeight?: number };
 
 /**
  * The lines of some titles, at the system's text size as of `revision`, with the line of the text
@@ -47,7 +47,8 @@ export function measureSwiftUI(
 
 /**
  * Lines of Compose text in Material's `typography`, such as `titleSmall`, one for each of
- * `titles`, each kept to one line at its width and ended with an ellipsis where it is cut.
+ * `titles`, each kept to one line at its width and ended with an ellipsis where it is cut. A text
+ * set at its line's `lineHeight` draws inside its line, where Compose clips a cut text.
  */
 export function measureCompose(typography: string, titles: readonly Title[]): TitleMetrics {
   return native().measure(typography, [...titles]);

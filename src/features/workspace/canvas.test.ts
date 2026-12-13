@@ -113,7 +113,8 @@ describe("canvasLayout", () => {
 });
 
 describe("nameBand", () => {
-  const line = (height: number, above = 0) => ({ height, above });
+  const line = (height: number, lineHeight?: number) =>
+    lineHeight === undefined ? { height } : { height, lineHeight };
   const height = (standard: number, ...heights: number[]) =>
     nameBand(
       standard,
@@ -121,12 +122,14 @@ describe("nameBand", () => {
     ).height;
 
   it("is the band the canvas had before at the default text size", () => {
-    expect(nameBand(17.9, [line(17.9), line(17.9)])).toEqual({ height: 26, offset: 0 });
+    expect(nameBand(17.9, [line(17.9), line(17.9)])).toEqual({ height: 26 });
     expect(height(20, 20)).toBe(CANVAS.label);
     // A Latin name measures its line a hair off the font's own.
     expect(height(17.9, 17.9004)).toBe(26);
     // With no names, as with no tiles.
-    expect(nameBand(17.9, [])).toEqual({ height: 26, offset: 0 });
+    expect(nameBand(17.9, [])).toEqual({ height: 26 });
+    // Android: Title Small's own line height.
+    expect(nameBand(20, [line(20, 20), line(20, 20)])).toEqual({ height: 26, lineHeight: 20 });
   });
 
   it("grows with the line at larger text sizes, rounded up to whole points", () => {
@@ -148,18 +151,11 @@ describe("nameBand", () => {
   it("makes room for the tallest name, one in a script whose font is taller", () => {
     // iOS: a Burmese name's line is taller than San Francisco's at the default size.
     expect(height(17.9, 17.9, 27.3, 17.9)).toBe(36);
-    // Android: the line keeps its height, and the font draws past it above and below, so every
-    // name moves down by what the highest one draws above.
-    expect(nameBand(20, [line(20), line(27.75, 4.5)])).toEqual({ height: 34, offset: 4.5 });
-  });
-
-  it("makes room for names that reach past their lines in different ways", () => {
-    // One reaches 6 above its line, which moves every name down 6; another reaches 10 below.
-    const band = nameBand(20, [line(26, 6), line(30, 0)]);
-
-    expect(band.offset).toBe(6);
-    // The second, 6 down, ends 36 under the top of the space.
-    expect(band.height).toBe(26 + 36 - 20);
+    // Android: a Tibetan name needs a taller line, which every name is set at, so they line up.
+    expect(nameBand(20, [line(20, 20), line(28, 28), line(20, 20)])).toEqual({
+      height: 34,
+      lineHeight: 28,
+    });
   });
 });
 

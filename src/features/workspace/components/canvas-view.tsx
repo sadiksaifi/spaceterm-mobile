@@ -70,8 +70,8 @@ export type TileProps = {
   tile: Tile;
   /** The snapshot's height: the tile's, less the space its name takes under it. */
   snapshotHeight: number;
-  /** How far below its usual place the name's line sits: see `NameBand`. */
-  nameOffset: number;
+  /** The line height the name is set at, in sp, where the platform sets one: see `NameBand`. */
+  nameLineHeight?: number;
   /** While a new tile comes out from under its source, its name waits, so the names don't overlap. */
   nameHidden: boolean;
 };
@@ -85,9 +85,10 @@ export type TileProps = {
  * the Pane `covered` is over the canvas, the canvas keeps that Pane's tile in view, so Zoom Out
  * lands on a tile the person can see. While `held`, as while a swipe takes a Pane's screen back to
  * its tile and it lands there, the tiles keep the space they had for their names, so the screen
- * lands where it aimed; let go, they take the space for the names now and keep the tile in view. `onShown` hears the Panes whose tiles are on screen each
- * time they change, a tile on its way to a new place counting where it moves from too, with the
- * window's size the canvas measured itself in.
+ * lands where it aimed; let go, they take the space for the names now and keep the tile in view.
+ * `onBand` hears the height of that space for the Tab each time it changes, kept or not. `onShown` hears the
+ * Panes whose tiles are on screen each time they change, a tile on its way to a new place counting
+ * where it moves from too, with the window's size the canvas measured itself in.
  */
 export function CanvasView({
   tab,
@@ -95,6 +96,7 @@ export function CanvasView({
   held = false,
   renderTile,
   onEmpty,
+  onBand,
   onShown,
 }: {
   tab: Tab;
@@ -102,6 +104,7 @@ export function CanvasView({
   held?: boolean;
   renderTile: (props: TileProps) => ReactNode;
   onEmpty: () => void;
+  onBand?: (tab: string, height: number) => void;
   onShown?: (panes: ReadonlySet<string>, window: Size) => void;
 }) {
   const inset = use(BarInset);
@@ -129,10 +132,12 @@ export function CanvasView({
   const named = usePaneNameBand(namedTiles(split, view));
   // While `held`, the tiles keep the space for the names they had, so they stay where they are.
   const [kept, keep] = useState(named);
-  const moved = kept.height !== named.height || kept.offset !== named.offset;
+  const moved = kept.height !== named.height || kept.lineHeight !== named.lineHeight;
   if (!held && moved) keep(named);
   const band = held ? kept : named;
   const layout = split === null || view.width === 0 ? null : canvasLayout(split, view, band.height);
+  const tellBand = useEffectEvent((tab: string, height: number) => onBand?.(tab, height));
+  useEffect(() => tellBand(tab.id, band.height), [tab.id, band.height]);
   const content = {
     width: (layout?.width ?? 0) + 2 * CANVAS.side,
     height: (layout?.height ?? 0) + top + BOTTOM + inset,
@@ -318,7 +323,7 @@ export function CanvasView({
                 {renderTile({
                   tile,
                   snapshotHeight: tile.height - band.height,
-                  nameOffset: band.offset,
+                  nameLineHeight: band.lineHeight,
                   nameHidden: beneath,
                 })}
               </Animated.View>

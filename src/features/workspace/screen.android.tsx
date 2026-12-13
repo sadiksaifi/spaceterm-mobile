@@ -41,6 +41,7 @@ import { LiveTerminal } from "./components/android/live-terminal";
 import { PaneSnapshot } from "./components/android/pane-snapshot";
 import { BarInset, closePaneAction } from "./frame-model";
 import { paneOpener } from "./open-pane";
+import { PANE_NAME_SIDE, PANE_NAME_TYPOGRAPHY } from "./pane-name.android";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom } from "./snapshot";
@@ -51,6 +52,8 @@ import { spokenSession, text } from "./text";
 const CORNER = 16;
 const CLOSE_SIZE = 32;
 const CLOSE_INSET = 6;
+/** The space between the snapshot and the name under it. */
+const NAME_GAP = 6;
 const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 196;
@@ -113,6 +116,7 @@ export default function CanvasScreen({
       tab={tab}
       covered={session.settled}
       onEmpty={() => session.pickSplit(null)}
+      onBand={session.bandShown}
       onShown={session.tilesShown}
       renderTile={(props) => <Tile {...props} session={session} onOpen={open} />}
     />
@@ -127,6 +131,7 @@ export default function CanvasScreen({
 function Tile({
   tile,
   snapshotHeight,
+  nameLineHeight,
   nameHidden,
   session,
   onOpen,
@@ -256,14 +261,29 @@ function Tile({
             {item(text.splitDown, () => session.split(pane, "down"))}
           </DropdownMenu.Items>
         </DropdownMenu>
-        <Text
-          maxLines={1}
-          overflow="ellipsis"
-          style={{ typography: "titleSmall" }}
-          modifiers={[width(tile.width), padding(4, 6, 4, 0), alpha(nameHidden ? 0 : 1)]}
+        {/* Every name is set at the line height that holds the tallest line's fonts, and the
+            canvas makes room for that line. The name is clipped to this space, its band, so a
+            glyph drawn past its font's own line never reaches the card below. */}
+        <Box
+          modifiers={[
+            width(tile.width),
+            height(tile.height - snapshotHeight),
+            clip(Shapes.Rectangle),
+          ]}
         >
-          {pane.name}
-        </Text>
+          <Text
+            maxLines={1}
+            overflow="ellipsis"
+            style={{ typography: PANE_NAME_TYPOGRAPHY, lineHeight: nameLineHeight }}
+            modifiers={[
+              fillMaxWidth(),
+              padding(PANE_NAME_SIDE, NAME_GAP, PANE_NAME_SIDE, 0),
+              alpha(nameHidden ? 0 : 1),
+            ]}
+          >
+            {pane.name}
+          </Text>
+        </Box>
       </Column>
     </ScreenHost>
   );

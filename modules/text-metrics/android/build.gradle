@@ -1,0 +1,24 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.textmetrics'
+version = '0.1.0'
+
+android {
+  namespace "expo.modules.textmetrics"
+  defaultConfig {
+    versionCode 1
+    versionName "0.1.0"
+  }
+  lintOptions {
+    abortOnError false
+  }
+}
+
+dependencies {
+  // ../../compose-versions.test.ts fails when these differ from @expo/ui's build.gradle.
+  implementation 'androidx.compose.ui:ui-android:1.12.1'
+  implementation 'androidx.compose.material3:material3-android:1.5.0-beta01'
+}

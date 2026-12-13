@@ -4,6 +4,7 @@ import {
   accessibilityLabel,
   background,
   buttonStyle,
+  clipped,
   clipShape,
   contentShape,
   disabled,
@@ -32,12 +33,12 @@ import { EdgeSwipeTarget } from "@/modules/edge-swipe";
 import type { SplitSide } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
 
-import { CANVAS } from "./canvas";
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
 import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { useHeldWhile, useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
+import { PANE_NAME_FONT } from "./pane-name.ios";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom, pageCorner, paneTextScale, TILE_TEXT, type SnapshotText } from "./snapshot";
@@ -49,6 +50,8 @@ import { TILE_CORNER } from "./zoom-out";
 const CORNER = TILE_CORNER;
 const CLOSE_SIZE = 30;
 const CLOSE_INSET = 8;
+/** The space between the snapshot and the name under it. */
+const NAME_GAP = 4;
 /** Longer than the system's zoom out, which reports its end late. */
 const ZOOM_OUT = 600;
 
@@ -134,6 +137,7 @@ export default function CanvasScreen({
       // swipe is let go short, and never under a screen that leaves.
       covered={session.swiping ? null : session.settled}
       onEmpty={() => session.pickSplit(null)}
+      onBand={session.bandShown}
       onShown={session.tilesShown}
       renderTile={(props) => (
         <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />
@@ -386,17 +390,20 @@ function Tile({
       )}
       {/* The tile already says the name to VoiceOver. */}
       <Host
-        style={[styles.name, nameHidden && styles.hidden]}
+        style={[styles.name, { top: snapshotHeight + NAME_GAP }, nameHidden && styles.hidden]}
         ignoreSafeArea="all"
         pointerEvents="none"
         accessibilityElementsHidden
       >
         <Text
           modifiers={[
-            font({ textStyle: "subheadline", weight: "medium" }),
+            font(PANE_NAME_FONT),
             lineLimit(1),
-            frame({ maxWidth: FILL, alignment: "leading" }),
+            frame({ maxWidth: FILL, maxHeight: FILL, alignment: "topLeading" }),
             padding({ horizontal: 4 }),
+            // The canvas makes room for the tallest line, so this only guards the card below
+            // from a glyph drawn past its font's line.
+            clipped(),
           ]}
         >
           {pane.name}
@@ -462,7 +469,8 @@ const styles = StyleSheet.create({
     width: CLOSE_SIZE,
     height: CLOSE_SIZE,
   },
-  name: { position: "absolute", left: 0, right: 0, bottom: 0, height: CANVAS.label - 4 },
+  // The rest of the tile under the snapshot, which the canvas makes room for at every text size.
+  name: { position: "absolute", left: 0, right: 0, bottom: 0 },
   hidden: { opacity: 0 },
   copy: { position: "absolute", top: 0, left: 0 },
   // The zoom's mask starts and ends with the tile's corners.

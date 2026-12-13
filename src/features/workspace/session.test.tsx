@@ -88,6 +88,22 @@ let mockStored: string | null = null;
 // What the saved views last wrote to the device's storage.
 let mockSaved: string | null = null;
 
+// The line of a Pane's name as the system sets it at the default text size.
+jest.mock("@/modules/text-metrics", () => {
+  // Every name's line at the default text size.
+  const lines = (count: number) => ({
+    revision: 0,
+    standard: 18,
+    lines: Array.from({ length: count }, () => ({ height: 18 })),
+  });
+  return {
+    measureSwiftUI: (_style: string, _weight: string, texts: readonly string[]) =>
+      lines(texts.length),
+    measureCompose: (_typography: string, titles: readonly unknown[]) => lines(titles.length),
+    textSizeRevision: () => 0,
+    addTextSizeListener: () => ({ remove: () => {} }),
+  };
+});
 jest.mock("expo-router", () => {
   const { useEffect, useSyncExternalStore } = jest.requireActual<typeof import("react")>("react");
   const subscribe = (tell: () => void) => {
@@ -1098,6 +1114,72 @@ describe("a swipe from the left edge on a Pane screen", () => {
     mockNavigation.focused = false;
     await lifts(true, false);
     expect(mockNavigation.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("the size the cards' screens are read at", () => {
+  // a1, with a2 right of it and four more stacked under a2: a1 is as tall as the five, so the
+  // space under each for its name changes how tall a1's card is.
+  const stacked: Tab = {
+    id: "t1",
+    name: "t1",
+    panes: [
+      pane("a1"),
+      { ...pane("a2"), source: "a1", side: "right" },
+      ...["a3", "a4", "a5", "a6"].map((id, index) => ({
+        ...pane(id),
+        source: `a${index + 2}`,
+        side: "down" as const,
+      })),
+    ],
+  };
+  const sizes = (client: MachineClient) =>
+    (client.panePreviews as jest.Mock<MachineClient["panePreviews"]>).mock.calls.map(
+      ([, , size]) => size,
+    );
+
+  it("follows the space for names of the last canvas mounted for the Tab", async () => {
+    const { client } = await open([stacked], { tab: "t1", zoom: {} });
+    await settle();
+    // Before a canvas lays out the Tab, the space the names take now: 26 points.
+    const [before] = sizes(client);
+    expect(before).toBeDefined();
+    const sized = async (canvas: string, height: number | null, tab = "t1") => {
+      await act(async () => session.bandShown(canvas, { tab, height }));
+      await settle();
+      return sizes(client).at(-1)!;
+    };
+
+    // Two canvases draw the Tab, as at a switch from a Pane screen. The older has laid it out,
+    // with more space for the names than the window's tiles take, as on Android for names cut at
+    // the canvas's narrower tiles. The newer has only mounted, and changes nothing yet.
+    expect(await sized("older", null)).toEqual(before);
+    const older = await sized("older", 26 + 400);
+    expect(older.rows).toBeGreaterThan(before!.rows);
+    expect(older.columns).toBe(before!.columns);
+    expect(await sized("newer", null)).toEqual(older);
+
+    // The newer lays out, and counts. The older lays out again after, at another width, which
+    // changes nothing while the newer is there.
+    const newer = await sized("newer", 26 + 100);
+    expect(newer.rows).toBeLessThan(older.rows);
+    expect(newer.rows).toBeGreaterThan(before!.rows);
+    expect(await sized("older", 26 + 300)).toEqual(newer);
+
+    // The newer goes, and the older counts.
+    await act(async () => session.bandShown("newer", null));
+    await settle();
+    const left = sizes(client).at(-1)!;
+    expect(left.rows).toBeGreaterThan(newer.rows);
+    expect(left.rows).toBeLessThan(older.rows);
+
+    // Laid out for another Tab, the canvas says nothing of this one's, which takes the space the
+    // names take now again. Gone, it says nothing at all.
+    expect(await sized("older", 26 + 400, "t2")).toEqual(before);
+    expect(await sized("older", 26 + 400)).toEqual(older);
+    await act(async () => session.bandShown("older", null));
+    await settle();
+    expect(sizes(client).at(-1)).toEqual(before);
   });
 });
 

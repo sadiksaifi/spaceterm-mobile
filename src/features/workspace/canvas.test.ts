@@ -3,8 +3,11 @@ import { describe, expect, it } from "vitest";
 import type { Pane, PaneSide } from "@/shared/machines/model";
 
 import {
+  CANVAS,
   canvasLayout,
   entrance,
+  nameBand,
+  namedTiles,
   previewRoom,
   reveal,
   tilesIn,
@@ -28,7 +31,7 @@ const VIEW = { width: 343, height: 584 };
 const layoutOf = (panes: Pane[]) => {
   const split = splitOf(panes);
   if (split === null) throw new Error("no Panes");
-  const layout = canvasLayout(split, VIEW);
+  const layout = canvasLayout(split, VIEW, CANVAS.label);
   const at = Object.fromEntries(
     layout.tiles.map(({ pane: { id }, x, y, width, height }) => [id, { x, y, width, height }]),
   );
@@ -90,10 +93,82 @@ describe("canvasLayout", () => {
     expect(at.db.y).toBe(476);
   });
 
+  it("keeps each snapshot's least height when a larger text size takes more room for the names", () => {
+    const panes = [pane("logs"), pane("api", "logs", "down"), pane("worker", "api", "down")];
+    const split = splitOf(panes)!;
+    const band = 59;
+    const layout = canvasLayout(split, VIEW, band);
+
+    // Each tile at its least height, its snapshot as tall as at the default size.
+    expect(layout.tiles.map(({ height }) => height - band)).toEqual([204, 204, 204]);
+    expect(layout.height).toBe(3 * (204 + band) + 2 * 8);
+    expect(layout.height).toBeGreaterThan(canvasLayout(split, VIEW, CANVAS.label).height);
+  });
+
   it("splits a Pane whose source is gone off the first Pane", () => {
     const { at } = layoutOf([pane("a"), pane("b", "gone", "down")]);
 
     expect(at.b.y).toBeGreaterThan(at.a.y);
+  });
+});
+
+describe("nameBand", () => {
+  const line = (height: number, lineHeight?: number) =>
+    lineHeight === undefined ? { height } : { height, lineHeight };
+  const height = (standard: number, ...heights: number[]) =>
+    nameBand(
+      standard,
+      heights.map((each) => line(each)),
+    ).height;
+
+  it("is the band the canvas had before at the default text size", () => {
+    expect(nameBand(17.9, [line(17.9), line(17.9)])).toEqual({ height: 26 });
+    expect(height(20, 20)).toBe(CANVAS.label);
+    // A Latin name measures its line a hair off the font's own.
+    expect(height(17.9, 17.9004)).toBe(26);
+    // With no names, as with no tiles.
+    expect(nameBand(17.9, [])).toEqual({ height: 26 });
+    // Android: Title Small's own line height.
+    expect(nameBand(20, [line(20, 20), line(20, 20)])).toEqual({ height: 26, lineHeight: 20 });
+  });
+
+  it("grows with the line at larger text sizes, rounded up to whole points", () => {
+    // iOS Subheadline at the largest standard size and the largest accessibility size.
+    expect(height(17.9, 25.06)).toBe(34);
+    expect(height(17.9, 50.12)).toBe(59);
+    // Title Small at Android's font scale 2.0.
+    expect(height(20, 37.14)).toBe(44);
+  });
+
+  it("has no greatest size", () => {
+    expect(height(17.9, 400)).toBe(26 + 383);
+  });
+
+  it("shrinks with the line at smaller text sizes", () => {
+    expect(height(17.9, 14.32)).toBe(23);
+  });
+
+  it("makes room for the tallest name, one in a script whose font is taller", () => {
+    // iOS: a Burmese name's line is taller than San Francisco's at the default size.
+    expect(height(17.9, 17.9, 27.3, 17.9)).toBe(36);
+    // Android: a Tibetan name needs a taller line, which every name is set at, so they line up.
+    expect(nameBand(20, [line(20, 20), line(28, 28), line(20, 20)])).toEqual({
+      height: 34,
+      lineHeight: 28,
+    });
+  });
+});
+
+describe("namedTiles", () => {
+  it("gives each tile's name and its width, which the space for the names leaves as it is", () => {
+    const panes = [pane("logs"), pane("api", "logs", "down"), pane("db", "api", "right")];
+
+    expect(namedTiles(splitOf(panes), VIEW)).toEqual([
+      { name: "logs", width: 408 },
+      { name: "api", width: 200 },
+      { name: "db", width: 200 },
+    ]);
+    expect(namedTiles(null, VIEW)).toEqual([]);
   });
 });
 
@@ -220,7 +295,7 @@ describe("previewRoom", () => {
   const WINDOW = { width: 402, height: 874 };
 
   it("is the window while every card fits in it", () => {
-    expect(previewRoom(WINDOW, [pane("a"), pane("b", "a", "right")])).toEqual(WINDOW);
+    expect(previewRoom(WINDOW, [pane("a"), pane("b", "a", "right")], CANVAS.label)).toEqual(WINDOW);
   });
 
   it("takes in a card the canvas grows wider than the window", () => {
@@ -232,11 +307,20 @@ describe("previewRoom", () => {
       pane("d", "c", "right"),
       pane("e", "d", "right"),
     ];
-    const room = previewRoom(WINDOW, panes);
+    const room = previewRoom(WINDOW, panes, CANVAS.label);
 
     expect(room).toEqual({ width: 824, height: 874 });
     expect(previewSize(room, 13).columns).toBeGreaterThan(previewSize(WINDOW, 13).columns);
     // At 7.5 points, the columns read reach across the whole card.
     expect(previewSize(room, 13).columns * 7.5 * 0.5).toBeGreaterThanOrEqual(824);
+  });
+
+  it("leaves out the room the names take at the text size", () => {
+    // Two tiles stacked in a window too short for them, so each is at its least height.
+    const panes = [pane("a"), pane("b", "a", "down")];
+    const short = { width: 402, height: 100 };
+
+    expect(previewRoom(short, panes, CANVAS.label)).toEqual({ width: 402, height: 204 });
+    expect(previewRoom(short, panes, 59)).toEqual({ width: 402, height: 204 });
   });
 });

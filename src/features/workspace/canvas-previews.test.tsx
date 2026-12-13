@@ -5,7 +5,7 @@ import { Dimensions, useWindowDimensions } from "react-native";
 
 import type { MachineClient, Pane, SplitSide, Tab } from "@/shared/machines/model";
 
-import { canvasLayout } from "./canvas";
+import { CANVAS, canvasLayout } from "./canvas";
 import { CanvasView } from "./components/canvas-view";
 import { splitOf } from "./layout";
 import {
@@ -16,6 +16,22 @@ import {
   useTilesShown,
 } from "./use-pane-previews";
 
+// The line of a Pane's name as the system sets it at the default text size.
+jest.mock("@/modules/text-metrics", () => {
+  // Every name's line at the default text size.
+  const lines = (count: number) => ({
+    revision: 0,
+    standard: 18,
+    lines: Array.from({ length: count }, () => ({ height: 18 })),
+  });
+  return {
+    measureSwiftUI: (_style: string, _weight: string, texts: readonly string[]) =>
+      lines(texts.length),
+    measureCompose: (_typography: string, titles: readonly unknown[]) => lines(titles.length),
+    textSizeRevision: () => 0,
+    addTextSizeListener: () => ({ remove: () => {} }),
+  };
+});
 jest.mock("react-native-reanimated", () => {
   const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
   return {
@@ -151,9 +167,11 @@ it("tells the cards on screen where the canvas is, not where a scroll to a new c
   expect([...onShown.mock.lastCall![0]]).toEqual(atTop);
 
   // The scroll view says where the scroll took it.
-  const arrived = canvasLayout(splitOf(more)!, { width: 370, height: 842 }).tiles.find(
-    (tile) => tile.pane.id === "p40",
-  )!;
+  const arrived = canvasLayout(
+    splitOf(more)!,
+    { width: 370, height: 842 },
+    CANVAS.label,
+  ).tiles.find((tile) => tile.pane.id === "p40")!;
   await fireEvent(canvas, "scroll", {
     nativeEvent: { contentOffset: { x: 0, y: arrived.y } },
   });
@@ -204,9 +222,9 @@ it("tells the cards on screen at the canvas's size when the cards end their move
   await fireEvent(canvas, "layout", {
     nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 1300 } },
   });
-  expect(canvasLayout(splitOf(more.panes)!, { width: 370, height: 1268 }).tiles).toEqual(
-    canvasLayout(splitOf(more.panes)!, { width: 370, height: 842 }).tiles,
-  );
+  expect(
+    canvasLayout(splitOf(more.panes)!, { width: 370, height: 1268 }, CANVAS.label).tiles,
+  ).toEqual(canvasLayout(splitOf(more.panes)!, { width: 370, height: 842 }, CANVAS.label).tiles);
   await act(async () => {
     jest.advanceTimersByTime(MOVE);
   });

@@ -29,10 +29,12 @@ import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
 import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceAction } from "./entry";
-import { previewRoom, type Size } from "./canvas";
+import { namedTiles, previewRoom, type Size } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
 import { killState, staleKill } from "./kill-state";
+import { splitOf } from "./layout";
+import { usePaneNameBand } from "./pane-name";
 import { workspaceView, type WorkspaceView } from "./model";
 import { settledView, shownView } from "./saved-view";
 import { useSavedView, useSavedViews } from "./saved-views";
@@ -84,6 +86,12 @@ export type WorkspaceSession = {
    * for first.
    */
   tilesShown: (panes: ReadonlySet<string>, window: Size) => void;
+  /**
+   * Each canvas tells, by its own id, its Tab as it mounts, the height of the space under its tiles
+   * for their names, which the cards' screens are sized by, once it has laid out the Tab and each
+   * time that space changes, and `null` as it goes.
+   */
+  bandShown: (canvas: string, shown: { tab: string; height: number | null } | null) => void;
   /** The Tab the bar has selected, `null` while the Workspace has none. */
   tab: Tab | null;
   /**
@@ -738,9 +746,36 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // One size for every Pane, so a card shows as much as it can, a card wider or taller than the
-  // window included, and the zoom into its Pane as much as the page does.
+  // window included, and the zoom into its Pane as much as the page does. The cards take the
+  // space for names the canvas lays them out with, which on Android depends on the tiles' widths
+  // in the canvas's own size; until a canvas lays out the Tab, the space the names take on tiles
+  // the window's size. Of canvases that have laid out the Tab, the one mounted last counts.
   const window = useWindowDimensions();
-  const previews = previewSize(previewRoom(window, tab?.panes ?? []), useTerminalFontSize());
+  const [canvasBands, setCanvasBands] = useState<
+    ReadonlyMap<string, { tab: string; height: number | null }>
+  >(new Map());
+  const namesNow = usePaneNameBand(namedTiles(splitOf(tab?.panes ?? []), window)).height;
+  const band =
+    [...canvasBands.values()].findLast((shown) => shown.tab === tab?.id && shown.height !== null)
+      ?.height ?? namesNow;
+  const bandShown = useCallback(
+    (canvas: string, shown: { tab: string; height: number | null } | null) => {
+      setCanvasBands((before) => {
+        const was = before.get(canvas);
+        if (
+          shown === null ? was === undefined : was?.tab === shown.tab && was.height === shown.height
+        )
+          return before;
+        // A canvas keeps the place it took as it mounted, whatever it tells after.
+        const next = new Map(before);
+        if (shown === null) next.delete(canvas);
+        else next.set(canvas, shown);
+        return next;
+      });
+    },
+    [],
+  );
+  const previews = previewSize(previewRoom(window, tab?.panes ?? [], band), useTerminalFontSize());
   const tilesShown = useTilesShown(tab?.id ?? null, window);
   const screens = usePanePreviews(
     client,
@@ -856,6 +891,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     removal,
     screens,
     tilesShown: tilesShown.tell,
+    bandShown,
     tab,
     only,
     zoomed: connected ? wanted : null,

@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["TextMetricsModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.textmetrics.TextMetricsModule"]
+  }
+}

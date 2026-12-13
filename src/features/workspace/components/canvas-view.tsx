@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useId,
   useRef,
   useState,
   type ComponentRef,
@@ -35,6 +36,7 @@ import {
   CANVAS,
   canvasLayout,
   entrance,
+  namedTiles,
   reveal,
   tilesIn,
   visibleArea,
@@ -45,6 +47,7 @@ import {
 } from "../canvas";
 import { BarInset, HeaderInset } from "../frame-model";
 import { splitOf } from "../layout";
+import { usePaneNameBand } from "../pane-name";
 
 /** The space above the tiles, under the header. */
 const GAP_TOP = 8;
@@ -66,8 +69,10 @@ let lastSize: Measured = { window: { width: 0, height: 0 }, viewport: { width: 0
 
 export type TileProps = {
   tile: Tile;
-  /** The snapshot's height: the tile's, less its name under it. */
+  /** The snapshot's height: the tile's, less the space its name takes under it. */
   snapshotHeight: number;
+  /** The line height the name is set at, in sp, where the platform sets one: see `NameBand`. */
+  nameLineHeight?: number;
   /** While a new tile comes out from under its source, its name waits, so the names don't overlap. */
   nameHidden: boolean;
 };
@@ -79,21 +84,25 @@ export type TileProps = {
  * as `entrance` says and the canvas scrolls just enough to show it; the tiles move into place as
  * Panes come and go. A tap on the canvas outside the tiles reports `onEmpty`. While the screen of
  * the Pane `covered` is over the canvas, the canvas keeps that Pane's tile in view, so Zoom Out
- * lands on a tile the person can see. `onShown` hears the Panes whose tiles are on screen each
- * time they change, a tile on its way to a new place counting where it moves from too, with the
- * window's size the canvas measured itself in.
+ * lands on a tile the person can see. `onBand` hears, by the canvas's own `id`, its Tab as it
+ * mounts, and the height of the space its tiles take for their names once it has laid out the Tab,
+ * again each time that changes, and `null` as the canvas goes. `onShown` hears the Panes whose tiles are on screen each time they
+ * change, a tile on its way to a new place counting where it moves from too, with the window's size
+ * the canvas measured itself in.
  */
 export function CanvasView({
   tab,
   covered = null,
   renderTile,
   onEmpty,
+  onBand,
   onShown,
 }: {
   tab: Tab;
   covered?: string | null;
   renderTile: (props: TileProps) => ReactNode;
   onEmpty: () => void;
+  onBand?: (canvas: string, shown: { tab: string; height: number | null } | null) => void;
   onShown?: (panes: ReadonlySet<string>, window: Size) => void;
 }) {
   const inset = use(BarInset);
@@ -118,7 +127,16 @@ export function CanvasView({
     width: Math.max(viewport.width - 2 * CANVAS.side, 0),
     height: Math.max(viewport.height - top - BOTTOM - inset, 0),
   };
-  const layout = split === null || view.width === 0 ? null : canvasLayout(split, view);
+  const band = usePaneNameBand(namedTiles(split, view));
+  const layout = split === null || view.width === 0 ? null : canvasLayout(split, view, band.height);
+  // Told once the tiles are laid out with it: before, the canvas measures no names yet.
+  const canvas = useId();
+  const laidOutBand = layout === null ? null : band.height;
+  const tellBand = useEffectEvent((height: number | null | undefined) =>
+    onBand?.(canvas, height === undefined ? null : { tab: tab.id, height }),
+  );
+  useEffect(() => tellBand(laidOutBand), [tab.id, laidOutBand]);
+  useEffect(() => () => tellBand(undefined), []);
   const content = {
     width: (layout?.width ?? 0) + 2 * CANVAS.side,
     height: (layout?.height ?? 0) + top + BOTTOM + inset,
@@ -201,12 +219,18 @@ export function CanvasView({
   }, [arrived]);
   // Under a Pane's screen, at once: nobody sees the canvas move.
   const laidOut = layout !== null;
+  const coveredTile = layout?.tiles.find(({ pane }) => pane.id === covered);
+  const coveredPlace =
+    coveredTile === undefined
+      ? null
+      : `${coveredTile.x} ${coveredTile.y} ${coveredTile.width} ${coveredTile.height}`;
   useEffect(() => {
     if (covered !== null && laidOut) show([covered], false);
     // The Pane's tile is shown as its screen settles over the canvas, and as the canvas is laid out
-    // under it or to another size.
+    // under it, to another size, or with the tile in another place, as when a larger text size
+    // makes room for the names of the tiles above it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [covered, laidOut, viewport.width, viewport.height]);
+  }, [covered, laidOut, viewport.width, viewport.height, coveredPlace]);
 
   // The Panes on screen, told only when they change, so a scroll costs no more than this check.
   const told = useRef<string | null>(null);
@@ -284,7 +308,8 @@ export function CanvasView({
               >
                 {renderTile({
                   tile,
-                  snapshotHeight: tile.height - CANVAS.label,
+                  snapshotHeight: tile.height - band.height,
+                  nameLineHeight: band.lineHeight,
                   nameHidden: beneath,
                 })}
               </Animated.View>

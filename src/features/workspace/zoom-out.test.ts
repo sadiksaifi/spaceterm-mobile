@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PaneEnter } from "./session";
 import {
+  cardGrow,
   paneTransition,
   riseShows,
   shownTile,
@@ -96,6 +97,41 @@ describe("a Pane screen shrinking into its tile", () => {
     expect(frame.picture.y + 100 * frame.picture.scale).toBeCloseTo(120);
     // The part that lands on the tile is the tile's size, `scale` times larger.
     expect(300 * frame.picture.scale).toBeCloseTo(200);
+  });
+});
+
+describe("a card growing into its Pane's page", () => {
+  // A card of 224 x 300 points with a bar of 36 and an inset of 4, whose text the page draws
+  // twice as large from 10 points in and 116 down.
+  const grow = {
+    card: { x: 8, y: 124, width: 224, height: 300 },
+    page: { width: 400, height: 800 },
+    anchor: { x: 10 - 4 * 2, y: 116 - 36 * 2 },
+    zoom: 2,
+    bar: 36,
+    inset: 4,
+  };
+
+  it("starts as the card, its snapshot in the well under the bar at the card's text size", () => {
+    const at = cardGrow(grow, 0);
+    expect(at.frame).toEqual(grow.card);
+    expect(at.radius).toBe(TILE_CORNER);
+    expect(at.well).toEqual({ x: 4, y: 36, width: 216, height: 260 });
+    expect(at.formed).toBe(1);
+    // The page's text, half its size, starts at the well's own corner.
+    expect(at.picture.scale).toBeCloseTo(0.5);
+    expect(at.picture.x + 10 * at.picture.scale).toBeCloseTo(0);
+    expect(at.picture.y + 116 * at.picture.scale).toBeCloseTo(0);
+  });
+
+  it("ends as the page, with nothing left of the shell around it", () => {
+    const at = cardGrow(grow, 1);
+    expect(at.frame).toEqual({ x: 0, y: 0, ...grow.page });
+    expect(at.well).toEqual({ x: 0, y: 0, ...grow.page });
+    expect(at.picture.x).toBeCloseTo(0);
+    expect(at.picture.y).toBeCloseTo(0);
+    expect(at.picture.scale).toBe(1);
+    expect(at.formed).toBe(0);
   });
 });
 

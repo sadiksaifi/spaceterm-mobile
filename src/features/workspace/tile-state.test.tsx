@@ -40,8 +40,10 @@ const mockNavigation = {
 };
 const mockParams: Record<string, string> = {};
 
-// What the tile's link opened, by its Pane.
-const mockOpened = jest.fn<(paneId: string) => void>();
+// The link's own press, which no tap on a tile reaches.
+const mockLinkPressed = jest.fn();
+// What the canvas pushed onto the Workspace's stack.
+const mockPush = jest.fn<(href: { params: { paneId: string; enter?: string } }) => void>();
 
 // The line of a Pane's name as the system sets it at the default text size.
 jest.mock("@/modules/text-metrics", () => {
@@ -63,31 +65,23 @@ jest.mock("expo-router", () => {
   const { Children, cloneElement, isValidElement, useEffect, useSyncExternalStore } =
     jest.requireActual<typeof import("react")>("react");
   const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
-  // The link's native views take no room (`display: contents`), and VoiceOver reaches no view
-  // inside them. Each hands the link's press down to its one child, as the link's slots do.
-  const native = (name: string) =>
-    function MockNative({ children, onPress }: { children: ReactNode; onPress?: () => void }) {
-      const child = Children.only(children);
-      return (
-        <MockView testID={name} style={{ display: "contents" }}>
-          {isValidElement(child) ? cloneElement(child, { onPress } as object) : child}
-        </MockView>
-      );
-    };
-  const Trigger = native("link-trigger");
-  const AppleZoom = native("link-zoom-source");
-  function MockLink({
-    href,
-    children,
-  }: {
-    href: { params: { paneId: string } };
-    children: ReactNode;
-  }) {
+  // The link's native view takes no room (`display: contents`), and VoiceOver reaches no view
+  // inside it. It hands the link's press down to its one child, as the link's slot does.
+  function Trigger({ children, onPress }: { children: ReactNode; onPress?: () => void }) {
+    const child = Children.only(children);
+    return (
+      <MockView testID="link-trigger" style={{ display: "contents" }}>
+        {isValidElement(child) ? cloneElement(child, { onPress } as object) : child}
+      </MockView>
+    );
+  }
+  // The link's own press would open the Pane at once: the tile takes the tap in its place.
+  function MockLink({ children }: { children: ReactNode }) {
     const trigger = Children.toArray(children).find(
       (child) => isValidElement(child) && child.type === Trigger,
     );
     return isValidElement(trigger)
-      ? cloneElement(trigger, { onPress: () => mockOpened(href.params.paneId) } as object)
+      ? cloneElement(trigger, { onPress: () => mockLinkPressed() } as object)
       : null;
   }
   const subscribe = (tell: () => void) => {
@@ -99,7 +93,7 @@ jest.mock("expo-router", () => {
       ...mockParams,
       leaving: useSyncExternalStore(subscribe, () => mockLeaving.value),
     }),
-    useRouter: () => ({ push: jest.fn(), replace: jest.fn(), navigate: jest.fn() }),
+    useRouter: () => ({ push: mockPush, replace: jest.fn(), navigate: jest.fn() }),
     useNavigation: () => mockNavigation,
     useRoute: () => ({ key: "pane-route", params: mockParams }),
     useIsFocused: () => true,
@@ -108,7 +102,7 @@ jest.mock("expo-router", () => {
     usePreventZoomTransitionDismissal: () => {},
     Color: { ios: new Proxy({}, { get: () => "#000" }), android: {} },
     // The menu is the system's.
-    Link: Object.assign(MockLink, { Trigger, AppleZoom, Menu: () => null, MenuAction: () => null }),
+    Link: Object.assign(MockLink, { Trigger, Menu: () => null, MenuAction: () => null }),
   };
 });
 // Every native view's place in the window: none until the canvas is on top, then the views of a
@@ -127,15 +121,24 @@ jest.mock("react-native/Libraries/Components/View/View", () => {
       ref?: Ref<object>;
       style?: { width?: number; height?: number };
     }) {
-      useImperativeHandle(ref, () => ({
-        measureInWindow: (done: (...place: number[]) => void) => {
+      useImperativeHandle(ref, () => {
+        const place = () => {
           const { width = 0, height = 0 } = (props.style ?? {}) as {
             width?: number;
             height?: number;
           };
-          return mockLaidOut ? done(16, 220, width, height) : done(0, 0, 0, 0);
-        },
-      }));
+          return mockLaidOut
+            ? { x: 16, y: 220, width, height }
+            : { x: 0, y: 0, width: 0, height: 0 };
+        };
+        return {
+          measureInWindow: (done: (...place: number[]) => void) => {
+            const { x, y, width, height } = place();
+            done(x, y, width, height);
+          },
+          getBoundingClientRect: place,
+        };
+      });
       return <ActualView {...props} />;
     },
   };
@@ -181,14 +184,22 @@ jest.mock("@expo/ui/swift-ui", () => {
       />
     );
   }
-  return { Button: MockButton, Image: () => null, Text: () => null, ZStack: MockZStack };
+  const stack = ({ children }: { children?: ReactNode }) => children ?? null;
+  return {
+    Button: MockButton,
+    HStack: stack,
+    Image: () => null,
+    Text: () => null,
+    VStack: stack,
+    ZStack: MockZStack,
+  };
 });
 jest.mock(
   "@expo/ui/swift-ui/modifiers",
   () =>
     new Proxy(
       {
-        shapes: { circle: () => ({}) },
+        shapes: { circle: () => ({}), rectangle: () => ({}), roundedRectangle: () => ({}) },
         accessibilityLabel: (label: string) => ({ accessibilityLabel: label }),
         onAppear: (handler: () => void) => ({ onAppear: handler }),
         onDisappear: (handler: () => void) => ({ onDisappear: handler }),
@@ -265,6 +276,8 @@ jest.mock("react-native-reanimated", () => {
     cancelAnimation: () => {},
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
+    useAnimatedReaction: () => {},
+    useReducedMotion: () => false,
     withTiming: (to: number) => to,
     withSpring: (to: number) => to,
   };
@@ -398,7 +411,7 @@ it("gives VoiceOver each tile as one element of its size, with Close beside it",
     // The link's views take no room, and VoiceOver reaches nothing inside them: the tile's element
     // sits around them, not in them.
     expect(around(tile).filter((view) => view.props.style?.display === "contents")).toEqual([]);
-    expect(tile.queryAll((each) => each.props.testID === "link-zoom-source")).toHaveLength(1);
+    expect(tile.queryAll((each) => each.props.testID === "link-trigger")).toHaveLength(1);
     // Nothing inside the tile is an element of its own: the tile speaks for all of it.
     expect(tile.queryAll((each) => each.props.accessible === true)).toHaveLength(0);
     // Close is a separate element, beside the tile and not in it.
@@ -412,12 +425,16 @@ it("gives VoiceOver each tile as one element of its size, with Close beside it",
 
 // VoiceOver taps the middle of an element it activates, unless the element answers itself. The
 // middle of a tile can be under the bars, or off screen, where that tap opens something else.
-it("opens a tile's Pane through its link when VoiceOver activates the tile", async () => {
+// A tile there has no place in the window to grow from, so its Pane's screen fades in.
+it("opens a tile's Pane when VoiceOver activates the tile, wherever the tile is", async () => {
   await renderCanvas(() => ({ a1: live, a2: noScreen("ended") }));
 
   await fireEvent(screen.getByRole("button", { name: "a2" }), "accessibilityTap");
   await act(async () => jest.runOnlyPendingTimers());
-  expect(mockOpened.mock.calls).toEqual([["a2"]]);
+  expect(mockPush.mock.calls.map(([href]) => href.params)).toEqual([
+    expect.objectContaining({ paneId: "a2", enter: "fade" }),
+  ]);
+  expect(mockLinkPressed).not.toHaveBeenCalled();
   expect(mockNewPane).not.toHaveBeenCalled();
 });
 
@@ -436,5 +453,5 @@ it("splits a tile's Pane when VoiceOver activates the tile while a split waits",
     "down",
     false,
   ]);
-  expect(mockOpened).not.toHaveBeenCalled();
+  expect(mockPush).not.toHaveBeenCalled();
 });

@@ -49,9 +49,9 @@ describe("canvasLayout", () => {
   it("runs a second tile across past the right edge, each at its least width", () => {
     const { width, height, at } = layoutOf([pane("a"), pane("b", "a", "right")]);
 
-    expect({ width, height }).toEqual({ width: 408, height: 584 });
-    expect(at.a).toEqual({ x: 0, y: 0, width: 200, height: 584 });
-    expect(at.b).toEqual({ x: 208, y: 0, width: 200, height: 584 });
+    expect({ width, height }).toEqual({ width: 456, height: 584 });
+    expect(at.a).toEqual({ x: 0, y: 0, width: 224, height: 584 });
+    expect(at.b).toEqual({ x: 232, y: 0, width: 224, height: 584 });
   });
 
   it("shares the height in halves when two stacked tiles fit", () => {
@@ -71,11 +71,11 @@ describe("canvasLayout", () => {
       pane("c", "b", "right"),
     ]);
 
-    expect({ width, height }).toEqual({ width: 616, height: 584 });
-    expect(at.a).toEqual({ x: 0, y: 0, width: 200, height: 584 });
-    expect(at.b).toEqual({ x: 208, y: 0, width: 200, height: 288 });
-    expect(at.c).toEqual({ x: 416, y: 0, width: 200, height: 288 });
-    expect(at.d).toEqual({ x: 208, y: 296, width: 408, height: 288 });
+    expect({ width, height }).toEqual({ width: 688, height: 584 });
+    expect(at.a).toEqual({ x: 0, y: 0, width: 224, height: 584 });
+    expect(at.b).toEqual({ x: 232, y: 0, width: 224, height: 288 });
+    expect(at.c).toEqual({ x: 464, y: 0, width: 224, height: 288 });
+    expect(at.d).toEqual({ x: 232, y: 296, width: 456, height: 288 });
   });
 
   it("grows past the bottom for a third stacked tile, and the tile beside fills the height", () => {
@@ -87,9 +87,9 @@ describe("canvasLayout", () => {
     ]);
 
     expect(height).toBe(3 * 230 + 2 * 8);
-    expect(at.logs).toEqual({ x: 0, y: 0, width: 200, height: 706 });
+    expect(at.logs).toEqual({ x: 0, y: 0, width: 224, height: 706 });
     expect(at.api.height).toBe(230);
-    expect(at.worker).toEqual({ x: 208, y: 238, width: 200, height: 230 });
+    expect(at.worker).toEqual({ x: 232, y: 238, width: 224, height: 230 });
     expect(at.db.y).toBe(476);
   });
 
@@ -164,9 +164,9 @@ describe("namedTiles", () => {
     const panes = [pane("logs"), pane("api", "logs", "down"), pane("db", "api", "right")];
 
     expect(namedTiles(splitOf(panes), VIEW)).toEqual([
-      { name: "logs", width: 408 },
-      { name: "api", width: 200 },
-      { name: "db", width: 200 },
+      { name: "logs", width: 456 },
+      { name: "api", width: 224 },
+      { name: "db", width: 224 },
     ]);
     expect(namedTiles(null, VIEW)).toEqual([]);
   });
@@ -249,10 +249,10 @@ describe("tilesIn", () => {
 
   it("names the Panes whose tiles show in part or whole, and none just past the edge", () => {
     expect(tilesIn(tiles, { x: 0, y: 0, width: 343, height: 584 })).toEqual(["a", "b"]);
-    // Scrolled so the view ends where the third tile starts, 416 points across.
-    expect(tilesIn(tiles, { x: 73, y: 0, width: 343, height: 584 })).toEqual(["a", "b"]);
-    expect(tilesIn(tiles, { x: 74, y: 0, width: 343, height: 584 })).toEqual(["a", "b", "c"]);
-    expect(tilesIn(tiles, { x: 624, y: 0, width: 343, height: 584 })).toEqual(["d"]);
+    // Scrolled so the view ends where the third tile starts, 464 points across.
+    expect(tilesIn(tiles, { x: 121, y: 0, width: 343, height: 584 })).toEqual(["a", "b"]);
+    expect(tilesIn(tiles, { x: 122, y: 0, width: 343, height: 584 })).toEqual(["a", "b", "c"]);
+    expect(tilesIn(tiles, { x: 696, y: 0, width: 343, height: 584 })).toEqual(["d"]);
   });
 
   it("names none of the tiles above or below the view", () => {
@@ -309,10 +309,10 @@ describe("previewRoom", () => {
     ];
     const room = previewRoom(WINDOW, panes, CANVAS.label);
 
-    expect(room).toEqual({ width: 824, height: 874 });
+    expect(room).toEqual({ width: 920, height: 874 });
     expect(previewSize(room, 13).columns).toBeGreaterThan(previewSize(WINDOW, 13).columns);
     // At 7.5 points, the columns read reach across the whole card.
-    expect(previewSize(room, 13).columns * 7.5 * 0.5).toBeGreaterThanOrEqual(824);
+    expect(previewSize(room, 13).columns * 7.5 * 0.5).toBeGreaterThanOrEqual(920);
   });
 
   it("leaves out the room the names take at the text size", () => {

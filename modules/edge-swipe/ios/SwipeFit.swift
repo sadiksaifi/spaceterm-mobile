@@ -64,3 +64,20 @@ struct SwipeHold: Equatable {
     drawn = 1 + (max(scale, least) - 1) * grip
   }
 }
+
+/// A card's shell around the page that lands on it: the bar over the page, the ring around its
+/// other three sides, and the shell's corners.
+struct SwipeShell: Equatable {
+  var bar: CGFloat
+  var inset: CGFloat
+  var corner: CGFloat
+
+  /// Where the page shows in a shell `size` large, `formed` of the way from no shell to a whole one.
+  func well(in size: CGSize, formed: CGFloat) -> CGRect {
+    let side = inset * formed
+    let top = bar * formed
+    return CGRect(
+      x: side, y: top, width: max(0, size.width - 2 * side),
+      height: max(0, size.height - top - side))
+  }
+}

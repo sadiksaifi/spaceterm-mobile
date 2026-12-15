@@ -16,6 +16,8 @@ export type NameMeasure = {
   measure: (titles: readonly Title[]) => TitleMetrics;
   /** The revision of the text size measures take now: see `TitleMetrics`. */
   revision: () => number;
+  /** The space a name takes at the default text size, its room included: see `nameBand`. */
+  label?: number;
 };
 
 /**
@@ -153,5 +155,5 @@ export function useNameBand(titles: readonly Title[], measure: NameMeasure): Nam
     },
     [band, measure],
   );
-  return nameBand(standard, lines);
+  return nameBand(standard, lines, measure.label);
 }

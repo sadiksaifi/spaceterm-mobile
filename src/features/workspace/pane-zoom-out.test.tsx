@@ -144,14 +144,21 @@ jest.mock("@expo/ui/swift-ui", () => {
     }, [appear, disappear]);
     return children ?? null;
   }
-  return { Button: passing, Image: () => null, Text: () => null, ZStack: MockZStack };
+  return {
+    Button: passing,
+    HStack: passing,
+    Image: () => null,
+    Text: () => null,
+    VStack: passing,
+    ZStack: MockZStack,
+  };
 });
 jest.mock(
   "@expo/ui/swift-ui/modifiers",
   () =>
     new Proxy(
       {
-        shapes: { circle: () => ({}) },
+        shapes: { circle: () => ({}), rectangle: () => ({}), roundedRectangle: () => ({}) },
         onAppear: (handler: () => void) => ({ onAppear: handler }),
         onDisappear: (handler: () => void) => ({ onDisappear: handler }),
       } as Record<string, unknown>,
@@ -227,6 +234,8 @@ jest.mock("react-native-reanimated", () => {
     cancelAnimation: () => {},
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
+    useAnimatedReaction: () => {},
+    useReducedMotion: () => false,
     withTiming: (to: number) => to,
     withSpring: (to: number) => to,
   };

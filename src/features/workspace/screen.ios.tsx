@@ -1,26 +1,34 @@
 import { Host } from "@expo/ui";
-import { Button, Image, Text, ZStack } from "@expo/ui/swift-ui";
+import { Button, HStack, Image, Text, VStack, ZStack } from "@expo/ui/swift-ui";
 import {
+  accessibilityHidden,
   accessibilityLabel,
   background,
   buttonStyle,
-  clipped,
   clipShape,
   contentShape,
   disabled,
   font,
   foregroundStyle,
   frame,
-  glassEffect,
   lineLimit,
   onAppear,
   onDisappear,
+  opacity,
   padding,
   shapes,
   strokeBorder,
 } from "@expo/ui/swift-ui/modifiers";
-import { Link, useNavigation, type NativeStackNavigationProp } from "expo-router";
-import { use, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { Link, useNavigation, useRouter, type NativeStackNavigationProp } from "expo-router";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
 import {
   Pressable,
   StyleSheet,
@@ -29,8 +37,17 @@ import {
   type PressableProps,
 } from "react-native";
 
+import Animated, {
+  useAnimatedReaction,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
+import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
+
 import { EdgeSwipeTarget } from "@/modules/edge-swipe";
-import type { SplitSide } from "@/shared/machines/model";
+import type { Pane, SplitSide } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
 
 import { CanvasView, splitHalf, type TileProps } from "./components/canvas-view";
@@ -38,36 +55,22 @@ import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { useHeldWhile, useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
-import { PANE_NAME_FONT } from "./pane-name.ios";
+import { setGrownCover, setGrowingPane } from "./growing-pane";
+import { PANE_NAME_FONT, SHELL } from "./pane-name.ios";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom, pageCorner, paneTextScale, TILE_TEXT, type SnapshotText } from "./snapshot";
 import { usePageCell, useTerminalColors, useTerminalFontSize } from "./terminal";
 import { spokenSession, text } from "./text";
-import { TILE_CORNER } from "./zoom-out";
+import { cardGrow, SHRINK_DIM, TILE_CORNER, ZOOM_SPRING, type GrowShape } from "./zoom-out";
 
-/** The tile's metrics from the mockups. */
-const CORNER = TILE_CORNER;
-const CLOSE_SIZE = 30;
-const CLOSE_INSET = 8;
-/** The space between the snapshot and the name under it. */
-const NAME_GAP = 4;
+/** The snapshot's corners on a tile, and the shell's around it, which keeps its inset at the corners. */
+const SHELL_CORNER = TILE_CORNER;
+const CORNER = SHELL_CORNER - SHELL.inset;
+/** The space between the shell's leading edge and the name. */
+const NAME_SIDE = 12;
 /** Longer than the system's zoom out, which reports its end late. */
 const ZOOM_OUT = 600;
-
-/**
- * Where a tile of `width` by `height` lands on the Pane screen when the zoom has grown it: at the
- * top-left corner of the Pane screen's snapshot, at `pageCorner` under the `header`, `scale` times
- * larger, its `cardZoom`, so the tile's text meets the Pane screen's from the zoom's start to its
- * end and one screen shows on the way.
- */
-function zoomAlignment(width: number, height: number, header: number, scale: number) {
-  return {
-    ...pageCorner(header, TILE_TEXT, scale),
-    width: width * scale,
-    height: height * scale,
-  };
-}
 
 /**
  * The selected Tab: a Tab of one Pane as its snapshot, filling the space between the bars, or a
@@ -87,9 +90,56 @@ export default function CanvasScreen({
   const { tab, only } = session;
   const inset = use(BarInset);
   const header = use(HeaderInset);
+  const colors = useColors();
   const terminal = useTerminalColors();
   const fontSize = useTerminalFontSize();
   const zooming = useZooming(session);
+  const router = useRouter();
+  const stage = useRef<ComponentRef<typeof View>>(null);
+  const [growing, setGrowing] = useState<Growing | null>(null);
+  // The card that grew goes a few frames after its Pane's screen is in, which has drawn by then:
+  // one that is only on top has not, the first after a launch least of all. Nothing that happens
+  // meanwhile puts that off: a Zoom Out or a swipe within those frames takes the card away at
+  // once, as the canvas is about to show under the screen.
+  const there = growing !== null && session.onTop === growing.pane.id;
+  const drawn = growing !== null && session.settled === growing.pane.id;
+  useEffect(() => {
+    if (growing === null) return;
+    const drop = () => {
+      setGrowing((now) => (now === growing ? null : now));
+      setGrowingPane(null);
+    };
+    setGrownCover(drop);
+    const timer = setTimeout(drop, GROWS_FOR);
+    return () => {
+      clearTimeout(timer);
+      setGrownCover(null);
+    };
+  }, [growing]);
+  useEffect(() => {
+    if (growing === null || !drawn) return;
+    // Not cleared: the card goes whatever the screen does next.
+    setTimeout(() => setGrowing((now) => (now === growing ? null : now)), LANDED_FOR);
+  }, [growing, drawn]);
+  // The Workspace names the Pane itself once its screen is on top.
+  const named = growing !== null && session.named?.id === growing.pane.id;
+  useEffect(() => {
+    if (named) setGrowingPane(null);
+  }, [named]);
+  const covers = growing !== null && !(there && session.swiping);
+  const reduced = useReducedMotion();
+  const grow = ({ card, ...next }: Opening) => {
+    if (growing !== null) return;
+    const page = placeOf(stage.current);
+    // With Reduce Motion the Pane's screen fades in over the canvas, and nothing grows. Nor does
+    // a card with no place in the window, which VoiceOver may open all the same.
+    if (reduced || card === null || page === null) {
+      return router.push(session.paneHref(next.pane, "fade"));
+    }
+    // The header names the Pane as its card starts to grow.
+    setGrowingPane(next.pane);
+    setGrowing({ ...next, card: { ...card, x: card.x - page.x, y: card.y - page.y }, page });
+  };
   if (tab === null) return <View style={styles.fill} />;
   if (only !== null) {
     // As a Pane screen draws it, lined up with the live terminal over it.
@@ -128,21 +178,40 @@ export default function CanvasScreen({
       </View>
     );
   }
+  // The canvas and its tiles in the colors of a grouped list, as Home lists the Workspaces.
   return (
-    <CanvasView
-      key={tab.id}
-      tab={tab}
-      // A swipe may move the Pane screen over a picture of the canvas from before the screen came
-      // in. So the canvas does not scroll to the Pane's tile under a swipe: it scrolls once the
-      // swipe is let go short, and never under a screen that leaves.
-      covered={session.swiping ? null : session.settled}
-      onEmpty={() => session.pickSplit(null)}
-      onBand={session.bandShown}
-      onShown={session.tilesShown}
-      renderTile={(props) => (
-        <Tile {...props} session={session} zooming={props.tile.pane.id === zooming} />
+    <View ref={stage} style={[styles.fill, { backgroundColor: colors.groupedBackground }]}>
+      <CanvasView
+        key={tab.id}
+        tab={tab}
+        // A swipe may move the Pane screen over a picture of the canvas from before the screen came
+        // in. So the canvas does not scroll to the Pane's tile under a swipe: it scrolls once the
+        // swipe is let go short, and never under a screen that leaves.
+        covered={session.swiping ? null : session.settled}
+        onEmpty={() => session.pickSplit(null)}
+        onBand={session.bandShown}
+        onShown={session.tilesShown}
+        renderTile={(props) => (
+          <Tile
+            {...props}
+            session={session}
+            zooming={props.tile.pane.id === zooming}
+            onGrow={grow}
+          />
+        )}
+      />
+      {growing !== null && covers && (
+        <GrowOverlay
+          key={growing.pane.id}
+          growing={growing}
+          session={session}
+          onGrown={() => {
+            // The Pane's screen opens under the card, which is there.
+            router.push(session.paneHref(growing.pane, "none"));
+          }}
+        />
       )}
-    />
+    </View>
   );
 }
 
@@ -201,6 +270,8 @@ function Snapshot({
           frame({ maxWidth: FILL, maxHeight: FILL }),
           background(terminal.background),
           ...(onDrawn ? [onAppear(() => onDrawn(true)), onDisappear(() => onDrawn(false))] : []),
+          // The ring keeps the snapshot apart from its shell where the Terminal Theme's background
+          // is the shell's color.
           ...(framed
             ? [
                 clipShape("roundedRectangle", CORNER),
@@ -228,9 +299,10 @@ function Snapshot({
 }
 
 /**
- * A Pane's tile: its snapshot, with Close at the top right and its name under it. A tap zooms
- * into the Pane's screen; touch and hold for Split Right and Split Down. While a split waits for
- * its Pane, the half the new Pane takes shows over each tile, and a tap splits that Pane.
+ * A Pane's tile: a shell with the Pane's name and Close in a bar at its top, and its
+ * snapshot set in under the bar. A tap on the snapshot or the name zooms into the Pane's screen;
+ * touch and hold the snapshot for Split Right and Split Down. While a split waits for its Pane,
+ * the half the new Pane takes shows over each tile, and a tap splits that Pane.
  */
 function Tile({
   tile,
@@ -238,86 +310,117 @@ function Tile({
   nameHidden,
   session,
   zooming,
+  onGrow,
 }: TileProps & {
   session: WorkspaceSession;
   /** This tile's Pane screen is on top or zooming in or out. */
   zooming: boolean;
+  /** Grows the card to its Pane's screen, which opens as it lands. */
+  onGrow: (opening: Opening) => void;
 }) {
   const { pane } = tile;
   const { tab, commands, picking } = session;
   const header = use(HeaderInset);
+  const colors = useColors();
   const fontSize = useTerminalFontSize();
   const closing = commands.closing(pane.id);
   const splits = session.canSplit(pane);
-  const [touch, setTouch] = useState<"none" | "down" | "up">("none");
-  const link = useRef<LinkPress>(null);
-  // A tap zooms after the touch ends, and the Pane screen counts as on top a little later.
-  useEffect(() => {
-    if (touch !== "up") return;
-    const timer = setTimeout(() => setTouch("none"), ZOOM_OUT);
-    return () => clearTimeout(timer);
-  }, [touch]);
-  const size = { width: tile.width, height: snapshotHeight };
+  const size = { width: tile.width - 2 * SHELL.inset, height: snapshotHeight };
+  // The bar takes the rest of the space the canvas makes for the name, past the inset under the
+  // snapshot, so it grows with the text size.
+  const bar = tile.height - snapshotHeight - SHELL.inset;
   // The Pane's text covers the tile, as large as it goes: see `cardZoom`. One size from the start
   // of a zoom or swipe through its landing, for the tile and the page that meets it.
   const shown = session.screens[pane.id];
   // VoiceOver skips the snapshot, so the tile says what it shows in place of a screen.
   const state = spokenSession(shown);
   const spoken = state === undefined ? undefined : { text: state };
+  // A canvas drawn again under a zoom out measures the page's cell late, so the zoom the card
+  // opened at stands until its Pane's screen is back on it.
+  const opened = OPENED_AT.get(pane.id);
+  useEffect(() => {
+    if (!zooming) OPENED_AT.delete(pane.id);
+  }, [zooming, pane.id]);
   const zoom = useHeldWhile(
-    cardZoom(size, shown, usePageCell(fontSize), fontSize),
+    zooming && opened !== undefined
+      ? opened
+      : cardZoom(size, shown, usePageCell(fontSize), fontSize),
     zooming || session.swiping,
     shown !== undefined && shown.sourceColumns > 0 && shown.sourceRows > 0,
   );
-  // The page meets the tile at the tile's text: its corner under the header, `zoom` times larger.
-  const fit = { anchor: pageCorner(header, TILE_TEXT, zoom), scale: zoom };
+  // The whole card grows until its text meets the page's text, under the header and `zoom` times
+  // larger, as a browser's tab grows to its page; the page shrinks back into the whole card.
+  const corner = pageCorner(header, TILE_TEXT, zoom);
+  const face = { name: pane.name, bar, size, closable: picking === null, nameHidden };
+  const fit = {
+    anchor: { x: corner.x - SHELL.inset * zoom, y: corner.y - bar * zoom },
+    scale: zoom,
+  };
+  const card = { width: tile.width, height: tile.height };
   // A Pane screen that came in another way than from this tile zooms out into it all the same,
   // and so does one a swipe takes away, which finds the tile by the Pane. Each reads `fit` from
   // the tile as it finds it.
   const target = useZoomTarget(pane.id, fit);
   const drawn = useTileDrawn(pane.id);
-  const snapshot = (
-    <View ref={target} style={size}>
-      <EdgeSwipeTarget name={pane.id} anchor={fit.anchor} scale={fit.scale} style={styles.fill}>
-        <Snapshot
-          session={session}
-          paneId={pane.id}
-          zoom={zoom}
-          text={TILE_TEXT}
-          hidden
-          onDrawn={drawn}
-        />
+  const view = useRef<ComponentRef<typeof View>>(null);
+  const whole = (
+    <View ref={view} style={card}>
+      <EdgeSwipeTarget
+        name={pane.id}
+        anchor={fit.anchor}
+        scale={fit.scale}
+        bar={bar}
+        shellInset={SHELL.inset}
+        corner={SHELL_CORNER}
+        shell={colors.groupedRow}
+        title={nameHidden ? "" : pane.name}
+        ring={colors.separator}
+        close={picking === null}
+        style={styles.fill}
+      >
+        <CardFace {...face}>
+          <Snapshot
+            session={session}
+            paneId={pane.id}
+            zoom={zoom}
+            text={TILE_TEXT}
+            hidden
+            onDrawn={drawn}
+          />
+        </CardFace>
       </EdgeSwipeTarget>
     </View>
   );
-  // The system hides the zoom's source while it zooms, so a copy under it keeps the tile in place:
-  // the Pane screen grows out of the tile and shrinks back into it. It comes with the touch, which
-  // gives its view time to draw before the zoom starts.
-  const copy = (touch !== "none" || zooming) && picking === null && (
-    <View style={[styles.copy, size]} pointerEvents="none" accessibilityElementsHidden>
-      <Snapshot session={session} paneId={pane.id} zoom={zoom} text={TILE_TEXT} hidden />
-    </View>
-  );
+  // Registered after every commit, and again as a hidden canvas shows, which detaches refs.
+  useLayoutEffect(() => target(view.current) ?? undefined);
+  const open = () => {
+    OPENED_AT.set(pane.id, zoom);
+    onGrow({
+      pane,
+      card: placeOf(view.current),
+      anchor: fit.anchor,
+      zoom,
+      bar,
+      name: nameHidden ? "" : pane.name,
+      closable: picking === null,
+    });
+  };
   const body =
     picking !== null ? (
       <Pressable accessible={false} disabled={!splits} onPress={() => session.split(pane, picking)}>
-        {snapshot}
-        {splits && <SplitOverlay side={picking} width={tile.width} height={snapshotHeight} />}
+        {whole}
+        {splits && (
+          <View style={[styles.well, size, { top: bar }]} pointerEvents="none">
+            <SplitOverlay side={picking} width={size.width} height={snapshotHeight} />
+          </View>
+        )}
       </Pressable>
     ) : (
       <Link href={session.paneHref(pane)} asChild>
         <Link.Trigger>
-          <Link.AppleZoom alignmentRect={zoomAlignment(tile.width, snapshotHeight, header, zoom)}>
-            <LinkPressable
-              ref={link}
-              accessible={false}
-              style={styles.source}
-              onPressIn={() => setTouch("down")}
-              onPressOut={() => setTouch("up")}
-            >
-              {snapshot}
-            </LinkPressable>
-          </Link.AppleZoom>
+          <LinkPressable accessible={false} style={styles.source} onOpen={open}>
+            {whole}
+          </LinkPressable>
         </Link.Trigger>
         <Link.Menu>
           <Link.MenuAction
@@ -345,14 +448,12 @@ function Tile({
       if (splits) session.split(pane, picking);
       return;
     }
-    // The copy under the zoom comes with the touch, and draws before the zoom starts.
-    setTouch("up");
-    requestAnimationFrame(() => link.current?.press());
+    open();
   };
 
+  const out = zooming && session.swiping;
   return (
     <View style={styles.fill}>
-      {copy}
       {/* VoiceOver finds no view inside the link's native views, which take no room, so the tile
           speaks from a view of its size. */}
       <View
@@ -362,76 +463,311 @@ function Tile({
         accessibilityValue={spoken}
         accessibilityState={{ disabled: picking !== null && !splits }}
         onAccessibilityTap={activate}
-        style={size}
+        style={card}
       >
         {body}
       </View>
+      {/* Close, in the bar's trailing corner. The tile already says the name to VoiceOver; Close
+          keeps its own label. */}
       {picking === null && (
-        <Host style={styles.close} ignoreSafeArea="all">
-          <Button
-            onPress={() => tab && commands.closePane(tab, pane)}
-            modifiers={[
-              buttonStyle("plain"),
-              disabled(closing),
-              accessibilityLabel(`${text.closePane}, ${pane.name}`),
-            ]}
-          >
-            <Image
-              systemName="xmark"
+        <Animated.View
+          // A swipe holds the card out of its place, its own Close with it, and this one goes at
+          // once. It comes back as the card has landed over it, a moment after the swipe ends.
+          style={[
+            styles.close,
+            { width: bar, height: bar, opacity: out ? 0 : 1 },
+            out ? styles.closeOut : styles.closeBack,
+          ]}
+        >
+          <Host style={styles.fill} ignoreSafeArea="all">
+            <Button
+              onPress={() => tab && commands.closePane(tab, pane)}
               modifiers={[
-                font({ size: 12, weight: "bold" }),
-                frame({ width: CLOSE_SIZE, height: CLOSE_SIZE }),
-                glassEffect({ glass: { variant: "regular", interactive: true }, shape: "circle" }),
-                contentShape(shapes.circle()),
+                buttonStyle("plain"),
+                disabled(closing),
+                accessibilityLabel(`${text.closePane}, ${pane.name}`),
               ]}
-            />
-          </Button>
-        </Host>
+            >
+              <Image
+                systemName="xmark"
+                modifiers={[
+                  font({ size: 13, weight: "semibold" }),
+                  foregroundStyle({ type: "hierarchical", style: "secondary" }),
+                  frame({ width: bar, height: bar }),
+                  contentShape(shapes.rectangle()),
+                ]}
+              />
+            </Button>
+          </Host>
+        </Animated.View>
       )}
-      {/* The tile already says the name to VoiceOver. */}
-      <Host
-        style={[styles.name, { top: snapshotHeight + NAME_GAP }, nameHidden && styles.hidden]}
-        ignoreSafeArea="all"
-        pointerEvents="none"
-        accessibilityElementsHidden
+    </View>
+  );
+}
+
+/**
+ * A `Pressable` in a link, which the link gives its press and its touch and hold menu. A tap
+ * calls `onOpen` in place of the link's press, so the card grows before its Pane opens.
+ */
+function LinkPressable({
+  onOpen,
+  onPress: _linkPress,
+  ...props
+}: Omit<PressableProps, "onPress"> & {
+  onOpen: () => void;
+  /** The link's press, which a tap leaves to `onOpen`. */
+  onPress?: (event?: GestureResponderEvent) => void;
+}) {
+  return <Pressable {...props} onPress={onOpen} />;
+}
+
+/** A card that grows to its Pane's screen: where it is, how the page meets it, and its bar. */
+type Growing = {
+  pane: Pane;
+  /** The card, in the stage. */
+  card: { x: number; y: number; width: number; height: number };
+  anchor: { x: number; y: number };
+  zoom: number;
+  bar: number;
+  name: string;
+  closable: boolean;
+  /** The stage the card grows over, in the window: the page fills it. */
+  page: { x: number; y: number; width: number; height: number };
+};
+
+/** A card to open: `Growing` with the card in the window, or with none where it has no place. */
+type Opening = Omit<Growing, "page" | "card"> & { card: Growing["card"] | null };
+
+/**
+ * Where `view` is in the window, read at once: a tap's card starts to grow in the frame after it,
+ * with no trip to the native side and back first.
+ */
+function placeOf(view: ComponentRef<typeof View> | null) {
+  if (view === null) return null;
+  const { x, y, width, height } = view.getBoundingClientRect();
+  return width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+
+/**
+ * The zoom each Pane's card opened at, until its screen is back on the card. Kept apart from the
+ * canvas, which may be drawn anew under the Pane's screen meanwhile.
+ */
+const OPENED_AT = new Map<string, number>();
+
+/** How long a card that grew stays up with no word of its Pane's screen. */
+const GROWS_FOR = 1500;
+/** How far a growing card is when it counts as there: within two points of the screen's edges. */
+const ARRIVED = 0.995;
+/** How long it stays under its Pane's screen once that is in, which draws a few frames on. */
+const LANDED_FOR = 150;
+
+/**
+ * A card growing from its tile into its Pane's page, over the canvas, by `cardGrow`: its shell
+ * grows to the stage's edges, and the page's own snapshot, in the well inside it, grows from the
+ * card's text to the page's. Its last frame is the page as its screen draws it, so `onGrown`
+ * opens the Pane's screen at once in its place, at rest. Nothing but the card moves meanwhile:
+ * a screen that mounted on the way would stop it for as long.
+ */
+function GrowOverlay({
+  growing,
+  session,
+  onGrown,
+}: {
+  growing: Growing;
+  session: WorkspaceSession;
+  onGrown: () => void;
+}) {
+  const colors = useColors();
+  const terminal = useTerminalColors();
+  const header = use(HeaderInset);
+  const fontSize = useTerminalFontSize();
+  const { card, page, anchor, zoom, bar, name, closable } = growing;
+  const shape: GrowShape = { card, page, anchor, zoom, bar, inset: SHELL.inset };
+  const progress = useSharedValue(0);
+  const shown = useSharedValue(0);
+  // The page's snapshot draws a frame or two after it mounts, the tile under it showing until
+  // then. The growth starts on the UI thread, two of its frames on, whatever JavaScript is
+  // doing by then: the header's new name is on its way through it at the same time.
+  useLayoutEffect(() => {
+    scheduleOnUI(() => {
+      "worklet";
+      const go = () => {
+        shown.value = 1;
+        progress.value = withSpring(1, ZOOM_SPRING);
+      };
+      requestAnimationFrame(() => requestAnimationFrame(go));
+    });
+    // Grows once, as it mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // The spring's last hundredth takes as long again as the rest: the card is there, to the eye,
+  // well before, and its Pane's screen opens then.
+  useAnimatedReaction(
+    () => progress.value >= ARRIVED,
+    (there, was) => {
+      if (!there || was) return;
+      progress.value = 1;
+      scheduleOnRN(onGrown);
+    },
+  );
+  const shade = useAnimatedStyle(() => ({ opacity: SHRINK_DIM * progress.value * shown.value }));
+  const shell = useAnimatedStyle(() => {
+    const { frame: to, radius } = cardGrow(shape, progress.value);
+    return {
+      opacity: shown.value,
+      left: to.x,
+      top: to.y,
+      width: to.width,
+      height: to.height,
+      borderRadius: radius,
+    };
+  });
+  const title = useAnimatedStyle(() => ({ opacity: cardGrow(shape, progress.value).formed }));
+  const well = useAnimatedStyle(() => {
+    const { well: to, wellRadius } = cardGrow(shape, progress.value);
+    return { left: to.x, top: to.y, width: to.width, height: to.height, borderRadius: wellRadius };
+  });
+  // The line the card draws around its snapshot, which goes with the shell.
+  const ring = useAnimatedStyle(() => {
+    const { wellRadius, formed } = cardGrow(shape, progress.value);
+    return { borderRadius: wellRadius, opacity: formed };
+  });
+  const picture = useAnimatedStyle(() => {
+    const { picture: to } = cardGrow(shape, progress.value);
+    return { transform: [{ translateX: to.x }, { translateY: to.y }, { scale: to.scale }] };
+  });
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill} accessibilityElementsHidden>
+      <Animated.View style={[StyleSheet.absoluteFill, styles.shade, shade]} />
+      <Animated.View style={[styles.ground, { backgroundColor: colors.groupedRow }, shell]}>
+        {/* The name in the bar, under the well, which covers it as the bar goes. */}
+        <Animated.View style={[styles.grow, { width: card.width, height: bar }, title]}>
+          <BarName name={name} bar={bar} closable={closable} />
+        </Animated.View>
+        <Animated.View style={[styles.ground, { backgroundColor: terminal.background }, well]}>
+          <Animated.View style={[styles.grow, { width: page.width, height: page.height }, picture]}>
+            <PageCopy
+              session={session}
+              paneId={growing.pane.id}
+              corner={pageCorner(header, TILE_TEXT, paneTextScale(fontSize))}
+              origin={page}
+            />
+          </Animated.View>
+          <Animated.View
+            style={[StyleSheet.absoluteFill, styles.ring, { borderColor: colors.separator }, ring]}
+          />
+        </Animated.View>
+      </Animated.View>
+    </View>
+  );
+}
+
+/** A Pane's page as its screen draws it under the header, drawn from its snapshot. */
+function PageCopy({
+  session,
+  paneId,
+  corner,
+  origin,
+}: {
+  session: WorkspaceSession;
+  paneId: string;
+  corner: { x: number; y: number };
+  origin: { x: number; y: number };
+}) {
+  const fontSize = useTerminalFontSize();
+  return (
+    <View style={[styles.fill, { paddingTop: corner.y - origin.y }]}>
+      <View style={[styles.fill, { marginLeft: corner.x - origin.x }]}>
+        <Snapshot
+          session={session}
+          paneId={paneId}
+          scale={paneTextScale(fontSize)}
+          text={TILE_TEXT}
+          hidden
+          framed={false}
+        />
+      </View>
+    </View>
+  );
+}
+
+/**
+ * A card's name and Close's glyph in its bar, as its tile draws them, which take no touch: one
+ * host for both, as each host takes time to come up that the card's first step waits for.
+ */
+function BarName({ name, bar, closable }: { name: string; bar: number; closable: boolean }) {
+  return (
+    <Host style={styles.fill} ignoreSafeArea="all">
+      <HStack
+        spacing={0}
+        modifiers={[frame({ maxWidth: FILL, maxHeight: FILL, alignment: "top" })]}
       >
         <Text
           modifiers={[
             font(PANE_NAME_FONT),
             lineLimit(1),
-            frame({ maxWidth: FILL, maxHeight: FILL, alignment: "topLeading" }),
-            padding({ horizontal: 4 }),
-            // The canvas makes room for the tallest line, so this only guards the card below
-            // from a glyph drawn past its font's line.
-            clipped(),
+            frame({ maxWidth: FILL, minHeight: bar, maxHeight: bar, alignment: "leading" }),
+            padding({ leading: NAME_SIDE, trailing: closable ? 0 : NAME_SIDE }),
+            accessibilityHidden(true),
           ]}
         >
-          {pane.name}
+          {name}
         </Text>
-      </Host>
-    </View>
+        {closable && (
+          <Image
+            systemName="xmark"
+            modifiers={[
+              font({ size: 13, weight: "semibold" }),
+              foregroundStyle({ type: "hierarchical", style: "secondary" }),
+              frame({ width: bar, height: bar }),
+            ]}
+          />
+        )}
+      </HStack>
+    </Host>
   );
 }
 
-/** Presses the link from outside it, as a tap on its tile does: with its zoom. */
-type LinkPress = { press: () => void };
+type CardFaceProps = {
+  name: string;
+  bar: number;
+  size: { width: number; height: number };
+  /** Leaves room at the bar's end for Close, which sits over the card on its own. */
+  closable: boolean;
+  nameHidden: boolean;
+  children: ReactNode;
+};
 
-/**
- * A `Pressable` in a link, which takes the press the link hands it. `ref` presses the link as a
- * tap does, zoom and all, which a press of its own `href` would not: the link adds the zoom's
- * source to the press it hands its child.
- */
-function LinkPressable({
-  ref,
-  onPress,
-  ...props
-}: Omit<PressableProps, "onPress"> & {
-  ref: Ref<LinkPress>;
-  /** The link's press, which needs no touch. */
-  onPress?: (event?: GestureResponderEvent) => void;
-}) {
-  useImperativeHandle(ref, () => ({ press: () => onPress?.() }), [onPress]);
-  return <Pressable {...props} onPress={onPress} />;
+/** A card's face: its shell with the name in the bar, and the snapshot set in under the bar. */
+function CardFace({ name, bar, size, closable, nameHidden, children }: CardFaceProps) {
+  const colors = useColors();
+  return (
+    <View style={styles.fill}>
+      <Host style={StyleSheet.absoluteFill} ignoreSafeArea="all">
+        <VStack
+          spacing={0}
+          modifiers={[
+            frame({ maxWidth: FILL, maxHeight: FILL, alignment: "top" }),
+            background(colors.groupedRow, shapes.roundedRectangle({ cornerRadius: SHELL_CORNER })),
+          ]}
+        >
+          <Text
+            modifiers={[
+              font(PANE_NAME_FONT),
+              lineLimit(1),
+              frame({ maxWidth: FILL, minHeight: bar, maxHeight: bar, alignment: "leading" }),
+              padding({ leading: NAME_SIDE, trailing: closable ? bar : NAME_SIDE }),
+              opacity(nameHidden ? 0 : 1),
+              accessibilityHidden(true),
+            ]}
+          >
+            {name}
+          </Text>
+        </VStack>
+      </Host>
+      <View style={[styles.well, size, { top: bar }]}>{children}</View>
+    </View>
+  );
 }
 
 /** The half of a tile that Split Right or Split Down gives the new Pane, with a plus in it. */
@@ -462,19 +798,20 @@ const FILL = Number.POSITIVE_INFINITY;
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
-  close: {
-    position: "absolute",
-    top: CLOSE_INSET,
-    right: CLOSE_INSET,
-    width: CLOSE_SIZE,
-    height: CLOSE_SIZE,
+  close: { position: "absolute", top: 0, right: 0 },
+  closeOut: { transitionProperty: "opacity", transitionDuration: "1ms" },
+  closeBack: {
+    transitionProperty: "opacity",
+    transitionDuration: "80ms",
+    transitionDelay: "320ms",
   },
-  // The rest of the tile under the snapshot, which the canvas makes room for at every text size.
-  name: { position: "absolute", left: 0, right: 0, bottom: 0 },
-  hidden: { opacity: 0 },
-  copy: { position: "absolute", top: 0, left: 0 },
+  well: { position: "absolute", left: SHELL.inset },
+  grow: { position: "absolute", left: 0, top: 0, transformOrigin: "top left" },
+  shade: { backgroundColor: "black" },
+  ring: { borderWidth: 1 },
+  ground: { position: "absolute", overflow: "hidden" },
   // The zoom's mask starts and ends with the tile's corners.
-  source: { borderRadius: CORNER, overflow: "hidden" },
+  source: { borderRadius: SHELL_CORNER, overflow: "hidden" },
   plus: { position: "absolute" },
   half: { position: "absolute", borderRadius: CORNER, opacity: 0.22 },
   halfEdge: { position: "absolute", borderRadius: CORNER, borderWidth: 2 },

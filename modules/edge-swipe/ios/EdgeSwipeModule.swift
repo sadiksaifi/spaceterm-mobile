@@ -29,6 +29,12 @@ public class EdgeSwipeModule: Module {
       Prop("fill") { (view: EdgeSwipeView, fill: UIColor?) in
         view.fill = fill
       }
+
+      // Takes the screen away as a swipe let go far enough does, from where it is. Says whether
+      // it could: a screen it cannot hold stays, for the app to take away another way.
+      AsyncFunction("leave") { (view: EdgeSwipeView, promise: Promise) in
+        view.leaveNow { promise.resolve($0) }
+      }
     }
 
     View(EdgeSwipeTargetView.self) {
@@ -43,6 +49,34 @@ public class EdgeSwipeModule: Module {
       Prop("scale") { (view: EdgeSwipeTargetView, scale: Double?) in
         view.scale = scale.map { max($0, 0.01) }
       }
+
+      Prop("bar") { (view: EdgeSwipeTargetView, bar: Double?) in
+        view.bar = bar
+      }
+
+      Prop("shellInset") { (view: EdgeSwipeTargetView, inset: Double?) in
+        view.inset = inset
+      }
+
+      Prop("corner") { (view: EdgeSwipeTargetView, corner: Double?) in
+        view.corner = corner
+      }
+
+      Prop("shell") { (view: EdgeSwipeTargetView, shell: UIColor?) in
+        view.shell = shell
+      }
+
+      Prop("title") { (view: EdgeSwipeTargetView, title: String?) in
+        view.title = title
+      }
+
+      Prop("ring") { (view: EdgeSwipeTargetView, ring: UIColor?) in
+        view.ring = ring
+      }
+
+      Prop("close") { (view: EdgeSwipeTargetView, close: Bool?) in
+        view.close = close ?? false
+      }
     }
   }
 }
@@ -54,6 +88,26 @@ class EdgeSwipeTargetView: ExpoView {
   /// How the page meets this target, as it shows now, over the swipe's own `anchor` and `scale`.
   var anchor: CGPoint?
   var scale: Double?
+  /// The card's shell around what lands on it, with the card's name in its bar: with a `bar`, an
+  /// `inset` and a `shell` color, the page lands in a shell of its own that grows around it.
+  var bar: Double?
+  var inset: Double?
+  var corner: Double?
+  var shell: UIColor?
+  var title: String?
+  /// The line the card draws around what lands on it, and whether its bar ends in Close's glyph:
+  /// the page's shell draws both on its way, so neither comes late as it lands.
+  var ring: UIColor?
+  var close = false
+
+  /// The card a page lands on here as: its shell and name, at this view's width.
+  var card: Card? {
+    guard let bar = bar, let inset = inset, let shell = shell else { return nil }
+    return Card(
+      shape: SwipeShell(
+        bar: CGFloat(bar), inset: CGFloat(inset), corner: CGFloat(corner ?? 0)),
+      color: shell, title: title ?? "", width: bounds.width, ring: ring, close: close)
+  }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -71,13 +125,26 @@ class EdgeSwipeTargetView: ExpoView {
   }
 }
 
+/// A card as a page lands on it: its shell, the name in its bar, and how wide it is.
+struct Card {
+  var shape: SwipeShell
+  var color: UIColor
+  var title: String
+  var width: CGFloat
+  /// The line around the well, and whether Close's glyph ends the bar.
+  var ring: UIColor?
+  var close: Bool
+  /// The space between the shell's leading edge and the name.
+  static let side: CGFloat = 12
+}
+
 /// How the page is drawn on its way: see `Flight`.
 private enum Look {
   /// How dark the screen under the page is as the swipe holds it, as the system draws it.
   static let dim: CGFloat = 0.26
   /// The page's corners while it is held, about the screen's own, and its target's.
   static let heldCorner: CGFloat = 55
-  static let landedCorner: CGFloat = 16
+  static let landedCorner: CGFloat = 20
   /// How long the page takes to come under the finger, which has moved by the time it can follow.
   static let grip: CFTimeInterval = 0.1
   /// The system's zoom out, measured on iOS 26: a critically damped spring of about 25 rad/s.
@@ -116,18 +183,27 @@ private enum Rule {
 private final class Flight: UIView {
   private var floor: UIImageView?
   private let shade = UIView()
+  /// The page's outline, which is its card's shell where it has one, around the `well` the page
+  /// shows in. The card's name is in the shell's bar, under the well, which uncovers it.
   private let clip = UIView()
+  private let title = UILabel()
+  /// Close's glyph at the bar's end, and the line around the well, as the card draws them.
+  private let close = UIImageView()
+  private let ring = UIView()
+  private let well = UIView()
   private let picture = UIImageView()
   private let size: CGSize
+  private let card: Card?
 
   /// `floor` is a picture of the screen under for the page to move over while that screen
   /// cannot be shown itself: where it goes, and the color that shows through it. Until
   /// `dropFloor`, it hides the screen the page is a picture of, and no touch reaches that screen.
   init(
     frame: CGRect, image: UIImage, fill: UIColor?,
-    floor: (image: UIImage, place: CGRect, backdrop: UIColor)?
+    floor: (image: UIImage, place: CGRect, backdrop: UIColor)?, card: Card?
   ) {
     size = frame.size
+    self.card = card
     super.init(frame: frame)
     isUserInteractionEnabled = floor != nil
     if let floor = floor {
@@ -140,19 +216,65 @@ private final class Flight: UIView {
     shade.backgroundColor = .black
     shade.alpha = 0
     shade.frame = bounds
-    clip.backgroundColor = fill
+    clip.backgroundColor = card?.color ?? fill
     clip.clipsToBounds = true
     clip.layer.cornerCurve = .continuous
     clip.layer.cornerRadius = Look.heldCorner
     clip.frame = bounds
+    well.backgroundColor = fill
+    well.clipsToBounds = true
+    well.layer.cornerCurve = .continuous
     picture.image = image
     // Scaled about its top-left corner, which is what a hold and a landing place.
     picture.layer.anchorPoint = .zero
     picture.bounds = bounds
-    picture.center = .zero
+    if let card = card {
+      let size = UIFont.preferredFont(forTextStyle: .subheadline).pointSize
+      title.font = .systemFont(ofSize: size, weight: .semibold)
+      title.textColor = .label
+      title.text = card.title
+      title.frame = CGRect(
+        x: Card.side, y: 0, width: max(0, card.width - Card.side - card.shape.bar),
+        height: card.shape.bar)
+      clip.addSubview(title)
+      if card.close {
+        let glyph = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        close.image = UIImage(systemName: "xmark", withConfiguration: glyph)
+        close.tintColor = .secondaryLabel
+        close.contentMode = .center
+        close.bounds = CGRect(x: 0, y: 0, width: card.shape.bar, height: card.shape.bar)
+        clip.addSubview(close)
+      }
+    }
     addSubview(shade)
     addSubview(clip)
-    clip.addSubview(picture)
+    clip.addSubview(well)
+    well.addSubview(picture)
+    if let color = card?.ring {
+      ring.isUserInteractionEnabled = false
+      ring.layer.borderWidth = 1
+      ring.layer.borderColor = color.resolvedColor(with: traitCollection).cgColor
+      clip.addSubview(ring)
+    }
+    shape(formed: 0, in: bounds.size, corner: Look.heldCorner)
+  }
+
+  /// The shell `formed` of the way around the page, in an outline `size` large with corners of
+  /// `corner`: the well inside it, the name in its bar, and the page pinned to the outline's
+  /// top-left corner.
+  private func shape(formed: CGFloat, in size: CGSize, corner: CGFloat) {
+    let rect = card?.shape.well(in: size, formed: formed) ?? CGRect(origin: .zero, size: size)
+    well.frame = rect
+    well.layer.cornerRadius = max(0, corner - rect.minX)
+    picture.center = CGPoint(x: -rect.minX, y: -rect.minY)
+    title.alpha = formed
+    ring.frame = rect
+    ring.layer.cornerRadius = well.layer.cornerRadius
+    ring.alpha = formed
+    if let bar = card?.shape.bar {
+      close.center = CGPoint(x: size.width - bar / 2, y: bar / 2)
+      close.alpha = formed
+    }
   }
 
   required init?(coder: NSCoder) { nil }
@@ -162,6 +284,10 @@ private final class Flight: UIView {
   func hold(start: CGPoint, moved: CGPoint, grip: CGFloat, least: CGFloat) {
     let held = SwipeHold(size: size, start: start, moved: moved, grip: grip, least: least)
     clip.frame = held.clip
+    // The shell is whole by the time the swipe is far enough to take the page away.
+    let far = size.width * Rule.far
+    let formed = grip * (far > 0 ? min(1, max(0, moved.x) / far) : 0)
+    shape(formed: formed, in: held.clip.size, corner: Look.heldCorner)
     picture.transform = CGAffineTransform(scaleX: held.drawn, y: held.drawn)
     shade.alpha = Look.dim * grip
   }
@@ -178,18 +304,29 @@ private final class Flight: UIView {
   /// Springs the page from where it is held, moving at `speed`, back whole into its place.
   func back(speed: CGPoint, then done: @escaping () -> Void) {
     spring(to: bounds, speed: speed, shape: {
+      self.shape(formed: 0, in: self.bounds.size, corner: Look.heldCorner)
       self.picture.transform = .identity
     }, then: done)
   }
 
-  /// Springs the page into `tile` as `fit` has it, and then fades it over the tile.
-  func land(on tile: CGRect, fit: SwipeFit, speed: CGPoint, then done: @escaping () -> Void) {
+  /// Springs the page into `tile` as `fit` has it, in its card's shell where it has one, and
+  /// then fades it over the tile. `landed` is called as it is on the tile, before it fades.
+  func land(
+    on tile: CGRect, fit: SwipeFit, speed: CGPoint, landed onTile: @escaping () -> Void,
+    then done: @escaping () -> Void
+  ) {
     let landed = fit.landed
+    let corner = card.map { $0.shape.corner > 0 ? $0.shape.corner : Look.landedCorner }
+      ?? Look.landedCorner
     spring(to: tile, speed: speed, shape: {
-      self.clip.layer.cornerRadius = Look.landedCorner
-      self.picture.center = landed.corner
+      self.clip.layer.cornerRadius = corner
+      self.shape(formed: 1, in: tile.size, corner: corner)
+      // The page's part that lands on the tile starts at the tile's corner, not the well's.
+      let well = self.well.frame.origin
+      self.picture.center = CGPoint(x: landed.corner.x - well.x, y: landed.corner.y - well.y)
       self.picture.transform = CGAffineTransform(scaleX: landed.size, y: landed.size)
     }, then: {
+      onTile()
       UIView.animate(withDuration: Look.landedFade, animations: { self.clip.alpha = 0 }) { _ in done() }
     })
   }
@@ -301,6 +438,13 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     var finishing = false
     var landed = false
     var popped = false
+    /// The tile the page lands on, which does not show while the page is out of it.
+    weak var tile: UIView?
+
+    func showTile() {
+      tile?.alpha = 1
+      tile = nil
+    }
 
     init(
       stack: RNSScreenStackView, navigation: UINavigationController, screen: UIView,
@@ -368,9 +512,32 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     hold = nil
     stopTicks()
     held.leaves = false
+    held.showTile()
     held.flight.removeFromSuperview()
     if held.taken { Self.stay(held) }
     onSwipe(["phase": "end", "held": true, "out": false])
+  }
+
+  /// Takes the screen away as a swipe let go far enough does, with no finger on it. Says whether
+  /// it could hold the screen.
+  /// A screen the stack is still bringing in leaves once it is in: one tapped away that soon
+  /// has only just come in with no animation, and the stack is at rest within a frame or two.
+  func leaveNow(_ took: @escaping (Bool) -> Void) {
+    guard let navigation = navigation else { return took(false) }
+    Self.atRest(navigation) { [weak self] in took(self?.leaveAtRest() ?? false) }
+  }
+
+  private func leaveAtRest() -> Bool {
+    guard edge != nil, hold == nil, pan.state == .possible else { return false }
+    swipe += 1
+    begin(from: CGPoint(x: bounds.midX, y: bounds.midY))
+    guard let held = hold else { return false }
+    hold = nil
+    stopTicks()
+    held.leaves = true
+    onSwipe(["phase": "end", "held": true, "out": true])
+    leave(held, speed: .zero)
+    return true
   }
 
   @objc private func swiped() {
@@ -402,7 +569,8 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   /// Takes the screen for the swipe that has begun: its picture is under the finger from here.
-  private func begin() {
+  /// With `from`, no finger is on it, and it is held where it is.
+  private func begin(from still: CGPoint? = nil) {
     guard let navigation = navigation, let stack = stack else { return }
     let screens = navigation.viewControllers
     guard screens.count > 1, let controller = navigation.topViewController,
@@ -417,27 +585,32 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
     if navigation.transitionCoordinator != nil {
       let wait = Look.settles - (CACurrentMediaTime() - shown)
       if wait <= 0, controller.preferredTransition != nil { floor = self.floor }
-      guard floor != nil else { return retry(navigation, in: wait) }
+      guard floor != nil else {
+        if still == nil { retry(navigation, in: wait) }
+        return
+      }
     }
     let fresh = ready.flatMap { CACurrentMediaTime() - $0.at < 1 ? $0.image : nil }
     ready = nil
     guard let image = fresh ?? Self.picture(of: self) else { return }
-    let moved = pan.translation(in: self)
-    let now = pan.location(in: self)
+    let moved = still == nil ? pan.translation(in: self) : .zero
+    let now = still ?? pan.location(in: self)
     let frame = convert(bounds, to: host)
     let place = CGPoint(x: -frame.minX, y: -frame.minY)
     let whole = CGRect(origin: place, size: host.bounds.size)
+    let tile = self.target.flatMap { EdgeSwipeTargetView.named($0, under: under) }
     let flight = Flight(
       frame: frame, image: image, fill: fill,
-      floor: floor.map { ($0, whole, Self.backdrop(of: host)) })
+      floor: floor.map { ($0, whole, Self.backdrop(of: host)) }, card: tile?.card)
     host.addSubview(flight)
     let held = Hold(
       stack: stack, navigation: navigation, screen: screen, controller: controller, under: under,
       place: place, flight: flight, start: CGPoint(x: now.x - moved.x, y: now.y - moved.y))
     let own = SwipeFit(anchor: anchor, scale: CGFloat(scale))
-    held.fit = self.target.flatMap { EdgeSwipeTargetView.named($0, under: under) }.map {
-      SwipeFit(anchor: $0.anchor, scale: $0.scale, or: own)
-    }
+    held.fit = tile.map { SwipeFit(anchor: $0.anchor, scale: $0.scale, or: own) }
+    // The page is out of its tile from here, until it lands there or goes back.
+    held.tile = tile
+    tile?.alpha = 0
     held.least = SwipeFit.landing(began: held.fit, now: nil, own: own).least
     hold = held
     Self.take(held)
@@ -514,6 +687,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
       let rect = tile.flatMap { Self.place(of: $0, in: held.under) }?
         .offsetBy(dx: held.place.x, dy: held.place.y)
       let done = {
+        held.showTile()
         held.landed = true
         Self.settle(held)
       }
@@ -522,7 +696,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
         let now = tile.map { (anchor: $0.anchor, scale: $0.scale) }
         flight.land(
           on: rect, fit: SwipeFit.landing(began: held.fit, now: now, own: own), speed: speed,
-          then: done)
+          landed: { held.showTile() }, then: done)
       } else {
         flight.fade(then: done)
       }
@@ -560,6 +734,7 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
   /// The swipe was let go short: the picture goes back, and then the screen stays.
   private func goBack(_ held: Hold, speed: CGPoint) {
     held.flight.back(speed: speed) {
+      held.showTile()
       held.flight.removeFromSuperview()
       if held.taken { Self.stay(held) }
     }

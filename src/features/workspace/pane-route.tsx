@@ -11,10 +11,11 @@ import { useWindowDimensions } from "react-native";
 import { useTransitionProgress } from "react-native-screens";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 
-import type { EdgeSwipeEvent } from "@/modules/edge-swipe";
+import type { EdgeSwipeEvent, EdgeSwipeRef } from "@/modules/edge-swipe";
 
 import { useContentSlide, useSliding } from "./content-slide";
 import { BarInset, HeaderInset } from "./frame-model";
+import { dropGrownCover } from "./growing-pane";
 import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
 import CanvasScreen from "./screen";
@@ -153,17 +154,29 @@ export default function PaneRoute() {
     process.env.EXPO_OS === "android" ? "android" : "ios",
     opensFromTile(route),
   );
+  const swipe = useRef<EdgeSwipeRef>(null);
   const zoomOut = () => {
     if (way === "system") pop();
     if (way === "back") popAs("zoom");
     if (way !== "shrink") return;
     // The tile says how the page meets it, at the size it draws its text: this is for none.
-    slide.zoomOut(
-      paneId,
-      { anchor: onPage.corner(header, onPage.screen), scale: onPage.screen },
-      (covered) => popAs(covered ? "zoom" : "fade"),
-      session.paneMoved,
-    );
+    const staged = () =>
+      slide.zoomOut(
+        paneId,
+        { anchor: onPage.corner(header, onPage.screen), scale: onPage.screen },
+        (covered) => popAs(covered ? "zoom" : "fade"),
+        session.paneMoved,
+      );
+    // On iOS the swipe's own view takes the screen away, as a swipe let go does, and reports it
+    // as one: the same move from the same place, with nothing to wait for. A screen it cannot
+    // hold leaves over the stage's picture instead.
+    const view = swipe.current;
+    if (view === null || typeof view.leave !== "function") return staged();
+    const leave = () =>
+      view.leave().then((took) => (took ? session.paneMoved() : staged()), staged);
+    // The card this screen grew out of may cover the canvas still, and goes a frame before it.
+    if (dropGrownCover()) requestAnimationFrame(leave);
+    else void leave();
   };
   const leave = (animated: boolean) => {
     if (animated) return zoomOut();
@@ -298,7 +311,7 @@ export default function PaneRoute() {
   // a swipe under way ends as the screen stops taking one.
   const swipes = focused && !leaving && view.kind === "tabs" && !closed && !isSliding;
   return (
-    <PaneSwipe pane={paneId} edge={swipes ? EDGE_SWIPE : null} onSwipe={onSwipe}>
+    <PaneSwipe ref={swipe} pane={paneId} edge={swipes ? EDGE_SWIPE : null} onSwipe={onSwipe}>
       {leaving && zoomed !== null ? (
         <PaneScreen session={session} pane={zoomed} />
       ) : leaving ? (

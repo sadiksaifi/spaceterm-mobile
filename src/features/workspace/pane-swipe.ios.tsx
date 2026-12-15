@@ -1,7 +1,7 @@
-import { use, type ReactNode } from "react";
+import { use, type ReactNode, type Ref } from "react";
 import { StyleSheet } from "react-native";
 
-import { EdgeSwipe, type EdgeSwipeEvent } from "@/modules/edge-swipe";
+import { EdgeSwipe, type EdgeSwipeEvent, type EdgeSwipeRef } from "@/modules/edge-swipe";
 
 import { HeaderInset } from "./frame-model";
 import type PaneSwipeContract from "./pane-swipe";
@@ -16,11 +16,13 @@ export default function PaneSwipe({
   pane,
   edge,
   onSwipe,
+  ref,
   children,
 }: {
   pane: string;
   edge: number | null;
   onSwipe: (event: EdgeSwipeEvent) => void;
+  ref?: Ref<EdgeSwipeRef>;
   children: ReactNode;
 }) {
   const header = use(HeaderInset);
@@ -28,6 +30,7 @@ export default function PaneSwipe({
   const scale = paneTextScale(useTerminalFontSize());
   return (
     <EdgeSwipe
+      ref={ref}
       style={styles.fill}
       edge={edge ?? undefined}
       target={pane}

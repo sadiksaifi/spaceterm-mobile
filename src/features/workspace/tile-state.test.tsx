@@ -12,6 +12,7 @@ import {
   type Tab,
 } from "@/shared/machines/model";
 
+import { dropGrownCover, growingPaneNow } from "./growing-pane";
 // The iOS canvas, as Jest renders for iOS.
 import CanvasScreen from "./screen";
 import { SavedViewsProvider } from "./saved-views";
@@ -24,6 +25,7 @@ import { PREVIEW_EVERY, SHOWN_WAIT } from "./use-pane-previews";
 let mockLaidOut = false;
 // The Pane route's `leaving` param, which the route renders with once `setParams` has set it.
 const mockLeaving = { value: undefined as string | undefined, told: new Set<() => void>() };
+const mockStackState = { key: "workspace-stack" };
 const mockNavigation = {
   isFocused: () => true,
   setOptions: jest.fn(),
@@ -35,7 +37,8 @@ const mockNavigation = {
     if (action.type === "POP") mockLaidOut = true;
   }),
   goBack: jest.fn(),
-  getState: () => ({ key: "workspace-stack" }),
+  // The stack's state stands until a screen is pushed, which no test here does.
+  getState: () => mockStackState,
   addListener: () => () => {},
 };
 const mockParams: Record<string, string> = {};
@@ -136,7 +139,13 @@ jest.mock("react-native/Libraries/Components/View/View", () => {
             const { x, y, width, height } = place();
             done(x, y, width, height);
           },
-          getBoundingClientRect: place,
+          // A view of no set size, as the canvas's stage, fills a window of 400 x 700 points.
+          getBoundingClientRect: () => {
+            const { x, y, width, height } = place();
+            return mockLaidOut
+              ? { x, y, width: width || 400, height: height || 700 }
+              : { x, y, width, height };
+          },
         };
       });
       return <ActualView {...props} />;
@@ -254,7 +263,8 @@ jest.mock("@/modules/still", () => {
 });
 // The stage's content is 100 points down the window.
 jest.mock("react-native-reanimated", () => {
-  const { useImperativeHandle, useRef } = jest.requireActual<typeof import("react")>("react");
+  const { useEffect, useImperativeHandle, useRef } =
+    jest.requireActual<typeof import("react")>("react");
   const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
   return {
     __esModule: true,
@@ -278,7 +288,22 @@ jest.mock("react-native-reanimated", () => {
     cancelAnimation: () => {},
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
-    useAnimatedReaction: () => {},
+    // Reads the shared values every frame, as the UI thread does, and reacts to a change.
+    useAnimatedReaction: <T,>(read: () => T, react: (now: T, was: T | null) => void) => {
+      const latest = useRef({ read, react });
+      useEffect(() => {
+        latest.current = { read, react };
+      });
+      useEffect(() => {
+        let was: T | null = null;
+        const timer = setInterval(() => {
+          const now = latest.current.read();
+          if (now !== was) latest.current.react(now, was);
+          was = now;
+        }, 16);
+        return () => clearInterval(timer);
+      }, []);
+    },
     withTiming: (to: number) => to,
     withSpring: (to: number) => to,
   };
@@ -437,6 +462,52 @@ it("opens a tile's Pane when VoiceOver activates the tile, wherever the tile is"
   ]);
   expect(mockLinkPressed).not.toHaveBeenCalled();
   expect(mockNewPane).not.toHaveBeenCalled();
+});
+
+// Two taps before the stack has taken the first would leave two Pane screens on it.
+it("opens one Pane's screen for taps that come before the stack has taken the first", async () => {
+  await renderCanvas(() => ({ a1: live, a2: live }));
+
+  await fireEvent(screen.getByRole("button", { name: "a2" }), "accessibilityTap");
+  await fireEvent(screen.getByRole("button", { name: "a1" }), "accessibilityTap");
+  expect(mockPush.mock.calls.map(([href]) => href.params.paneId)).toEqual(["a2"]);
+});
+
+const grownInto = (paneId: string) => [expect.objectContaining({ paneId, enter: "none" })];
+
+// A tile with a place in the window grows over the canvas, and its Pane's screen opens once the
+// card is there.
+it("grows a tile's card over the canvas, then opens its Pane's screen once", async () => {
+  await renderCanvas(() => ({ a1: live, a2: live }));
+  mockLaidOut = true;
+
+  await fireEvent(screen.getByRole("button", { name: "a2" }), "accessibilityTap");
+  expect(mockPush).not.toHaveBeenCalled();
+  // VoiceOver reaches no tile under the card meanwhile.
+  expect(screen.queryByRole("button", { name: "a1" })).toBeNull();
+
+  await act(async () => jest.advanceTimersByTime(200));
+  expect(mockPush.mock.calls.map(([href]) => href.params)).toEqual(grownInto("a2"));
+  await act(async () => jest.advanceTimersByTime(400));
+  expect(mockPush).toHaveBeenCalledTimes(1);
+});
+
+// Zoom Out and a Tab picked while a card grows take it away, as `dropGrownCover` does.
+it("opens no screen for a growing card that gave way", async () => {
+  await renderCanvas(() => ({ a1: live, a2: live }));
+  mockLaidOut = true;
+
+  await fireEvent(screen.getByRole("button", { name: "a2" }), "accessibilityTap");
+  expect(growingPaneNow()?.id).toBe("a2");
+  await act(async () => void dropGrownCover());
+  expect(growingPaneNow()).toBeNull();
+
+  await act(async () => jest.advanceTimersByTime(2000));
+  expect(mockPush).not.toHaveBeenCalled();
+  // The canvas takes the next tap.
+  await fireEvent(screen.getByRole("button", { name: "a1" }), "accessibilityTap");
+  await act(async () => jest.advanceTimersByTime(200));
+  expect(mockPush.mock.calls.map(([href]) => href.params)).toEqual(grownInto("a1"));
 });
 
 // The tile draws at the size it opened at while its Pane's screen is over it, and again after.

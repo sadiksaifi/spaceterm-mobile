@@ -794,8 +794,9 @@ final class TerminalView: ExpoView {
     // Output waiting to be read aloud from a claim that went is not read over its next, even
     // where no screen of the reconnect between them showed.
     if let claim = screen?.claim, claim != canvas.screen?.claim { dropAnnouncement() }
-    // A reconnect's empty screen keeps the layout of the one before it.
-    if let screen { fullScreen = screen.alternateScreen }
+    // A Session that ended has no screen, and its next shell starts on the grid a shell gets.
+    // One that reconnects keeps its last screen meanwhile, and its layout with it.
+    fullScreen = screen?.alternateScreen ?? false
     canvas.show(screen)
     selection.show(screen)
     scroll.show(screen)

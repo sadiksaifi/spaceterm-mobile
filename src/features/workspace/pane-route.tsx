@@ -156,14 +156,19 @@ export default function PaneRoute() {
     opensFromTile(route),
   );
   const swipe = useRef<EdgeSwipeRef>(null);
-  const reduced = useReduceMotion();
+  // As it is when the screen is told to leave, some renders after it reported itself.
+  const reduced = useRef(false);
+  const reducedNow = useReduceMotion();
+  useEffect(() => {
+    reduced.current = reducedNow;
+  }, [reducedNow]);
   const zoomOut = () => {
     if (way === "system") pop();
     if (way === "back") popAs("zoom");
     if (way !== "shrink") return;
     // With Reduce Motion nothing shrinks or travels: the screen fades out over the canvas, as it
     // faded in.
-    if (reduced) {
+    if (reduced.current) {
       dropGrownCover();
       session.paneMoved();
       return popAs("fade");

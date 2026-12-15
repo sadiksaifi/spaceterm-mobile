@@ -31,7 +31,12 @@ const subscribe = (listener: () => void) => {
 };
 
 export function useGrowingPane(): Pane | null {
-  return useSyncExternalStore(subscribe, () => growing);
+  return useSyncExternalStore(subscribe, growingPaneNow);
+}
+
+/** The Pane whose card is growing, as of now. */
+export function growingPaneNow(): Pane | null {
+  return growing;
 }
 
 /**
@@ -40,14 +45,20 @@ export function useGrowingPane(): Pane | null {
  */
 let cover: (() => void) | null = null;
 
-/** Says how to take away the grown card that covers the canvas, or that none does. */
-export function setGrownCover(drop: (() => void) | null) {
+/** Says how to take away the card that covers the canvas, growing or grown. */
+export function setGrownCover(drop: () => void) {
   cover = drop;
 }
 
+/** The card `drop` takes away covers the canvas no more. A card that came since stays. */
+export function clearGrownCover(drop: () => void) {
+  if (cover === drop) cover = null;
+}
+
 /**
- * Takes the grown card off the canvas, which a Pane's screen on its way out is about to show.
- * Says whether one was there: the canvas then draws without it a frame on.
+ * Takes the card off the canvas: one that has grown, which a Pane's screen on its way out is
+ * about to show, or one still growing, which then opens no screen. Says whether one was there:
+ * the canvas then draws without it a frame on.
  */
 export function dropGrownCover(): boolean {
   if (cover === null) return false;

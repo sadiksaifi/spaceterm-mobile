@@ -32,6 +32,7 @@ import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceActi
 import { namedTiles, previewRoom, type Size } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
+import { dropGrownCover } from "./growing-pane";
 import { killState, staleKill } from "./kill-state";
 import { splitOf } from "./layout";
 import { usePaneNameBand } from "./pane-name";
@@ -692,6 +693,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       slide.keep();
       return;
     }
+    // A card growing into its Pane's screen on iOS gives way to the Tab picked.
+    dropGrownCover();
     const order = commands.tabs.map((each) => each.id);
     slide.move(
       tabSlide(order, tab?.id ?? null, next.id),

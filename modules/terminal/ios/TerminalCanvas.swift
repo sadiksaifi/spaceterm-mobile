@@ -169,7 +169,8 @@ final class TerminalCanvas: UIView {
 
   /** The rows that fit between the insets at the font's own height. */
   private var lines: Int {
-    Int((bounds.height - inset.top - inset.bottom) / metrics.height)
+    // A hair over, so a row that fits exactly still counts despite rounding, as the scroll's does.
+    Int((bounds.height - inset.top - inset.bottom) / metrics.height + 0.001)
   }
 
   /**

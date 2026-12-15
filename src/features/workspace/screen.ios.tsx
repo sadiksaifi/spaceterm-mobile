@@ -54,7 +54,8 @@ import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { useHeldWhile, useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
-import { clearGrowingPane, setGrownCover, setGrowingPane } from "./growing-pane";
+import { clearGrowingPane, clearGrownCover, setGrownCover, setGrowingPane } from "./growing-pane";
+import { paneOpener } from "./open-pane";
 import { PANE_NAME_FONT, SHELL } from "./pane-name.ios";
 import { useReduceMotion } from "./reduce-motion";
 import type ScreenContract from "./screen";
@@ -119,7 +120,7 @@ export default function CanvasScreen({
     return () => {
       clearTimeout(timer);
       shown.current = null;
-      setGrownCover(null);
+      clearGrownCover(drop);
       clearGrowingPane(growing.pane);
     };
   }, [growing]);
@@ -133,29 +134,35 @@ export default function CanvasScreen({
   useEffect(() => {
     if (named && growing !== null) clearGrowingPane(growing.pane);
   }, [named, growing]);
-  // A card gives way as the person moves on: its Pane closes, or another Tab is picked, before
-  // its screen is on top, or a swipe takes that screen away while the card is still under it.
-  const listed = growing !== null && tab !== null && lists(tab, growing.pane);
-  const swiped = there && session.swiping !== null;
-  const gone = growing !== null && ((!there && !listed) || swiped);
+  // A card gives way as the person moves on. Before its screen is on top: its Pane closes,
+  // another Tab is picked, or the Machine is no longer connected. Under its screen: a swipe takes
+  // that screen away.
+  const { view } = session;
+  const stays =
+    growing !== null && tab !== null && lists(tab, growing.pane) && view.kind === "tabs";
+  const gone = growing !== null && (there ? session.swiping : !stays);
   if (gone) setGrowing(null);
   const covers = growing !== null && !gone;
   const reduced = useReduceMotion();
+  const navigation = useNavigation();
+  // One Pane screen above the canvas, whatever taps come before it is up: see `paneOpener`.
+  const [opens] = useState(paneOpener);
   const grow = ({ card, ...next }: Opening) => {
     if (growing !== null) return;
-    OPENED_AT.set(next.pane.id, next.zoom);
     const page = placeOf(stage.current);
     // With Reduce Motion the Pane's screen fades in over the canvas, and nothing grows. Nor does
     // a card with no place in the window, which VoiceOver may open all the same.
     if (reduced || card === null || page === null) {
+      if (!opens(navigation.isFocused(), navigation.getState())) return;
+      OPENED_AT.set(next.pane.id, next.zoom);
       return router.push(session.paneHref(next.pane, "fade"));
     }
-    // The header names the Pane from this tap on, and until the card is gone: see the effect.
-    setGrowingPane(next.pane);
+    OPENED_AT.set(next.pane.id, next.zoom);
+    // The header names the Pane as the card is on the canvas, and until it is gone: see the
+    // effect above, which runs as this tap's render commits.
     setGrowing({ ...next, card: { ...card, x: card.x - page.x, y: card.y - page.y }, page });
   };
   // The zoom a card opened at stands while its Pane is listed, and no longer.
-  const { view } = session;
   useEffect(() => {
     if (view.kind !== "tabs") return;
     for (const id of OPENED_AT.keys()) {
@@ -205,25 +212,28 @@ export default function CanvasScreen({
   // The canvas and its tiles in the colors of a grouped list, as Home lists the Workspaces.
   return (
     <View ref={stage} style={[styles.fill, { backgroundColor: colors.groupedBackground }]}>
-      <CanvasView
-        key={tab.id}
-        tab={tab}
-        // A swipe may move the Pane screen over a picture of the canvas from before the screen came
-        // in. So the canvas does not scroll to the Pane's tile under a swipe: it scrolls once the
-        // swipe is let go short, and never under a screen that leaves.
-        covered={session.swiping ? null : session.settled}
-        onEmpty={() => session.pickSplit(null)}
-        onBand={session.bandShown}
-        onShown={session.tilesShown}
-        renderTile={(props) => (
-          <Tile
-            {...props}
-            session={session}
-            zooming={props.tile.pane.id === zooming}
-            onGrow={grow}
-          />
-        )}
-      />
+      {/* VoiceOver reaches no tile under a card that covers the canvas, as no touch does. */}
+      <View style={styles.fill} accessibilityElementsHidden={covers}>
+        <CanvasView
+          key={tab.id}
+          tab={tab}
+          // A swipe may move the Pane screen over a picture of the canvas from before the screen came
+          // in. So the canvas does not scroll to the Pane's tile under a swipe: it scrolls once the
+          // swipe is let go short, and never under a screen that leaves.
+          covered={session.swiping ? null : session.settled}
+          onEmpty={() => session.pickSplit(null)}
+          onBand={session.bandShown}
+          onShown={session.tilesShown}
+          renderTile={(props) => (
+            <Tile
+              {...props}
+              session={session}
+              zooming={props.tile.pane.id === zooming}
+              onGrow={grow}
+            />
+          )}
+        />
+      </View>
       {growing !== null && covers && (
         <GrowOverlay
           key={growing.pane.id}
@@ -612,6 +622,12 @@ function GrowOverlay({
   const fontSize = useTerminalFontSize();
   const { card, page, anchor, zoom, bar, name, closable } = growing;
   const shape: GrowShape = { card, page, anchor, zoom, bar, inset: SHELL.inset };
+  // The page's snapshot, drawn wide and tall enough to cover the card's well at the card's text
+  // size too: a card wider than the page shows more columns than the page does.
+  const drawn = {
+    width: Math.max(page.width, (card.width - 2 * SHELL.inset) * zoom),
+    height: Math.max(page.height, (card.height - bar - SHELL.inset) * zoom),
+  };
   const progress = useSharedValue(0);
   const shown = useSharedValue(0);
   // The page's snapshot draws a frame or two after it mounts, the tile under it showing until
@@ -679,7 +695,7 @@ function GrowOverlay({
           <BarName name={name} bar={bar} closable={closable} />
         </Animated.View>
         <Animated.View style={[styles.ground, { backgroundColor: terminal.background }, well]}>
-          <Animated.View style={[styles.grow, { width: page.width, height: page.height }, picture]}>
+          <Animated.View style={[styles.grow, drawn, picture]}>
             <PageCopy
               session={session}
               paneId={growing.pane.id}

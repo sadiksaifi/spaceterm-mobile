@@ -25,7 +25,7 @@ import {
   LiveTerminals,
   moreMenu,
 } from "./frame-model";
-import { useGrowingPane } from "./growing-pane";
+import { dropGrownCover, useGrowingPane } from "./growing-pane";
 import { useLiveTerminals } from "./live-terminal-state";
 import { useWorkspace } from "./session";
 import { SlideStage } from "./slide-stage";
@@ -115,8 +115,8 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           <Stack.Toolbar.Button
             icon="arrow.down.right.and.arrow.up.left"
             accessibilityLabel={text.zoomOut}
-            // A card still growing has no screen to zoom out of yet.
-            onPress={session.named === null ? undefined : session.zoomOut}
+            // A card still growing has no screen to zoom out of yet: it goes back to its tile.
+            onPress={session.named === null ? () => void dropGrownCover() : session.zoomOut}
           />
         </Stack.Toolbar>
       )}

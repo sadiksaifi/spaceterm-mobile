@@ -127,6 +127,13 @@ private class SnapshotDrawing(context: Context) {
     // any can be comes of the text and the scale alone, and the lines under the text stay where
     // they are as the screen's rows come and go.
     drawer.room = floor(rowHeight / scale + 0.001f) * scale
+    // As the live terminal: a full-width first row colors the room above it too.
+    val first = lines.firstOrNull()?.takeIf { it.edgeToEdge }
+    val lead = rowTop(0)
+    if (first != null && lead > 0f) {
+      drawer.height = lead
+      drawer.drawFills(first, canvas)
+    }
     // Every row's backgrounds, then every row's text, so a glyph that reaches past a short row
     // keeps its ink over the next row's background.
     for (foreground in listOf(false, true)) {

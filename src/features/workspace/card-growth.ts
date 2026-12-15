@@ -4,7 +4,13 @@ import type { View } from "react-native";
 
 import type { Pane } from "@/shared/machines/model";
 
-import { clearGrowingPane, clearGrownCover, setGrownCover, setGrowingPane } from "./growing-pane";
+import {
+  clearGrowingPane,
+  clearGrownCover,
+  grownCoverOpened,
+  setGrownCover,
+  setGrowingPane,
+} from "./growing-pane";
 import { paneOpener } from "./open-pane";
 import { useReduceMotion } from "./reduce-motion";
 import type { WorkspaceSession } from "./session";
@@ -149,7 +155,8 @@ export function useCardGrowth(session: WorkspaceSession): {
   const onGrown = () => {
     if (growing === null || shown.current !== growing || pushed.current === growing) return;
     pushed.current = growing;
-    // The Pane's screen opens under the card, which is there.
+    // The Pane's screen opens under the card, which is there, and Zoom Out sends it back no more.
+    grownCoverOpened();
     router.push(session.paneHref(growing.pane, "none"));
   };
   return { stage, growing, covers, grow, onGrown };

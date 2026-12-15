@@ -75,6 +75,9 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const size = useRef<Size | null>(null);
   const [tiles] = useState(() => new Map<string, ZoomTarget>());
   const [slide, setSlide] = useState<Slide | null>(null);
+  // A zoom out's picture covers the canvas before it moves, while the canvas is put under it: the
+  // content takes no touch meanwhile, as it takes none under a move.
+  const [covered, setCovered] = useState(false);
   const layers = [useLayer(), useLayer()] as const;
   const active = useSharedValue<Layer>(0);
   /**
@@ -465,6 +468,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
         void atRest()
           .then(() => take(move))
           .then(async (taken) => {
+            if (taken !== null) setCovered(true);
             // A later move that changed the content has taken the Pane screen's place already.
             const applies = await mayApply(move);
             const before = shows.current;
@@ -495,13 +499,16 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
               { kind: "shrink", size: taken.size, tile: target, fit: tile?.fit ?? fit },
               onMoved,
             );
-          });
+          })
+          // The move under way holds the touches from here, or the picture is no longer this one's.
+          .finally(() => setCovered(false));
       },
     } satisfies ContentSlide,
     stage: {
       source,
       content,
       slide,
+      covered,
       layers,
       active,
       size,
@@ -585,7 +592,7 @@ function Stage({
   under: ColorValue;
   children: ReactNode;
 }) {
-  const { slide, layers, active, onStart, onEnd } = stage;
+  const { slide, covered, layers, active, onStart, onEnd } = stage;
   const header = use(HeaderInset);
   const [bounds, setBounds] = useState<Size>({ width: 0, height: 0 });
   useEffect(() => {
@@ -679,7 +686,7 @@ function Stage({
           <Animated.View
             ref={stage.content}
             style={[styles.fill, content]}
-            pointerEvents={slide ? "none" : "auto"}
+            pointerEvents={slide || covered ? "none" : "auto"}
           >
             {children}
           </Animated.View>

@@ -12,7 +12,7 @@ import {
   type Tab,
 } from "@/shared/machines/model";
 
-import { dropGrownCover, growingPaneNow } from "./growing-pane";
+import { cancelGrowth, dropGrownCover, growingPaneNow } from "./growing-pane";
 // The iOS canvas, as Jest renders for iOS.
 import CanvasScreen from "./screen";
 import { SavedViewsProvider } from "./saved-views";
@@ -508,6 +508,31 @@ it("opens no screen for a growing card that gave way", async () => {
   await fireEvent(screen.getByRole("button", { name: "a1" }), "accessibilityTap");
   await act(async () => jest.advanceTimersByTime(200));
   expect(mockPush.mock.calls.map(([href]) => href.params)).toEqual(grownInto("a1"));
+});
+
+// Zoom Out, and Back on Android, while a card covers the canvas with no screen on top yet.
+it("sends a growing card back to its tile, and leaves one that has opened its screen", async () => {
+  await renderCanvas(() => ({ a1: live, a2: live }));
+  mockLaidOut = true;
+  // With no card, the press is not this one's to answer.
+  expect(cancelGrowth()).toBe(false);
+
+  await fireEvent(screen.getByRole("button", { name: "a2" }), "accessibilityTap");
+  let answered = false;
+  await act(async () => void (answered = cancelGrowth()));
+  expect(answered).toBe(true);
+  expect(growingPaneNow()).toBeNull();
+  await act(async () => jest.advanceTimersByTime(2000));
+  expect(mockPush).not.toHaveBeenCalled();
+
+  await fireEvent(screen.getByRole("button", { name: "a1" }), "accessibilityTap");
+  await act(async () => jest.advanceTimersByTime(200));
+  expect(mockPush.mock.calls.map(([href]) => href.params)).toEqual(grownInto("a1"));
+  // Its screen is on its way in: the card stays over the canvas until it is.
+  await act(async () => void (answered = cancelGrowth()));
+  expect(answered).toBe(true);
+  expect(growingPaneNow()?.id).toBe("a1");
+  expect(screen.queryByRole("button", { name: "a2" })).toBeNull();
 });
 
 // The tile draws at the size it opened at while its Pane's screen is over it, and again after.

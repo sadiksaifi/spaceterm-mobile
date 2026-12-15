@@ -625,7 +625,7 @@ describe("a zoom out into a tile", () => {
       <Probe />
       {tiles}
       <SlideStage>
-        <View />
+        <View testID="canvas" />
       </SlideStage>
     </ContentSlideProvider>
   );
@@ -648,6 +648,29 @@ describe("a zoom out into a tile", () => {
     });
     await shrinks();
     expect(mockMotions).toBe(1);
+  });
+
+  // The picture is over the canvas from the pop, some frames before it moves.
+  it("takes no touch on the canvas under its picture, before it moves or after", async () => {
+    const view = await render(stage(<Tile view={tileView()} />));
+    await act(async () => {
+      view.getByTestId("stage").props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+      });
+    });
+    const touches = () => view.getByTestId("canvas").parent?.props.pointerEvents;
+    expect(touches()).toBe("auto");
+    await act(async () =>
+      shown.slide!.zoomOut("p1", { anchor: { x: 0, y: 100 }, scale: 1 }, () => {}),
+    );
+    await runNative();
+    expect(mockMotions).toBe(0);
+    expect(touches()).toBe("none");
+    await canvasShows();
+    await runNative();
+    await frames();
+    expect(mockMotions).toBe(1);
+    expect(touches()).toBe("none");
   });
 
   // A Pane screen shows the canvas for a commit as it comes in, with a tile of its own.

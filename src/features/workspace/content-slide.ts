@@ -147,6 +147,8 @@ export type StageState = {
   /** The content, whose place on the screen a tile's place is measured from. */
   content: RefObject<ViewHandle | null>;
   slide: Slide | null;
+  /** Whether a picture covers the content before its move starts, which then takes no touch. */
+  covered: boolean;
   layers: readonly [LayerValues, LayerValues];
   /** The layer the content moves with. */
   active: SharedValue<Layer>;

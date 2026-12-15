@@ -54,7 +54,7 @@ import {
   type HeaderText,
   type TerminalControls,
 } from "./frame-model";
-import { dropGrownCover, useGrowingPane } from "./growing-pane";
+import { cancelGrowth, useGrowingPane } from "./growing-pane";
 import { useLiveTerminals } from "./live-terminal-state";
 import { useWorkspace, type WorkspaceSession } from "./session";
 import { SlideStage } from "./slide-stage";
@@ -276,7 +276,7 @@ function Header({
             named !== null
               ? // A card still growing has no screen to zoom out of yet: it goes back to its tile.
                 session.named === null
-                ? () => void dropGrownCover()
+                ? () => void cancelGrowth()
                 : session.zoomOut
               : picking !== null
                 ? () => session.pickSplit(null)

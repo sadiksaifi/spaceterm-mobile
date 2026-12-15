@@ -32,8 +32,17 @@ struct LineDrawer {
    */
   func draw(_ line: TerminalLine, in context: CGContext, images: ((ImageLayer) -> Void)? = nil) {
     images?(.belowBackground)
-    // A program's full-width row colors the margins beside it too, out to the screen's sides, so
-    // it looks edge to edge. Any other line keeps its margins.
+    drawBackgrounds(line, in: context)
+    drawRest(line, in: context, images: images)
+  }
+
+  /**
+   * The line's backgrounds, `height` tall. A program's full-width row colors the margins beside
+   * it too, out to the screen's sides, so it looks edge to edge. Any other line keeps its margins.
+   * The first line of all, when it is such a row, is drawn this way again over the room above it,
+   * up to the header.
+   */
+  func drawBackgrounds(_ line: TerminalLine, in context: CGContext) {
     for background in line.backgrounds {
       var rect = span(background.start, background.len)
       if line.edgeToEdge, background.start == 0 {
@@ -45,6 +54,9 @@ struct LineDrawer {
       context.setFillColor(cgColor(background.color))
       context.fill(rect)
     }
+  }
+
+  private func drawRest(_ line: TerminalLine, in context: CGContext, images: ((ImageLayer) -> Void)?) {
     // Find's matches stay in their cells.
     for found in line.found {
       context.setFillColor(cgColor(found.color))

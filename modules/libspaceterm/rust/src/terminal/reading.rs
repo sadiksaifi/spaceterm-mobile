@@ -61,6 +61,8 @@ pub struct TerminalScreen {
     pub place: TerminalPlace,
     /// The program tracks the mouse, so taps and drags go to it: see `PaneTerminal::pointer`.
     pub mouse_tracking: bool,
+    /// A program has the whole screen, on the alternate screen, which has no history.
+    pub alternate_screen: bool,
     /// Terminal Find's results while it is open. Its matches show in `lines`.
     pub find: Option<TerminalFind>,
     /// The images on `lines`, in the order they draw within their layer. One may start above the
@@ -929,6 +931,7 @@ impl Reading {
         let history = frame.history;
         let swipes = swipes(frame.modes);
         let mouse_tracking = frame.modes.mouse_tracking;
+        let alternate_screen = frame.modes.alternate_screen;
         // The alternate screen has no history.
         let oldest = if frame.modes.alternate_screen {
             history.total
@@ -1117,6 +1120,7 @@ impl Reading {
                 swipes,
             },
             mouse_tracking,
+            alternate_screen,
             find,
             images: Vec::new(),
             claim: 0,
@@ -2517,6 +2521,7 @@ mod tests {
         let mut plain = reading(alternate);
         assert!(plain.swipe(3, SwipePhase::Moved, (0.0, 0.0)).is_none());
         let (screen, _) = plain.present(&theme()).unwrap();
+        assert!(screen.alternate_screen);
         assert_eq!(
             (screen.first, screen.lines.len(), screen.place.oldest),
             (5000, 4, 5000)
@@ -2565,7 +2570,8 @@ mod tests {
 
         // A shell that does not track the mouse keeps taps for this device.
         let mut shell = reading(Modes::default());
-        assert!(!shell.present(&theme()).unwrap().0.mouse_tracking);
+        let (plain, _) = shell.present(&theme()).unwrap();
+        assert!(!plain.mouse_tracking && !plain.alternate_screen);
         assert!(shell.pointer(PointerPhase::Press, (2.5, 1.0)).is_none());
         assert!(shell.pointer(PointerPhase::Release, (2.5, 1.0)).is_none());
     }

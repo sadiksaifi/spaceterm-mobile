@@ -2,7 +2,6 @@ package expo.modules.terminal
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Paint
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -39,7 +38,6 @@ data class TerminalSnapshotProps(
   val fontSize: Double = 13.0,
   val scale: Double = 1.0,
   val inset: SnapshotInset = SnapshotInset(),
-  val fade: String? = null,
   val modifiers: ModifierList = emptyList()
 ) : ComposeProps
 
@@ -99,7 +97,6 @@ private class SnapshotDrawing(context: Context) {
   private val faces = CellMetrics.Faces.load(context.assets)
   private val symbols = TerminalSymbols(density)
   private var drawer: LineDrawer? = null
-  private val fadePaint = Paint()
 
   fun draw(drawn: DrawnScreen, props: TerminalSnapshotProps, width: Float, canvas: Canvas) {
     val lines = drawn.lines
@@ -153,11 +150,6 @@ private class SnapshotDrawing(context: Context) {
       }
     }
     canvas.restore()
-    // The live terminal's fade into the top app bar, above its grid.
-    val fade = props.fade ?: return
-    val end = top / scale
-    fadePaint.shader = fade(rgb(fade).toInt(), 0f, end)
-    canvas.drawRect(0f, 0f, width, end, fadePaint)
   }
 }
 

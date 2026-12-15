@@ -43,6 +43,8 @@ struct SessionColors: Record {
 struct SnapshotInset: Record {
   @Field var top: Double = 0
   @Field var left: Double = 0
+  /** How far above the first row a full-width first row colors: all of `top` unless given. */
+  @Field var lead: Double? = nil
 }
 
 /** A Pane's last screen, drawn as the live terminal draws its lines. */
@@ -60,7 +62,8 @@ struct TerminalSnapshotView: ExpoSwiftUI.View {
         sourceColumns: UInt16(clamping: props.sourceColumns), colors: props.screenColors.colors,
         style: props.colors.style, fontSize: CGFloat(props.fontSize),
         scale: CGFloat(max(props.scale, 0.01)),
-        top: CGFloat(props.inset.top), left: CGFloat(props.inset.left))
+        top: CGFloat(props.inset.top), left: CGFloat(props.inset.left),
+        lead: props.inset.lead.map { CGFloat($0) })
     )
     // What VoiceOver reads of it, JavaScript says.
     .accessibilityElement(children: .ignore)
@@ -88,6 +91,8 @@ struct Snapshot: Equatable {
   /** Where the first row and column start, in the view's points. */
   var top: CGFloat = 0
   var left: CGFloat = 0
+  /** How far above the first row a full-width first row colors, in the view's points. */
+  var lead: CGFloat?
 }
 
 private struct SnapshotRepresentable: UIViewRepresentable {
@@ -192,6 +197,18 @@ final class SnapshotCanvas: UIView {
     // Each row from the first's pixel, as the live terminal places its rows from its grid's top.
     let top = pixel((shift.y + snapshot.top) * scale)
     let bottom = context.boundingBoxOfClipPath.maxY
+    // As the live terminal: a full-width first row colors the room above it too.
+    let from = snapshot.lead.map { max(0, top - pixel($0 * scale)) } ?? 0
+    if let first = drawn.lines.first, first.edgeToEdge, top > from {
+      context.saveGState()
+      context.translateBy(x: 0, y: from)
+      LineDrawer(
+        metrics: metrics, left: (shift.x + snapshot.left) * scale, columns: snapshot.columns,
+        right: (shift.x + bounds.width) * scale, height: top - from, baseline: baseline,
+        scale: pagePixels
+      ).drawBackgrounds(first, in: context)
+      context.restoreGState()
+    }
     for (row, line) in drawn.lines.enumerated() {
       let y = top + pixel(CGFloat(row) * rowHeight)
       guard y < bottom else { break }

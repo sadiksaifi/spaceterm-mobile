@@ -97,13 +97,6 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       placeUpload()
     }
 
-  /** The top app bar's color, as `0xRRGGBB`, which the lines fade into above the grid. */
-  var headerColor: Int
-    get() = canvas.fadeColor
-    set(value) {
-      canvas.fadeColor = value
-    }
-
   /** What programs may do with the clipboard, as the person set it. */
   var clipboard = ClipboardAccess(writes = true, reads = false)
     set(value) {

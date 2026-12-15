@@ -27,7 +27,6 @@ class TerminalModule : Module() {
       Prop("colors") { view: TerminalView, colors: TerminalColors -> view.style = colors.style }
       Prop("fontSize") { view: TerminalView, size: Double -> view.fontSize = size.toFloat() }
       Prop("inset") { view: TerminalView, inset: TerminalInset -> view.inset = inset }
-      Prop("headerColor") { view: TerminalView, color: String -> view.headerColor = rgb(color).toInt() }
       Prop("active") { view: TerminalView, active: Boolean -> view.active = active }
       Prop("keyboardLabel") { view: TerminalView, label: String -> view.keyboardLabel = label }
       Prop("cursorLabel") { view: TerminalView, label: String -> view.cursorLabel = label }

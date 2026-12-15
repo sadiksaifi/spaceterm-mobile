@@ -62,19 +62,12 @@ final class TerminalCanvas: UIView {
   var inset = UIEdgeInsets.zero {
     didSet { relayout() }
   }
-  /**
-   * Where the lines show whole from, the grid's top: they fade out above it, over `fadeHeight`,
-   * into the header. The system's scroll edge effect would reach past it, over the first line.
-   */
-  var fade: CGFloat = 0 {
-    didSet { if fade != oldValue { setNeedsLayout() } }
+  /** How far down the header reaches: the room between it and the first line is what bleeds. */
+  var header: CGFloat = 0 {
+    didSet { if header != oldValue { relayout() } }
   }
   /** Told when the grid that fits may have changed. */
   var onGrid: (() -> Void)?
-  /** Holds the lines, so they fade and the background stays whole behind them. */
-  private let fading = CALayer()
-  private let fadeMask = CAGradientLayer()
-  private static let fadeHeight: CGFloat = 48
 
   private(set) var screen: TerminalScreen?
   /** The layer of each line drawn, and layers no line uses now. */
@@ -135,11 +128,31 @@ final class TerminalCanvas: UIView {
   var foreground: UInt32 = 0xffff_ffff {
     didSet { if foreground != oldValue { composingLayer.setNeedsDisplay() } }
   }
+  /**
+   * The first line's backgrounds over the room between it and the header, when the line is a
+   * program's full-width row and no line comes before it: edge to edge there as at the sides. It
+   * stops at the header, which keeps the system's own surface.
+   */
+  private lazy var bleed: BleedLayer = {
+    let layer = BleedLayer(canvas: self)
+    layer.isHidden = true
+    self.layer.insertSublayer(layer, at: 0)
+    return layer
+  }()
+  /** What the bleed was drawn from. */
+  private var bled: [CellSpan]?
+
+  /** The backgrounds line `number` bleeds, if it is a full-width row. */
+  private func bleeding(_ number: UInt64) -> [CellSpan]? {
+    guard let line = screen?.line(number), line.edgeToEdge else { return nil }
+    return line.backgrounds
+  }
+
   private lazy var composingLayer: ComposingLayer = {
     let layer = ComposingLayer(canvas: self)
     layer.isHidden = true
     layer.zPosition = 1
-    fading.addSublayer(layer)
+    self.layer.addSublayer(layer)
     return layer
   }()
 
@@ -148,10 +161,6 @@ final class TerminalCanvas: UIView {
     isOpaque = false
     clipsToBounds = true
     isUserInteractionEnabled = false
-    // Eased, so the lines thin out gently and are gone under the header's controls.
-    fadeMask.colors = [0, 0.08, 0.3, 0.65, 1].map { UIColor(white: 0, alpha: $0).cgColor }
-    fading.mask = fadeMask
-    layer.addSublayer(fading)
   }
 
   required init?(coder: NSCoder) {
@@ -185,22 +194,7 @@ final class TerminalCanvas: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     placeRows()
-    placeFade()
     onGrid?()
-  }
-
-  private func placeFade() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    fading.frame = bounds
-    fadeMask.frame = fading.bounds
-    let height = max(bounds.height, 1)
-    let start = max(0, fade - Self.fadeHeight) / height
-    let end = max(0, fade) / height
-    fadeMask.locations = (0..<5).map { step in
-      NSNumber(value: Double(start + (end - start) * CGFloat(step) / 4))
-    }
-    CATransaction.commit()
   }
 
   /** The cell under `point`, in cells from the screen's top-left, fractions included. */
@@ -257,12 +251,15 @@ final class TerminalCanvas: UIView {
       imageLines = [:]
       blinkingLines = []
       composingLayer.isHidden = true
+      bleed.isHidden = true
+      bled = nil
       syncBlink()
       return
     }
     let redrawn =
       previous?.columns != next.columns || previous?.background != next.background
       || previous?.place.epoch != next.place.epoch
+    if redrawn { bled = nil }
     let lines = next.first..<next.first + UInt64(next.lines.count)
     for (line, row) in rows where !lines.contains(line) {
       row.isHidden = true
@@ -295,7 +292,7 @@ final class TerminalCanvas: UIView {
         continue
       }
       let row = spare.popLast() ?? RowLayer(canvas: self)
-      if row.superlayer == nil { fading.addSublayer(row) }
+      if row.superlayer == nil { layer.addSublayer(row) }
       row.line = line
       row.isHidden = false
       row.contentsScale = scale
@@ -415,6 +412,7 @@ final class TerminalCanvas: UIView {
   }
 
   private func relayout() {
+    bled = nil
     placeRows()
     rows.values.forEach { $0.setNeedsDisplay() }
     composingLayer.setNeedsDisplay()
@@ -445,6 +443,20 @@ final class TerminalCanvas: UIView {
       row.frame = CGRect(
         x: 0, y: inset.top + pixel(Double(line) * height - offset), width: bounds.width,
         height: reach)
+    }
+    if let screen {
+      // The oldest line the view can show has none before it.
+      let first = screen.place.oldest
+      let room = inset.top + pixel(Double(first) * height - offset) - header
+      let bleeding = room > 0 ? self.bleeding(first) : nil
+      if let bleeding {
+        bleed.contentsScale = scale
+        bleed.line = first
+        bleed.frame = CGRect(x: 0, y: header, width: bounds.width, height: room)
+        if bleeding != bled { bleed.setNeedsDisplay() }
+      }
+      bleed.isHidden = bleeding == nil
+      bled = bleeding
     }
     if let composing, let cursor = screen?.cursor {
       let lines = composedLayout(composing, from: cursor).lines
@@ -545,6 +557,14 @@ final class TerminalCanvas: UIView {
       height: height,
       baseline: metrics.baseline,
       scale: scale, blinkVisible: blinkVisible)
+  }
+
+  /** Draws line `number`'s backgrounds `height` tall, over the room above it. */
+  fileprivate func drawBleed(
+    line number: UInt64, height: CGFloat, scale: CGFloat, in context: CGContext
+  ) {
+    guard let line = screen?.line(number) else { return }
+    lineDrawer(height: height, scale: scale).drawBackgrounds(line, in: context)
   }
 
   /**
@@ -665,6 +685,36 @@ private final class RowLayer: CALayer {
 
   override func draw(in context: CGContext) {
     canvas?.draw(line: line, height: bounds.height, scale: contentsScale, in: context)
+  }
+}
+
+/** The first line's backgrounds over the room above it. */
+private final class BleedLayer: CALayer {
+  weak var canvas: TerminalCanvas?
+  var line: UInt64 = 0
+
+  init(canvas: TerminalCanvas) {
+    self.canvas = canvas
+    super.init()
+    isOpaque = false
+    needsDisplayOnBoundsChange = true
+  }
+
+  override init(layer: Any) {
+    let other = layer as? BleedLayer
+    canvas = other?.canvas
+    line = other?.line ?? 0
+    super.init(layer: layer)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
+
+  override func action(forKey event: String) -> (any CAAction)? { nil }
+
+  override func draw(in context: CGContext) {
+    canvas?.drawBleed(line: line, height: bounds.height, scale: contentsScale, in: context)
   }
 }
 

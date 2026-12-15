@@ -14,6 +14,7 @@ import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 
 import {
+  PAGE_TEXT_GAP,
   paneTextScale,
   STATE_TEXT,
   stateColor,
@@ -54,6 +55,7 @@ export function PaneSnapshot({
   );
   if (screen === undefined) return part;
   const size = text.size * scale;
+  const native = (zoom ?? paneTextScale(fontSize)) / scale;
   const { colors } = screen;
   // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
   // started has neither.
@@ -92,8 +94,13 @@ export function PaneSnapshot({
       screenColors={colors}
       colors={terminal}
       fontSize={fontSize}
-      scale={(zoom ?? paneTextScale(fontSize)) / scale}
-      inset={{ top: text.vertical * scale, left: text.horizontal * scale }}
+      scale={native}
+      // On the page a full-width first row colors up to the header; in a tile, all its room.
+      inset={{
+        top: text.vertical * scale,
+        left: text.horizontal * scale,
+        lead: native === 1 ? PAGE_TEXT_GAP : undefined,
+      }}
       modifiers={[hidden ? accessibilityHidden() : accessibilityLabel(screenText(screen))]}
     />
   );

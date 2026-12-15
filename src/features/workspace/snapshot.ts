@@ -90,18 +90,14 @@ export function paneTextScale(fontSize: number) {
  * How far above the bar or the keyboard a terminal on the whole page ends its last row, the same
  * on every page and with the keyboard up or down: room for the thumb on the controls there.
  */
-export const PAGE_TEXT_ROOM = 12;
-
-/** How far above the header's lower edge its round controls end, on iOS's navigation bar. */
-const HEADER_CONTROLS_END = 10;
+export const PAGE_TEXT_ROOM = process.env.EXPO_OS === "ios" ? 10 : 12;
 
 /**
- * Where a snapshot or terminal on the whole page starts its text, from the header's lower edge: as
- * far below the header's controls as its last row ends above the bar or the keyboard. Android's
- * top app bar ends with its controls.
+ * Where a snapshot or terminal on the whole page starts its text, from the header's lower edge.
+ * iOS's header ends in the line of its scroll edge surface, which the first row clears by this
+ * much. Android's top app bar ends with its controls, so there it is the room under the last row.
  */
-export const PAGE_TEXT_GAP =
-  process.env.EXPO_OS === "ios" ? PAGE_TEXT_ROOM - HEADER_CONTROLS_END : PAGE_TEXT_ROOM;
+export const PAGE_TEXT_GAP = PAGE_TEXT_ROOM;
 
 /**
  * How far in from the screen's sides a snapshot or terminal on the whole page has its text: a

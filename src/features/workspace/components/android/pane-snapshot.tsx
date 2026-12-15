@@ -11,7 +11,6 @@ import { hiddenFromAccessibility } from "@/modules/compose-modifiers";
 import { TerminalSnapshot } from "@/modules/terminal/jetpack-compose";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
-import { useColors } from "@/shared/theme/colors";
 
 import {
   PAGE_TEXT_GAP,
@@ -53,8 +52,6 @@ export function PaneSnapshot({
   clear?: number;
 }) {
   const fontSize = useTerminalFontSize();
-  // The top app bar's, which the lines fade into above the grid.
-  const { background: header } = useColors();
   const scale = page ? 1 : (zoom ?? largestZoom(fontSize));
   const rows = screen?.rows ?? [];
   // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
@@ -82,7 +79,6 @@ export function PaneSnapshot({
               ? { top: PAGE_TEXT_GAP, left: PAGE_TEXT_SIDE }
               : { top: TILE_TEXT.vertical, left: TILE_TEXT.horizontal }
           }
-          fade={page && typeof header === "string" ? header : undefined}
           modifiers={[
             fillMaxSize(),
             ...(hidden ? [] : [semantics({ contentDescription: screenText(screen) })]),

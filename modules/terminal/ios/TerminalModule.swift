@@ -16,7 +16,6 @@ public class TerminalModule: Module {
       Prop("inset") { (view: TerminalView, inset: TerminalInset) in
         view.header = CGFloat(inset.top)
         view.gap = CGFloat(inset.vertical)
-        view.fade = CGFloat(inset.top + inset.lead)
         view.inset = UIEdgeInsets(
           top: CGFloat(inset.top + inset.lead), left: CGFloat(inset.horizontal),
           bottom: CGFloat(inset.bottom + inset.vertical), right: CGFloat(inset.horizontal))

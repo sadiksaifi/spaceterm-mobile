@@ -96,15 +96,9 @@ export type TerminalProps = Pick<ViewProps, "style"> & {
   /**
    * Where the grid lies, in points: `top` and `bottom` are what the bars over the view cover, and
    * the grid lies `lead` below the header, less above it, `vertical` above the bar and clear of the
-   * keyboard, and `horizontal` in from the sides. The lines run on under the bars, and fade out
-   * above the grid's top.
+   * keyboard, and `horizontal` in from the sides. The lines run on under the bars.
    */
   inset: { horizontal: number; vertical: number; top: number; bottom: number; lead: number };
-  /**
-   * Android: the top app bar's color, as `#rrggbb`. The lines fade into it in the gap above the
-   * grid, from the bar's edge to the grid's top.
-   */
-  headerColor?: string;
   /** Whether a tap raises the keyboard. While false, the keyboard goes down. */
   active: boolean;
   /** What VoiceOver and TalkBack say for raising the keyboard. */

@@ -651,26 +651,41 @@ describe("a zoom out into a tile", () => {
   });
 
   // The picture is over the canvas from the pop, some frames before it moves.
-  it("takes no touch on the canvas under its picture, before it moves or after", async () => {
-    const view = await render(stage(<Tile view={tileView()} />));
+  it("keeps the canvas under its picture from touch and readers, before it moves or after", async () => {
+    // A tile whose place comes when the test says, as a native measure comes a frame on.
+    const places: (() => void)[] = [];
+    const slow = {
+      measureInWindow: (done: (...place: number[]) => void) =>
+        void places.push(() => done(8, 80, 224, 300)),
+    } as unknown as ViewHandle;
+    const view = await render(stage(<Tile view={slow} />));
     await act(async () => {
       view.getByTestId("stage").props.onLayout({
         nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
       });
     });
-    const touches = () => view.getByTestId("canvas").parent?.props.pointerEvents;
-    expect(touches()).toBe("auto");
-    await act(async () =>
-      shown.slide!.zoomOut("p1", { anchor: { x: 0, y: 100 }, scale: 1 }, () => {}),
-    );
+    const content = () => view.getByTestId("canvas", { includeHiddenElements: true }).parent?.props;
+    const held = () => [content()?.pointerEvents, content()?.importantForAccessibility];
+    const zoomOut = () =>
+      act(async () => shown.slide!.zoomOut("p1", { anchor: { x: 0, y: 100 }, scale: 1 }, () => {}));
+    expect(held()).toEqual(["auto", "auto"]);
+    await zoomOut();
     await runNative();
     expect(mockMotions).toBe(0);
-    expect(touches()).toBe("none");
+    expect(held()).toEqual(["none", "no-hide-descendants"]);
+    // A second zoom out asked meanwhile, as by Back pressed twice, has its own picture up. The
+    // first gives way to it, and the canvas stays held while the second finds its tile.
+    await zoomOut();
+    expect(held()).toEqual(["none", "no-hide-descendants"]);
+    await runNative();
     await canvasShows();
     await runNative();
+    expect(mockMotions).toBe(0);
+    expect(held()).toEqual(["none", "no-hide-descendants"]);
+    await act(async () => places.splice(0).forEach((place) => place()));
     await frames();
     expect(mockMotions).toBe(1);
-    expect(touches()).toBe("none");
+    expect(held()).toEqual(["none", "no-hide-descendants"]);
   });
 
   // A Pane screen shows the canvas for a commit as it comes in, with a tile of its own.

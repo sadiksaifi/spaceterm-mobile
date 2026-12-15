@@ -535,6 +535,20 @@ it("sends a growing card back to its tile, and leaves one that has opened its sc
   expect(screen.queryByRole("button", { name: "a2" })).toBeNull();
 });
 
+// The card can come to rest after the press and before the canvas draws without it.
+it("opens no screen for a card that comes to rest in the same turn it gave way", async () => {
+  await renderCanvas(() => ({ a1: live, a2: live }));
+  mockLaidOut = true;
+
+  await fireEvent(screen.getByRole("button", { name: "a2" }), "accessibilityTap");
+  await act(async () => {
+    cancelGrowth();
+    jest.advanceTimersByTime(200);
+  });
+  await act(async () => jest.advanceTimersByTime(2000));
+  expect(mockPush).not.toHaveBeenCalled();
+});
+
 // The tile draws at the size it opened at while its Pane's screen is over it, and again after.
 it("keeps drawing a tile whose Pane's screen opened over it", async () => {
   await renderCanvas(() => ({ a1: live, a2: live }));

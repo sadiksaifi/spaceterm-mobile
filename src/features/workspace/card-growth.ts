@@ -92,7 +92,11 @@ export function useCardGrowth(session: WorkspaceSession): {
   const drawn = growing !== null && session.settled === growing.pane.id;
   useEffect(() => {
     if (growing === null) return;
-    const drop = () => setGrowing((now) => (now === growing ? null : now));
+    // The card opens no screen from here, though it comes to rest before the canvas draws again.
+    const drop = () => {
+      if (shown.current === growing) shown.current = null;
+      setGrowing((now) => (now === growing ? null : now));
+    };
     shown.current = growing;
     // The header names the Pane as its card starts to grow.
     setGrowingPane(growing.pane);

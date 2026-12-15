@@ -78,6 +78,12 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   // A zoom out's picture covers the canvas before it moves, while the canvas is put under it: the
   // content takes no touch meanwhile, as it takes none under a move.
   const [covered, setCovered] = useState(false);
+  /** The zoom outs asked that have yet to move or give way: a later one holds as an earlier ends. */
+  const covering = useRef(0);
+  const cover = (by: 1 | -1) => {
+    covering.current += by;
+    setCovered(covering.current > 0);
+  };
   const layers = [useLayer(), useLayer()] as const;
   const active = useSharedValue<Layer>(0);
   /**
@@ -465,10 +471,10 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           settle(move);
         };
         onAgain(move);
+        cover(1);
         void atRest()
           .then(() => take(move))
           .then(async (taken) => {
-            if (taken !== null) setCovered(true);
             // A later move that changed the content has taken the Pane screen's place already.
             const applies = await mayApply(move);
             const before = shows.current;
@@ -501,7 +507,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
             );
           })
           // The move under way holds the touches from here, or the picture is no longer this one's.
-          .finally(() => setCovered(false));
+          .finally(() => cover(-1));
       },
     } satisfies ContentSlide,
     stage: {
@@ -675,6 +681,7 @@ function Stage({
   const vertical =
     slide?.kind === "slide" && (slide.direction === "up" || slide.direction === "down");
   const top = vertical ? header : 0;
+  const hidden = covered || slide?.kind === "shrink";
   // The source takes the picture and shows it at once in a picture view inside it, over the
   // content, before the content changes. The picture stays where the move leaves it, out of
   // sight or faded, until it is cleared.
@@ -687,6 +694,9 @@ function Stage({
             ref={stage.content}
             style={[styles.fill, content]}
             pointerEvents={slide || covered ? "none" : "auto"}
+            // Nor does a screen reader reach a tile under a zoom out's picture.
+            accessibilityElementsHidden={hidden}
+            importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
           >
             {children}
           </Animated.View>

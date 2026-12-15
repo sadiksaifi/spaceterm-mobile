@@ -947,7 +947,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     switchTab,
     reselectTab: (id) => {
-      if (id === tab?.id) zoomOut();
+      if (id !== tab?.id) return;
+      // A card still growing goes back to its tile, as Zoom Out sends it.
+      if (showingNow.current == null && cancelGrowth()) return;
+      zoomOut();
     },
     zoomOut,
     paneHref,

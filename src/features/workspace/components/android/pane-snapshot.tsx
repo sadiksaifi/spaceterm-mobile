@@ -36,7 +36,6 @@ export function PaneSnapshot({
   page = false,
   zoom,
   hidden = false,
-  clear = TILE_TEXT.vertical,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
@@ -45,11 +44,6 @@ export function PaneSnapshot({
   zoom?: number;
   /** In a tile, whose Pane name speaks for it, TalkBack skips the text. */
   hidden?: boolean;
-  /**
-   * How far down from its top what lies over it reaches, as a tile's Close button: the state's
-   * text keeps that far from the top and, to stay in the middle, from the bottom.
-   */
-  clear?: number;
 }) {
   const fontSize = useTerminalFontSize();
   const scale = page ? 1 : (zoom ?? largestZoom(fontSize));
@@ -90,7 +84,12 @@ export function PaneSnapshot({
           horizontalAlignment="center"
           modifiers={[
             align("center"),
-            padding(TILE_TEXT.horizontal, clear, TILE_TEXT.horizontal, clear),
+            padding(
+              TILE_TEXT.horizontal,
+              TILE_TEXT.vertical,
+              TILE_TEXT.horizontal,
+              TILE_TEXT.vertical,
+            ),
           ]}
         >
           {state.map((line, index) => (

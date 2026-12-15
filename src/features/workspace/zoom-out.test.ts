@@ -15,27 +15,31 @@ const ways: PaneEnter[] = ["right", "down", "fade", "none"];
 const systems = ["ios", "android"] as const;
 
 describe("Zoom Out", () => {
-  it("zooms a Pane screen from its tile back into it the system's way", () => {
-    for (const os of systems) expect(zoomOutWay(undefined, os, true)).toBe("system");
+  it("zooms a Pane screen from its tile back into it the system's way on iOS", () => {
+    expect(zoomOutWay(undefined, "ios", true)).toBe("system");
   });
 
   // The system zooms back only into the tile it zoomed from. A link from outside the app has none.
-  it("shrinks a Pane screen a link from outside opened into its tile on iOS", () => {
-    expect(zoomOutWay(undefined, "ios", false)).toBe("shrink");
-    expect(paneTransition(undefined, "zoom", "ios").animation).toBe("none");
-    expect(zoomOutWay(undefined, "android", false)).toBe("system");
+  it("shrinks a Pane screen a link from outside opened into its tile", () => {
+    for (const os of systems) {
+      expect(zoomOutWay(undefined, os, false)).toBe("shrink");
+      expect(paneTransition(undefined, "zoom", os).animation).toBe("none");
+    }
+  });
+
+  // Android has no zoom of the system's: a picture of the page shrinks into the tile's card.
+  it("shrinks every Pane screen into its tile on Android", () => {
+    for (const enter of [undefined, ...ways]) {
+      for (const fromTile of [true, false]) {
+        expect(zoomOutWay(enter, "android", fromTile)).toBe("shrink");
+      }
+    }
   });
 
   it.each(ways)("never goes back the way a Pane screen came in %s", (enter) => {
-    for (const fromTile of [true, false]) {
-      expect(zoomOutWay(enter, "ios", fromTile)).toBe("shrink");
-      expect(zoomOutWay(enter, "android", fromTile)).toBe("back");
-    }
-    // On iOS the picture shrinks as the screen goes at once; Android goes back as from a tile.
-    expect(paneTransition(enter, "zoom", "ios").animation).toBe("none");
-    expect(paneTransition(enter, "zoom", "android").animation).toBe(
-      paneTransition(undefined, undefined, "android").animation,
-    );
+    for (const fromTile of [true, false]) expect(zoomOutWay(enter, "ios", fromTile)).toBe("shrink");
+    // The picture shrinks as the screen goes at once.
+    for (const os of systems) expect(paneTransition(enter, "zoom", os).animation).toBe("none");
   });
 
   // A split creates by direction wherever it starts, and its screen gets only that push, with no
@@ -97,6 +101,23 @@ describe("a Pane screen shrinking into its tile", () => {
     expect(frame.picture.y + 100 * frame.picture.scale).toBeCloseTo(120);
     // The part that lands on the tile is the tile's size, `scale` times larger.
     expect(300 * frame.picture.scale).toBeCloseTo(200);
+  });
+
+  it("takes no room for a shell the tile has none of", () => {
+    for (const at of [0, 0.5, 1]) {
+      expect(shrinkFrame(shape, at).shell).toMatchObject({ top: 0, side: 0 });
+    }
+  });
+
+  // A tile that is a card: the page lands in the well under its bar, inside its inset.
+  it("forms a card's shell around the page as it lands", () => {
+    const card = { ...shape, shell: { bar: 40, inset: 4 } };
+    expect(shrinkFrame(card, 0).shell).toMatchObject({ top: 0, side: 0 });
+    expect(shrinkFrame(card, 0.5).shell).toMatchObject({ top: 20, side: 2 });
+    const landed = shrinkFrame(card, 1);
+    expect(landed.shell).toEqual({ top: 40, side: 4, radius: TILE_CORNER - 4 });
+    // The clip is the whole card, as without a shell.
+    expect(landed.clip).toEqual(shape.tile);
   });
 });
 

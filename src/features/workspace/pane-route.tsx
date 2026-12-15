@@ -163,9 +163,7 @@ export default function PaneRoute() {
     reduced.current = reducedNow;
   }, [reducedNow]);
   const zoomOut = () => {
-    if (way === "system") pop();
-    if (way === "back") popAs("zoom");
-    if (way !== "shrink") return;
+    if (way === "system") return pop();
     // With Reduce Motion nothing shrinks or travels: the screen fades out over the canvas, as it
     // faded in.
     if (reduced.current) {
@@ -183,9 +181,13 @@ export default function PaneRoute() {
       );
     // On iOS the swipe's own view takes the screen away, as a swipe let go does, and reports it
     // as one: the same move from the same place, with nothing to wait for. A screen it cannot
-    // hold leaves over the stage's picture instead.
+    // hold leaves over the stage's picture instead, as every screen does on Android.
     const view = swipe.current;
-    if (view === null || typeof view.leave !== "function") return staged();
+    if (view === null || typeof view.leave !== "function") {
+      // The card this screen grew out of may cover the canvas still, and goes before it shows.
+      dropGrownCover();
+      return staged();
+    }
     const leave = () =>
       view.leave().then((took) => (took ? session.paneMoved() : staged()), staged);
     // The card this screen grew out of may cover the canvas still, and goes a frame before it.
@@ -250,6 +252,15 @@ export default function PaneRoute() {
       ends();
     };
   }, [navigation, grows, rises]);
+  // On Android a screen that comes in at once, over the card that grew into it, has no transition
+  // for the stack to report: it is in as it takes the focus, and drawn two frames on.
+  useEffect(() => {
+    if (process.env.EXPO_OS !== "android" || enter !== "none" || !focused) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(shownIn);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focused, enter]);
   const risen = useEffectEvent((progress: number) => {
     if (named.current) return;
     const { screens, named: over, only } = session;
@@ -332,7 +343,14 @@ export default function PaneRoute() {
         <CanvasScreen session={session} />
       ) : last === undefined ? null : (
         // Live only on top: the canvas or a Pane screen that takes its place claims the Pane then.
-        <PaneScreen session={session} pane={last} kept={lastRead} live={focused} keys={swipes} />
+        <PaneScreen
+          session={session}
+          pane={last}
+          kept={lastRead}
+          live={focused}
+          keys={swipes}
+          over={enter === "none"}
+        />
       )}
     </PaneSwipe>
   );

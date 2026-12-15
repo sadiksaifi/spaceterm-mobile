@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, it, jest } from "@jest/globals";
 import { act, render } from "@testing-library/react-native";
-import { useEffect, type ReactNode, type Ref } from "react";
+import { useEffect, useLayoutEffect, type ReactNode, type Ref } from "react";
 import { View } from "react-native";
 
 import type { StillSourceRef } from "@/modules/still";
 
-import { useCanvasShown, useContentSlide, useSliding, type ContentSlide } from "./content-slide";
+import {
+  useCanvasShown,
+  useContentSlide,
+  useSliding,
+  useTileDrawn,
+  useZoomTarget,
+  type ContentSlide,
+  type ViewHandle,
+} from "./content-slide";
 import { ContentSlideProvider, SlideStage } from "./slide-stage";
 
 // The native side's part, in order: a picture shows, the content changes, the picture goes. Each
@@ -62,11 +70,19 @@ jest.mock("@/modules/still", () => {
 });
 // What the stage uses of Reanimated, with values held in place. The slide ends when the test says.
 jest.mock("react-native-reanimated", () => {
-  const { useRef } = jest.requireActual<typeof import("react")>("react");
+  const { useImperativeHandle, useRef } = jest.requireActual<typeof import("react")>("react");
   const { View: MockView } = jest.requireActual<typeof import("react-native")>("react-native");
   return {
     __esModule: true,
-    default: { View: MockView },
+    default: {
+      // The content measures itself as the whole stage.
+      View: function MockAnimatedView({ ref, ...props }: { ref?: Ref<object> }) {
+        useImperativeHandle(ref, () => ({
+          measureInWindow: (done: (...place: number[]) => void) => done(0, 0, 400, 800),
+        }));
+        return <MockView {...props} />;
+      },
+    },
     Easing: {
       inOut: () => "from rest",
       out: () => "to rest",
@@ -583,6 +599,71 @@ describe("a zoom out's word that its picture moves", () => {
 
     await act(async () => move("left", () => {}));
     expect(moved).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a zoom out into a tile", () => {
+  /** A tile's view, measured where the canvas shows it. */
+  const tileView = () =>
+    ({
+      measureInWindow: (done: (...place: number[]) => void) => done(8, 80, 224, 300),
+    }) as unknown as ViewHandle;
+  /** A tile of the Pane, which says it shows as it mounts, as a tile on Android does. */
+  function Tile({ view }: { view: ViewHandle }) {
+    const target = useZoomTarget("p1", { anchor: { x: 0, y: 100 }, scale: 1.5 });
+    const drawn = useTileDrawn("p1");
+    useLayoutEffect(() => target(view) ?? undefined);
+    useLayoutEffect(() => {
+      drawn(true);
+      return () => drawn(false);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    return null;
+  }
+  const stage = (tiles: ReactNode) => (
+    <ContentSlideProvider>
+      <Probe />
+      {tiles}
+      <SlideStage>
+        <View />
+      </SlideStage>
+    </ContentSlideProvider>
+  );
+  const shrinks = async () => {
+    await act(async () =>
+      shown.slide!.zoomOut("p1", { anchor: { x: 0, y: 100 }, scale: 1 }, () => {}),
+    );
+    await runNative();
+    await canvasShows();
+    await runNative();
+    await frames();
+  };
+
+  it("shrinks as the canvas says it shows, with no wait", async () => {
+    const view = await render(stage(<Tile view={tileView()} />));
+    await act(async () => {
+      view.getByTestId("stage").props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+      });
+    });
+    await shrinks();
+    expect(mockMotions).toBe(1);
+  });
+
+  // A Pane screen shows the canvas for a commit as it comes in, with a tile of its own.
+  it("shrinks into its tile though a second tile of the Pane came and went", async () => {
+    const first = <Tile key="first" view={tileView()} />;
+    const view = await render(stage(first));
+    await act(async () => {
+      view.getByTestId("stage").props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+      });
+    });
+    await view.rerender(stage([first, <Tile key="second" view={tileView()} />]));
+    // The second tile goes, and the first draws again, as its Pane's screen comes on top.
+    await view.rerender(stage([first]));
+    await shrinks();
+    expect(mockMotions).toBe(1);
   });
 });
 

@@ -49,6 +49,15 @@ export default function CanvasRoute() {
       ends();
     };
   }, [navigation, canvasShown]);
+  // On Android a Pane screen that zooms out leaves at once, with no transition for the stack to
+  // report: the canvas is back as it takes the focus, and drawn two frames on.
+  useEffect(() => {
+    if (process.env.EXPO_OS !== "android" || !focused) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(canvasShown);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focused, canvasShown]);
 
   const pane = ahead ?? (focused || session.zoomed?.id !== held?.id ? null : held);
   if (pane !== null) return <PaneScreen session={session} pane={pane} />;

@@ -45,17 +45,4 @@ describe("an ended Pane's tile on Android", () => {
     expect(screen.getByText(/^Terminal Session ended$/i).props.overflow).toBeUndefined();
     expect(screen.getByText(/^End All Sessions ended this Pane/).props.overflow).toBe("ellipsis");
   });
-
-  it("keeps the state clear of what lies over the tile's top, and in the middle", async () => {
-    await render(
-      <PaneSnapshot
-        screen={noScreen("ended", { kind: "end-all-sessions" })}
-        terminal={terminal}
-        hidden
-        clear={38}
-      />,
-    );
-    const [, top, , bottom] = screen.getByTestId("state").props.padding as number[];
-    expect([top, bottom]).toEqual([38, 38]);
-  });
 });

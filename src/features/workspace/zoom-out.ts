@@ -15,16 +15,16 @@ type Os = "ios" | "android";
  * however the screen came in. `enter` is `undefined` for a screen a link opened: a tile's, which
  * zooms it from the tile, `fromTile`, or one from outside the app.
  * - `system`: the system zooms it back into the tile it came from.
- * - `shrink`: on iOS any other way in leaves the system no tile to zoom back into, so a picture
- *   of the page shrinks into it as the screen goes at once.
- * - `back`: Android goes back as from a screen that came from its tile.
+ * - `shrink`: any other way in leaves the system no tile to zoom back into, so a picture of the
+ *   page shrinks into the tile's card as the screen goes at once. Android has no zoom of the
+ *   system's, so there every Pane screen leaves this way.
  */
 export function zoomOutWay(
   enter: PaneEnter | undefined,
   os: Os,
   fromTile: boolean,
-): "system" | "shrink" | "back" {
-  if (os === "android") return enter === undefined ? "system" : "back";
+): "system" | "shrink" {
+  if (os === "android") return "shrink";
   return enter === undefined && fromTile ? "system" : "shrink";
 }
 
@@ -33,7 +33,7 @@ export function zoomOutWay(
  * a screen that shows it already, or at once. One that comes in faded or at once shows what the
  * canvas under it showed, so on Android the canvas stays drawn under it: shown again, a screen
  * the system had put away draws a few frames late. Zooming out, it never goes the way it came in
- * backward. On iOS the stack's own gestures are off for it, however it came in: its swipe back
+ * backward: it goes at once, under what zooms out in its place. On iOS the stack's own gestures are off for it, however it came in: its swipe back
  * would take the screen away by the animation it came in with, and expo-router blocks the zoom's
  * own gestures for a screen whose gestures are off. The one gesture that takes it away is the
  * swipe right from the left edge, which the app takes itself and zooms out by: see `EDGE_SWIPE`.
@@ -46,9 +46,7 @@ export function paneTransition(
   const over = enter === "fade" || enter === "none";
   const animation =
     leaving === "zoom"
-      ? os === "android"
-        ? "default"
-        : "none"
+      ? "none"
       : leaving === "none"
         ? "none"
         : leaving === "fade" || enter === "fade"
@@ -99,8 +97,11 @@ export const ZOOM_SPRING = { stiffness: 625, damping: 50, mass: 1, overshootClam
 
 /** How dark the canvas is under a Pane screen as its zoom out starts, as the system draws it. */
 export const SHRINK_DIM = 0.26;
-/** The page's corners as the zoom out starts: about the screen's own. */
-const START_RADIUS = 55;
+/**
+ * The page's corners as the zoom out starts: about the screen's own on iOS, where the page fills
+ * the screen. Android's page lies under its top app bar, with square corners.
+ */
+const START_RADIUS = process.env.EXPO_OS === "android" ? 0 : 55;
 /** A tile's corners: its shell's, which its snapshot's sit inside. */
 export const TILE_CORNER = 20;
 
@@ -113,13 +114,28 @@ export const TILE_CORNER = 20;
  * so the stage fills the clip with the page's background under the picture.
  */
 export function shrinkFrame(
-  shape: { size: Size; tile: Rect; anchor: { x: number; y: number }; scale: number },
+  shape: {
+    size: Size;
+    tile: Rect;
+    anchor: { x: number; y: number };
+    scale: number;
+    shell?: { bar: number; inset: number };
+  },
   progress: number,
-): { clip: Rect; radius: number; picture: { x: number; y: number; scale: number } } {
+): {
+  clip: Rect;
+  radius: number;
+  picture: { x: number; y: number; scale: number };
+  /** The room the card's shell takes inside the clip, around the page: none without a shell. */
+  shell: { top: number; side: number; radius: number };
+} {
   "worklet";
   const { size, tile, anchor } = shape;
   const mix = (from: number, to: number) => from + (to - from) * progress;
   const scale = mix(1, 1 / shape.scale);
+  const radius = mix(START_RADIUS, TILE_CORNER);
+  // The shell forms around the page as it lands: its bar over it, and its inset on the other sides.
+  const side = (shape.shell?.inset ?? 0) * progress;
   return {
     clip: {
       x: mix(0, tile.x),
@@ -127,7 +143,8 @@ export function shrinkFrame(
       width: mix(size.width, tile.width),
       height: mix(size.height, tile.height),
     },
-    radius: mix(START_RADIUS, TILE_CORNER),
+    radius,
+    shell: { top: (shape.shell?.bar ?? 0) * progress, side, radius: Math.max(0, radius - side) },
     // The anchor, the top-left corner of the part that lands on the tile, moves to the tile's.
     picture: {
       x: mix(anchor.x, tile.x) - anchor.x * scale,

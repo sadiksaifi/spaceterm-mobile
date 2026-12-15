@@ -214,7 +214,9 @@ const mockCell = { width: 7.8, height: 19 };
 jest.mock("./terminal", () => ({
   useTerminalColors: () => ({ background: "#fff" }),
   useTerminalFontSize: () => 13,
-  usePageCell: () => mockCell,
+  // A hook, as the real one is: a tile that called it on some renders only would break.
+  usePageCell: () =>
+    jest.requireActual<typeof import("react")>("react").useMemo(() => mockCell, []),
 }));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
@@ -277,7 +279,6 @@ jest.mock("react-native-reanimated", () => {
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
     useAnimatedReaction: () => {},
-    useReducedMotion: () => false,
     withTiming: (to: number) => to,
     withSpring: (to: number) => to,
   };
@@ -436,6 +437,22 @@ it("opens a tile's Pane when VoiceOver activates the tile, wherever the tile is"
   ]);
   expect(mockLinkPressed).not.toHaveBeenCalled();
   expect(mockNewPane).not.toHaveBeenCalled();
+});
+
+// The tile draws at the size it opened at while its Pane's screen is over it, and again after.
+it("keeps drawing a tile whose Pane's screen opened over it", async () => {
+  await renderCanvas(() => ({ a1: live, a2: live }));
+  await fireEvent(screen.getByRole("button", { name: "a2" }), "accessibilityTap");
+  await act(async () => jest.runOnlyPendingTimers());
+
+  const shows = { zooms: false, slides: false, out: "stage" as const, leave: () => {} };
+  await act(async () => shown.session?.onShow({ id: "a2", pane: pane("a2"), ...shows }));
+  expect(shown.session?.zoomed?.id).toBe("a2");
+  expect(screen.getAllByRole("button", { name: "a2" })).toHaveLength(1);
+
+  await act(async () => shown.session?.onShow(null));
+  await act(async () => jest.advanceTimersByTime(1000));
+  expect(screen.getAllByRole("button", { name: "a2" })).toHaveLength(1);
 });
 
 it("splits a tile's Pane when VoiceOver activates the tile while a split waits", async () => {

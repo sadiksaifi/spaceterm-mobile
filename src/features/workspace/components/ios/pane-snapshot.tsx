@@ -55,7 +55,6 @@ export function PaneSnapshot({
   );
   if (screen === undefined) return part;
   const size = text.size * scale;
-  const native = (zoom ?? paneTextScale(fontSize)) / scale;
   const { colors } = screen;
   // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
   // started has neither.
@@ -94,12 +93,13 @@ export function PaneSnapshot({
       screenColors={colors}
       colors={terminal}
       fontSize={fontSize}
-      scale={native}
-      // On the page a full-width first row colors up to the header; in a tile, all its room.
+      scale={(zoom ?? paneTextScale(fontSize)) / scale}
+      // On the page a full-width first row colors up to the header; in a tile, which has a
+      // `zoom` of its own, all the room above it.
       inset={{
         top: text.vertical * scale,
         left: text.horizontal * scale,
-        lead: native === 1 ? PAGE_TEXT_GAP : undefined,
+        lead: zoom === undefined ? PAGE_TEXT_GAP : undefined,
       }}
       modifiers={[hidden ? accessibilityHidden() : accessibilityLabel(screenText(screen))]}
     />

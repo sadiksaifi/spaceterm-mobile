@@ -10,9 +10,16 @@ import type { Pane } from "@/shared/machines/model";
 let growing: Pane | null = null;
 const listeners = new Set<() => void>();
 
-export function setGrowingPane(pane: Pane | null) {
+export function setGrowingPane(pane: Pane) {
   if (growing === pane) return;
   growing = pane;
+  listeners.forEach((each) => each());
+}
+
+/** `pane`'s card grows no more: it is there, or it gave way. A card that began since stays. */
+export function clearGrowingPane(pane: Pane) {
+  if (growing !== pane) return;
+  growing = null;
   listeners.forEach((each) => each());
 }
 

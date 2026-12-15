@@ -590,7 +590,9 @@ class EdgeSwipeView: ExpoView, UIGestureRecognizerDelegate {
         return
       }
     }
-    let fresh = ready.flatMap { CACurrentMediaTime() - $0.at < 1 ? $0.image : nil }
+    // The picture a touch at the edge took is for the swipe it became: a screen that leaves with
+    // no finger on it is pictured as it shows now.
+    let fresh = still == nil ? ready.flatMap { CACurrentMediaTime() - $0.at < 1 ? $0.image : nil } : nil
     ready = nil
     guard let image = fresh ?? Self.picture(of: self) else { return }
     let moved = still == nil ? pan.translation(in: self) : .zero

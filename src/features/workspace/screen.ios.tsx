@@ -40,7 +40,6 @@ import {
 import Animated, {
   useAnimatedReaction,
   useAnimatedStyle,
-  useReducedMotion,
   useSharedValue,
   withSpring,
 } from "react-native-reanimated";
@@ -55,8 +54,9 @@ import { LiveTerminal } from "./components/ios/live-terminal";
 import { PaneSnapshot } from "./components/ios/pane-snapshot";
 import { useHeldWhile, useTileDrawn, useZoomTarget } from "./content-slide";
 import { BarInset, closePaneAction, HeaderInset } from "./frame-model";
-import { setGrownCover, setGrowingPane } from "./growing-pane";
+import { clearGrowingPane, setGrownCover, setGrowingPane } from "./growing-pane";
 import { PANE_NAME_FONT, SHELL } from "./pane-name.ios";
+import { useReduceMotion } from "./reduce-motion";
 import type ScreenContract from "./screen";
 import type { WorkspaceSession } from "./session";
 import { cardZoom, pageCorner, paneTextScale, TILE_TEXT, type SnapshotText } from "./snapshot";
@@ -97,6 +97,10 @@ export default function CanvasScreen({
   const router = useRouter();
   const stage = useRef<ComponentRef<typeof View>>(null);
   const [growing, setGrowing] = useState<Growing | null>(null);
+  // The card on the canvas now, and the one whose Pane's screen has opened: a card opens its
+  // screen once, and not at all once it has given way.
+  const shown = useRef<Growing | null>(null);
+  const pushed = useRef<Growing | null>(null);
   // The card that grew goes a few frames after its Pane's screen is in, which has drawn by then:
   // one that is only on top has not, the first after a launch least of all. Nothing that happens
   // meanwhile puts that off: a Zoom Out or a swipe within those frames takes the card away at
@@ -105,15 +109,18 @@ export default function CanvasScreen({
   const drawn = growing !== null && session.settled === growing.pane.id;
   useEffect(() => {
     if (growing === null) return;
-    const drop = () => {
-      setGrowing((now) => (now === growing ? null : now));
-      setGrowingPane(null);
-    };
+    const drop = () => setGrowing((now) => (now === growing ? null : now));
+    shown.current = growing;
+    // The header names the Pane as its card starts to grow.
+    setGrowingPane(growing.pane);
     setGrownCover(drop);
     const timer = setTimeout(drop, GROWS_FOR);
+    // The card goes with the canvas too, and the header names its Pane no more.
     return () => {
       clearTimeout(timer);
+      shown.current = null;
       setGrownCover(null);
+      clearGrowingPane(growing.pane);
     };
   }, [growing]);
   useEffect(() => {
@@ -124,22 +131,39 @@ export default function CanvasScreen({
   // The Workspace names the Pane itself once its screen is on top.
   const named = growing !== null && session.named?.id === growing.pane.id;
   useEffect(() => {
-    if (named) setGrowingPane(null);
-  }, [named]);
-  const covers = growing !== null && !(there && session.swiping);
-  const reduced = useReducedMotion();
+    if (named && growing !== null) clearGrowingPane(growing.pane);
+  }, [named, growing]);
+  // A card gives way as the person moves on: its Pane closes, or another Tab is picked, before
+  // its screen is on top, or a swipe takes that screen away while the card is still under it.
+  const listed = growing !== null && tab !== null && lists(tab, growing.pane);
+  const swiped = there && session.swiping !== null;
+  const gone = growing !== null && ((!there && !listed) || swiped);
+  if (gone) setGrowing(null);
+  const covers = growing !== null && !gone;
+  const reduced = useReduceMotion();
   const grow = ({ card, ...next }: Opening) => {
     if (growing !== null) return;
+    OPENED_AT.set(next.pane.id, next.zoom);
     const page = placeOf(stage.current);
     // With Reduce Motion the Pane's screen fades in over the canvas, and nothing grows. Nor does
     // a card with no place in the window, which VoiceOver may open all the same.
     if (reduced || card === null || page === null) {
       return router.push(session.paneHref(next.pane, "fade"));
     }
-    // The header names the Pane as its card starts to grow.
+    // The header names the Pane from this tap on, and until the card is gone: see the effect.
     setGrowingPane(next.pane);
     setGrowing({ ...next, card: { ...card, x: card.x - page.x, y: card.y - page.y }, page });
   };
+  // The zoom a card opened at stands while its Pane is listed, and no longer.
+  const { view } = session;
+  useEffect(() => {
+    if (view.kind !== "tabs") return;
+    for (const id of OPENED_AT.keys()) {
+      if (!view.workspace.tabs.some((each) => each.panes.some((pane) => pane.id === id))) {
+        OPENED_AT.delete(id);
+      }
+    }
+  }, [view]);
   if (tab === null) return <View style={styles.fill} />;
   if (only !== null) {
     // As a Pane screen draws it, lined up with the live terminal over it.
@@ -206,6 +230,8 @@ export default function CanvasScreen({
           growing={growing}
           session={session}
           onGrown={() => {
+            if (shown.current !== growing || pushed.current === growing) return;
+            pushed.current = growing;
             // The Pane's screen opens under the card, which is there.
             router.push(session.paneHref(growing.pane, "none"));
           }}
@@ -213,6 +239,11 @@ export default function CanvasScreen({
       )}
     </View>
   );
+}
+
+/** Whether `tab` lists `pane` still. */
+function lists(tab: { panes: readonly Pane[] }, pane: Pane): boolean {
+  return tab.panes.some((each) => each.id === pane.id);
 }
 
 /** The Pane whose screen is on top, then, after it zooms out, until the zoom has ended. */
@@ -341,10 +372,9 @@ function Tile({
   useEffect(() => {
     if (!zooming) OPENED_AT.delete(pane.id);
   }, [zooming, pane.id]);
+  const cell = usePageCell(fontSize);
   const zoom = useHeldWhile(
-    zooming && opened !== undefined
-      ? opened
-      : cardZoom(size, shown, usePageCell(fontSize), fontSize),
+    zooming && opened !== undefined ? opened : cardZoom(size, shown, cell, fontSize),
     zooming || session.swiping,
     shown !== undefined && shown.sourceColumns > 0 && shown.sourceRows > 0,
   );
@@ -394,7 +424,6 @@ function Tile({
   // Registered after every commit, and again as a hidden canvas shows, which detaches refs.
   useLayoutEffect(() => target(view.current) ?? undefined);
   const open = () => {
-    OPENED_AT.set(pane.id, zoom);
     onGrow({
       pane,
       card: placeOf(view.current),
@@ -549,8 +578,8 @@ function placeOf(view: ComponentRef<typeof View> | null) {
 }
 
 /**
- * The zoom each Pane's card opened at, until its screen is back on the card. Kept apart from the
- * canvas, which may be drawn anew under the Pane's screen meanwhile.
+ * The zoom each Pane's card opened at, until its screen is back on the card or its Pane is gone.
+ * Kept apart from the canvas, which may be drawn anew under the Pane's screen meanwhile.
  */
 const OPENED_AT = new Map<string, number>();
 
@@ -637,7 +666,12 @@ function GrowOverlay({
     return { transform: [{ translateX: to.x }, { translateY: to.y }, { scale: to.scale }] };
   });
   return (
-    <View pointerEvents="none" style={StyleSheet.absoluteFill} accessibilityElementsHidden>
+    // It takes the touches on the canvas under it, whose tiles are not where the card shows.
+    <View
+      style={StyleSheet.absoluteFill}
+      onStartShouldSetResponder={() => true}
+      accessibilityElementsHidden
+    >
       <Animated.View style={[StyleSheet.absoluteFill, styles.shade, shade]} />
       <Animated.View style={[styles.ground, { backgroundColor: colors.groupedRow }, shell]}>
         {/* The name in the bar, under the well, which covers it as the bar goes. */}

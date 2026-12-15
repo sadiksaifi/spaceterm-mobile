@@ -18,6 +18,7 @@ import { BarInset, HeaderInset } from "./frame-model";
 import { dropGrownCover } from "./growing-pane";
 import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
+import { useReduceMotion } from "./reduce-motion";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
 import { pageCorner, paneTextScale, textBottom, TILE_TEXT } from "./snapshot";
@@ -155,10 +156,18 @@ export default function PaneRoute() {
     opensFromTile(route),
   );
   const swipe = useRef<EdgeSwipeRef>(null);
+  const reduced = useReduceMotion();
   const zoomOut = () => {
     if (way === "system") pop();
     if (way === "back") popAs("zoom");
     if (way !== "shrink") return;
+    // With Reduce Motion nothing shrinks or travels: the screen fades out over the canvas, as it
+    // faded in.
+    if (reduced) {
+      dropGrownCover();
+      session.paneMoved();
+      return popAs("fade");
+    }
     // The tile says how the page meets it, at the size it draws its text: this is for none.
     const staged = () =>
       slide.zoomOut(

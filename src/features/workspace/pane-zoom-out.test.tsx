@@ -172,7 +172,9 @@ const mockCell = { width: 7.8, height: 19 };
 jest.mock("./terminal", () => ({
   useTerminalColors: () => ({ background: "#fff" }),
   useTerminalFontSize: () => 13,
-  usePageCell: () => mockCell,
+  // A hook, as the real one is: a tile that called it on some renders only would break.
+  usePageCell: () =>
+    jest.requireActual<typeof import("react")>("react").useMemo(() => mockCell, []),
 }));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
@@ -235,7 +237,6 @@ jest.mock("react-native-reanimated", () => {
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
     useAnimatedReaction: () => {},
-    useReducedMotion: () => false,
     withTiming: (to: number) => to,
     withSpring: (to: number) => to,
   };

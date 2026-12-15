@@ -22,10 +22,28 @@ export type Size = { width: number; height: number };
 export type Rect = { x: number; y: number; width: number; height: number };
 
 /**
- * How a Pane screen's page meets its tile: the part of the page from `anchor`, its top-left corner,
- * `scale` times the tile's size, lands on the tile.
+ * The shell of a tile's card, where the stage draws it around a page that lands on the card: the
+ * bar over the page with the Pane's `name` and Close in it, and the inset on its other sides, in
+ * the shell's `color`.
  */
-export type TileFit = { anchor: { x: number; y: number }; scale: number };
+export type CardShell = {
+  bar: number;
+  inset: number;
+  color: string;
+  name: string;
+  /** The line height the name is set at, where the platform sets one. */
+  lineHeight?: number;
+  closable: boolean;
+  /** The colors of the name and of Close's glyph. */
+  ink: { name: string; close: string };
+};
+
+/**
+ * How a Pane screen's page meets its tile: the part of the page from `anchor`, its top-left corner,
+ * `scale` times the tile's size, lands on the tile. With a `shell`, the tile is a card whose shell
+ * the stage draws around the page as it lands.
+ */
+export type TileFit = { anchor: { x: number; y: number }; scale: number; shell?: CardShell };
 
 /** A tile a Pane screen zooms out into: its snapshot's view, and how the page meets it now. */
 export type ZoomTarget = { view: ViewHandle; fit: () => TileFit };
@@ -129,6 +147,8 @@ export type StageState = {
   /** The content, whose place on the screen a tile's place is measured from. */
   content: RefObject<ViewHandle | null>;
   slide: Slide | null;
+  /** Whether a picture covers the content before its move starts, which then takes no touch. */
+  covered: boolean;
   layers: readonly [LayerValues, LayerValues];
   /** The layer the content moves with. */
   active: SharedValue<Layer>;

@@ -12,8 +12,10 @@ import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 
 import { StillLayer, StillPicture, StillSource, type StillSourceRef } from "@/modules/still";
 
+import { MovingBar } from "./components/moving-bar";
 import {
   SlideContext,
+  type CardShell,
   type ContentSlide,
   type Layer,
   type LayerValues,
@@ -73,6 +75,15 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
   const size = useRef<Size | null>(null);
   const [tiles] = useState(() => new Map<string, ZoomTarget>());
   const [slide, setSlide] = useState<Slide | null>(null);
+  // A zoom out's picture covers the canvas before it moves, while the canvas is put under it: the
+  // content takes no touch meanwhile, as it takes none under a move.
+  const [covered, setCovered] = useState(false);
+  /** The zoom outs asked that have yet to move or give way: a later one holds as an earlier ends. */
+  const covering = useRef(0);
+  const cover = (by: 1 | -1) => {
+    covering.current += by;
+    setCovered(covering.current > 0);
+  };
   const layers = [useLayer(), useLayer()] as const;
   const active = useSharedValue<Layer>(0);
   /**
@@ -194,7 +205,10 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
    * later move is asked, which takes its own picture.
    */
   const shows = useRef(0);
-  const [drawn] = useState(() => new Map<string, { view: ViewHandle | undefined; tile: string }>());
+  // By Pane, each tile that says it shows, with the view it showed in: a Pane can have a second
+  // tile for a commit or two, on a canvas a Pane screen shows as it comes in, and that tile going
+  // takes nothing from the first.
+  const [drawn] = useState(() => new Map<string, Map<string, ViewHandle | undefined>>());
   const [told] = useState(() => new Set<() => void>());
   const tell = () => [...told].forEach((each) => each());
   const canvasShown = () => {
@@ -202,9 +216,11 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     tell();
   };
   const tileDrawn = (pane: string, tile: string, shown: boolean) => {
-    if (shown) drawn.set(pane, { view: tiles.get(pane)?.view, tile });
-    // A tile that took this one's place has said it shows already.
-    else if (drawn.get(pane)?.tile === tile) drawn.delete(pane);
+    const views = drawn.get(pane) ?? new Map<string, ViewHandle | undefined>();
+    if (shown) views.set(tile, tiles.get(pane)?.view);
+    else views.delete(tile);
+    if (views.size > 0) drawn.set(pane, views);
+    else drawn.delete(pane);
     tell();
   };
   /** A new move: its number, and what it calls once it has changed the content, or will not. */
@@ -353,7 +369,8 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
     new Promise<boolean>((done) => {
       const ready = () => {
         const tile = tiles.get(pane);
-        return came() && tile !== undefined && drawn.get(pane)?.view === tile.view;
+        if (!came() || tile === undefined) return false;
+        return [...(drawn.get(pane)?.values() ?? [])].includes(tile.view);
       };
       if (ready()) return done(true);
       const finish = (met: boolean) => {
@@ -454,6 +471,7 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
           settle(move);
         };
         onAgain(move);
+        cover(1);
         void atRest()
           .then(() => take(move))
           .then(async (taken) => {
@@ -487,13 +505,16 @@ export function ContentSlideProvider({ children }: { children: ReactNode }) {
               { kind: "shrink", size: taken.size, tile: target, fit: tile?.fit ?? fit },
               onMoved,
             );
-          });
+          })
+          // The move under way holds the touches from here, or the picture is no longer this one's.
+          .finally(() => cover(-1));
       },
     } satisfies ContentSlide,
     stage: {
       source,
       content,
       slide,
+      covered,
       layers,
       active,
       size,
@@ -577,7 +598,7 @@ function Stage({
   under: ColorValue;
   children: ReactNode;
 }) {
-  const { slide, layers, active, onStart, onEnd } = stage;
+  const { slide, covered, layers, active, onStart, onEnd } = stage;
   const header = use(HeaderInset);
   const [bounds, setBounds] = useState<Size>({ width: 0, height: 0 });
   useEffect(() => {
@@ -660,6 +681,7 @@ function Stage({
   const vertical =
     slide?.kind === "slide" && (slide.direction === "up" || slide.direction === "down");
   const top = vertical ? header : 0;
+  const hidden = covered || slide?.kind === "shrink";
   // The source takes the picture and shows it at once in a picture view inside it, over the
   // content, before the content changes. The picture stays where the move leaves it, out of
   // sight or faded, until it is cleared.
@@ -671,24 +693,46 @@ function Stage({
           <Animated.View
             ref={stage.content}
             style={[styles.fill, content]}
-            pointerEvents={slide ? "none" : "auto"}
+            pointerEvents={slide || covered ? "none" : "auto"}
+            // Nor does a screen reader reach a tile under a zoom out's picture.
+            accessibilityElementsHidden={hidden}
+            importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
           >
             {children}
           </Animated.View>
-          <Picture values={layers[0]} bounds={bounds} fill={page} />
-          <Picture values={layers[1]} bounds={bounds} fill={page} />
+          <Picture values={layers[0]} bounds={bounds} fill={page} card={cardOf(slide, 0)} />
+          <Picture values={layers[1]} bounds={bounds} fill={page} card={cardOf(slide, 1)} />
         </View>
       </View>
     </StillSource>
   );
 }
 
+/** The card whose shell the picture in `layer` lands in, as wide as its tile, if `slide` has one. */
+function cardOf(slide: Slide | null, layer: Layer): (CardShell & { width: number }) | null {
+  if (slide === null || slide.layer !== layer || slide.kind !== "shrink") return null;
+  const { tile, fit } = slide;
+  return tile === null || fit.shell === undefined ? null : { ...fit.shell, width: tile.width };
+}
+
 /**
  * One layer's picture, over the content: whole, sliding away, or shrinking into a tile over the
  * dimmed canvas. A shrinking picture can be smaller than the part that shows, which is `fill`,
- * the page's own background, behind it.
+ * the page's own background, behind it. A tile that is a `card` has its shell drawn around the
+ * picture as it lands: the bar with the Pane's name and Close over it and the inset on its other
+ * sides, from the first frame.
  */
-function Picture({ values, bounds, fill }: { values: LayerValues; bounds: Size; fill: string }) {
+function Picture({
+  values,
+  bounds,
+  fill,
+  card,
+}: {
+  values: LayerValues;
+  bounds: Size;
+  fill: string;
+  card: (CardShell & { width: number }) | null;
+}) {
   const { offset, progress, fade, shape } = values;
   const dim = useAnimatedStyle(() => ({
     opacity: shape.value === null ? 0 : SHRINK_DIM * (1 - progress.value),
@@ -714,9 +758,34 @@ function Picture({ values, bounds, fill }: { values: LayerValues; bounds: Size; 
       bottom: height - rect.y - rect.height,
       borderRadius: radius,
       opacity: fade.value,
+      backgroundColor: shape.value.shell?.color ?? fill,
+    };
+  });
+  // Where the page shows inside the clip: all of it, or what a card's shell leaves.
+  const well = useAnimatedStyle(() => {
+    if (shape.value === null || shape.value.shell === undefined) {
+      return {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+        borderRadius: 0,
+        backgroundColor: "transparent",
+      };
+    }
+    const { shell } = shrinkFrame(shape.value, progress.value);
+    return {
+      left: shell.side,
+      top: shell.top,
+      right: shell.side,
+      bottom: shell.side,
+      borderRadius: shell.radius,
       backgroundColor: fill,
     };
   });
+  const formed = useAnimatedStyle(() => ({
+    opacity: shape.value === null ? 0 : progress.value,
+  }));
   const picture = useAnimatedStyle(() => {
     if (shape.value === null) {
       return {
@@ -727,14 +796,14 @@ function Picture({ values, bounds, fill }: { values: LayerValues; bounds: Size; 
         ],
       };
     }
-    const { clip: rect, picture: place } = shrinkFrame(shape.value, progress.value);
+    const { clip: rect, picture: place, shell } = shrinkFrame(shape.value, progress.value);
     const { width, height } = shape.value.size;
     // A scale is about the view's center: the shift puts its top-left corner at `place`.
     const shift = (1 - place.scale) / 2;
     return {
       transform: [
-        { translateX: place.x - rect.x - shift * width },
-        { translateY: place.y - rect.y - shift * height },
+        { translateX: place.x - rect.x - shell.side - shift * width },
+        { translateY: place.y - rect.y - shell.top - shift * height },
         { scale: place.scale },
       ],
     };
@@ -745,9 +814,31 @@ function Picture({ values, bounds, fill }: { values: LayerValues; bounds: Size; 
   return (
     <StillLayer style={StyleSheet.absoluteFill} pointerEvents="none" collapsable={false}>
       <Animated.View style={[StyleSheet.absoluteFill, styles.dim, dim]} pointerEvents="none" />
-      <Animated.View style={[styles.clip, clip]} pointerEvents="none">
-        <Animated.View style={[styles.picture, bounds, picture]}>
-          <StillPicture style={styles.fill} />
+      {/* Android fades a view's parts one by one unless told to fade it whole: the picture holds
+          the canvas under the page it shows, which would show through the page as it fades. */}
+      <Animated.View
+        style={[styles.clip, clip]}
+        pointerEvents="none"
+        needsOffscreenAlphaCompositing
+      >
+        {/* The name in the bar, under the page, which uncovers it as the bar forms. */}
+        {card !== null && (
+          <Animated.View style={[styles.bar, { width: card.width }, formed]}>
+            <MovingBar
+              name={card.name}
+              bar={card.bar}
+              lineHeight={card.lineHeight}
+              closable={card.closable}
+              ink={card.ink}
+            />
+          </Animated.View>
+        )}
+        <Animated.View style={[styles.clip, well]}>
+          {/* Drawn once into a texture on Android, which scales that: text drawn again at every
+              size on the way costs the frames of the move. */}
+          <Animated.View style={[styles.picture, bounds, picture]} renderToHardwareTextureAndroid>
+            <StillPicture style={styles.fill} />
+          </Animated.View>
         </Animated.View>
       </Animated.View>
     </StillLayer>
@@ -763,4 +854,5 @@ const styles = StyleSheet.create({
   clip: { position: "absolute", overflow: "hidden" },
   above: { position: "absolute", left: 0, right: 0, top: 0 },
   picture: { position: "absolute", left: 0, top: 0 },
+  bar: { position: "absolute", left: 0, top: 0 },
 });

@@ -11,7 +11,6 @@ import { hiddenFromAccessibility } from "@/modules/compose-modifiers";
 import { TerminalSnapshot } from "@/modules/terminal/jetpack-compose";
 import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
-import { useColors } from "@/shared/theme/colors";
 
 import {
   PAGE_TEXT_GAP,
@@ -37,7 +36,6 @@ export function PaneSnapshot({
   page = false,
   zoom,
   hidden = false,
-  clear = TILE_TEXT.vertical,
 }: {
   screen: PaneScreen | undefined;
   terminal: TerminalColors;
@@ -46,15 +44,8 @@ export function PaneSnapshot({
   zoom?: number;
   /** In a tile, whose Pane name speaks for it, TalkBack skips the text. */
   hidden?: boolean;
-  /**
-   * How far down from its top what lies over it reaches, as a tile's Close button: the state's
-   * text keeps that far from the top and, to stay in the middle, from the bottom.
-   */
-  clear?: number;
 }) {
   const fontSize = useTerminalFontSize();
-  // The top app bar's, which the lines fade into above the grid.
-  const { background: header } = useColors();
   const scale = page ? 1 : (zoom ?? largestZoom(fontSize));
   const rows = screen?.rows ?? [];
   // A live Session's screen, with no rows as one cleared, has its colors; a Session ended or not
@@ -82,7 +73,6 @@ export function PaneSnapshot({
               ? { top: PAGE_TEXT_GAP, left: PAGE_TEXT_SIDE }
               : { top: TILE_TEXT.vertical, left: TILE_TEXT.horizontal }
           }
-          fade={page && typeof header === "string" ? header : undefined}
           modifiers={[
             fillMaxSize(),
             ...(hidden ? [] : [semantics({ contentDescription: screenText(screen) })]),
@@ -94,7 +84,12 @@ export function PaneSnapshot({
           horizontalAlignment="center"
           modifiers={[
             align("center"),
-            padding(TILE_TEXT.horizontal, clear, TILE_TEXT.horizontal, clear),
+            padding(
+              TILE_TEXT.horizontal,
+              TILE_TEXT.vertical,
+              TILE_TEXT.horizontal,
+              TILE_TEXT.vertical,
+            ),
           ]}
         >
           {state.map((line, index) => (

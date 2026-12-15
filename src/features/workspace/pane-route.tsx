@@ -11,12 +11,14 @@ import { useWindowDimensions } from "react-native";
 import { useTransitionProgress } from "react-native-screens";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 
-import type { EdgeSwipeEvent } from "@/modules/edge-swipe";
+import type { EdgeSwipeEvent, EdgeSwipeRef } from "@/modules/edge-swipe";
 
 import { useContentSlide, useSliding } from "./content-slide";
 import { BarInset, HeaderInset } from "./frame-model";
+import { dropGrownCover } from "./growing-pane";
 import PaneScreen from "./pane-screen";
 import PaneSwipe from "./pane-swipe";
+import { useReduceMotion } from "./reduce-motion";
 import CanvasScreen from "./screen";
 import { useWorkspace, type PaneEnter } from "./session";
 import { pageCorner, paneTextScale, textBottom, TILE_TEXT } from "./snapshot";
@@ -153,17 +155,44 @@ export default function PaneRoute() {
     process.env.EXPO_OS === "android" ? "android" : "ios",
     opensFromTile(route),
   );
+  const swipe = useRef<EdgeSwipeRef>(null);
+  // As it is when the screen is told to leave, some renders after it reported itself.
+  const reduced = useRef(false);
+  const reducedNow = useReduceMotion();
+  useEffect(() => {
+    reduced.current = reducedNow;
+  }, [reducedNow]);
   const zoomOut = () => {
-    if (way === "system") pop();
-    if (way === "back") popAs("zoom");
-    if (way !== "shrink") return;
+    if (way === "system") return pop();
+    // With Reduce Motion nothing shrinks or travels: the screen fades out over the canvas, as it
+    // faded in.
+    if (reduced.current) {
+      dropGrownCover();
+      session.paneMoved();
+      return popAs("fade");
+    }
     // The tile says how the page meets it, at the size it draws its text: this is for none.
-    slide.zoomOut(
-      paneId,
-      { anchor: onPage.corner(header, onPage.screen), scale: onPage.screen },
-      (covered) => popAs(covered ? "zoom" : "fade"),
-      session.paneMoved,
-    );
+    const staged = () =>
+      slide.zoomOut(
+        paneId,
+        { anchor: onPage.corner(header, onPage.screen), scale: onPage.screen },
+        (covered) => popAs(covered ? "zoom" : "fade"),
+        session.paneMoved,
+      );
+    // On iOS the swipe's own view takes the screen away, as a swipe let go does, and reports it
+    // as one: the same move from the same place, with nothing to wait for. A screen it cannot
+    // hold leaves over the stage's picture instead, as every screen does on Android.
+    const view = swipe.current;
+    if (view === null || typeof view.leave !== "function") {
+      // The card this screen grew out of may cover the canvas still, and goes before it shows.
+      dropGrownCover();
+      return staged();
+    }
+    const leave = () =>
+      view.leave().then((took) => (took ? session.paneMoved() : staged()), staged);
+    // The card this screen grew out of may cover the canvas still, and goes a frame before it.
+    if (dropGrownCover()) requestAnimationFrame(leave);
+    else void leave();
   };
   const leave = (animated: boolean) => {
     if (animated) return zoomOut();
@@ -223,6 +252,15 @@ export default function PaneRoute() {
       ends();
     };
   }, [navigation, grows, rises]);
+  // On Android a screen that comes in at once, over the card that grew into it, has no transition
+  // for the stack to report: it is in as it takes the focus, and drawn two frames on.
+  useEffect(() => {
+    if (process.env.EXPO_OS !== "android" || enter !== "none" || !focused) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(shownIn);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focused, enter]);
   const risen = useEffectEvent((progress: number) => {
     if (named.current) return;
     const { screens, named: over, only } = session;
@@ -298,14 +336,21 @@ export default function PaneRoute() {
   // a swipe under way ends as the screen stops taking one.
   const swipes = focused && !leaving && view.kind === "tabs" && !closed && !isSliding;
   return (
-    <PaneSwipe pane={paneId} edge={swipes ? EDGE_SWIPE : null} onSwipe={onSwipe}>
+    <PaneSwipe ref={swipe} pane={paneId} edge={swipes ? EDGE_SWIPE : null} onSwipe={onSwipe}>
       {leaving && zoomed !== null ? (
         <PaneScreen session={session} pane={zoomed} />
       ) : leaving ? (
         <CanvasScreen session={session} />
       ) : last === undefined ? null : (
         // Live only on top: the canvas or a Pane screen that takes its place claims the Pane then.
-        <PaneScreen session={session} pane={last} kept={lastRead} live={focused} keys={swipes} />
+        <PaneScreen
+          session={session}
+          pane={last}
+          kept={lastRead}
+          live={focused}
+          keys={swipes}
+          over={enter === "none"}
+        />
       )}
     </PaneSwipe>
   );

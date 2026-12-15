@@ -33,6 +33,7 @@ import type { Control } from "@/features/home/actions";
 import { RowAlertsView } from "@/features/home/components/android/row-alerts";
 import { Unreachable } from "@/features/home/components/android/states/unreachable";
 import type { RowFailure } from "@/features/home/row-alerts";
+import type { Pane } from "@/shared/machines/model";
 import { text as homeText } from "@/features/home/text";
 import { heading } from "@/modules/compose-modifiers";
 import { PillBar } from "@/modules/pill-bar/jetpack-compose";
@@ -53,9 +54,11 @@ import {
   type HeaderText,
   type TerminalControls,
 } from "./frame-model";
+import { cancelGrowth, useGrowingPane } from "./growing-pane";
 import { useLiveTerminals } from "./live-terminal-state";
 import { useWorkspace, type WorkspaceSession } from "./session";
 import { SlideStage } from "./slide-stage";
+import { useTerminalColors } from "./terminal";
 import { failureText, text } from "./text";
 import type { TabFailure } from "./use-tab-commands";
 
@@ -82,6 +85,10 @@ const COVER_KEPT = 300;
 export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const session = useWorkspace();
   const { commands, alerts, row, picking } = session;
+  // A card growing into its Pane's screen is named as it starts, before its screen is there.
+  const growing = useGrowingPane();
+  const named = session.named ?? growing;
+  const terminalColors = useTerminalColors();
   const colors = useColors();
   const material = useMaterialColors();
   const insets = useSafeAreaInsets();
@@ -143,12 +150,17 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       <Stack.Screen options={{ headerShown: false }} />
       <View style={{ height: insets.top + TOP_BAR_HEIGHT }}>
         <ScreenHost>
-          <Header session={session} header={headerText(session)} terminal={terminal} />
+          <Header
+            session={session}
+            named={named}
+            header={headerText({ ...session, named })}
+            terminal={terminal}
+          />
         </ScreenHost>
       </View>
       <View style={styles.fill}>
         {/* Under the Machine's state, the routes take no touch and are hidden from TalkBack. */}
-        <SlideStage>
+        <SlideStage page={terminalColors.background}>
           <View
             style={styles.fill}
             pointerEvents={covered ? "none" : "auto"}
@@ -234,10 +246,13 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
 
 function Header({
   session,
+  named,
   header,
   terminal,
 }: {
   session: WorkspaceSession;
+  /** The Pane the header names: the one zoomed into, or the one whose card is growing. */
+  named: Pane | null;
   header: HeaderText;
   /**
    * The live terminal on the whole page, whose Paste and Find the More menu offers. The bar turns
@@ -245,7 +260,7 @@ function Header({
    */
   terminal: TerminalControls | null;
 }) {
-  const { picking, named } = session;
+  const { picking } = session;
   const colors = useColors();
   const material = useMaterialColors();
   if (terminal?.finding)
@@ -259,7 +274,10 @@ function Header({
         <IconButton
           onClick={
             named !== null
-              ? session.zoomOut
+              ? // A card still growing has no screen to zoom out of yet: it goes back to its tile.
+                session.named === null
+                ? () => void cancelGrowth()
+                : session.zoomOut
               : picking !== null
                 ? () => session.pickSplit(null)
                 : session.onBack

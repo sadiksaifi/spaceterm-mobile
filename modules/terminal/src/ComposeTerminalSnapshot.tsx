@@ -23,8 +23,6 @@ export type TerminalSnapshotProps = PrimitiveBaseProps & {
   scale: number;
   /** Where the first row and column start, in the snapshot's density-independent pixels. */
   inset: { top: number; left: number };
-  /** On the page, the top app bar's color, which the gap above the rows fades from as the live terminal's does. */
-  fade?: string;
 };
 
 const NativeTerminalSnapshot = requireNativeView<TerminalSnapshotProps>(

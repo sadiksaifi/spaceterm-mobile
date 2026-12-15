@@ -50,8 +50,6 @@ export function LiveTerminal({
   onClosePane: (() => void) | undefined;
 }) {
   const colors = useTerminalColors();
-  // The top app bar's, which the lines fade into above the grid.
-  const { background: header } = useColors();
   const { fontSize, privacy } = usePreferences();
   const bottom = use(BarInset);
   const top = use(HeaderInset);
@@ -94,7 +92,6 @@ export function LiveTerminal({
             bottom,
             lead: PAGE_TEXT_GAP,
           }}
-          headerColor={typeof header === "string" ? header : undefined}
           active={active && cover.shown === null}
           keyboardLabel={copy.showKeyboard}
           cursorLabel={copy.cursor}

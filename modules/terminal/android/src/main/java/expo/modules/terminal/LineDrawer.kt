@@ -75,8 +75,21 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
    */
   fun drawBackgrounds(line: TerminalLine, canvas: Canvas, images: ((ImageLayer) -> Unit)? = null) {
     images?.invoke(ImageLayer.BELOW_BACKGROUND)
-    // A program's full-width row colors the margins beside it too, out to the screen's sides, so
-    // it looks edge to edge. Any other line keeps its margins.
+    drawFills(line, canvas)
+    // Find's matches stay in their cells.
+    for (found in line.found) {
+      fill.color = argb(found.color)
+      canvas.drawRect(span(found.start.toInt(), found.len.toInt(), rect), fill)
+    }
+  }
+
+  /**
+   * The line's backgrounds alone, `height` tall. A program's full-width row colors the margins
+   * beside it too, out to the screen's sides, so it looks edge to edge. Any other line keeps its
+   * margins. The first line of all, when it is such a row, is drawn this way again over the room
+   * above it, up to the top app bar.
+   */
+  fun drawFills(line: TerminalLine, canvas: Canvas) {
     for (background in line.backgrounds) {
       val start = background.start.toInt()
       val length = background.len.toInt()
@@ -85,11 +98,6 @@ class LineDrawer(val metrics: CellMetrics, val symbols: TerminalSymbols) {
       if (line.edgeToEdge && start + length >= columns) rect.right = max(rect.right, right)
       fill.color = argb(background.color)
       canvas.drawRect(rect, fill)
-    }
-    // Find's matches stay in their cells.
-    for (found in line.found) {
-      fill.color = argb(found.color)
-      canvas.drawRect(span(found.start.toInt(), found.len.toInt(), rect), fill)
     }
   }
 

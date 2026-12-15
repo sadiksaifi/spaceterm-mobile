@@ -23,7 +23,7 @@ export type TerminalSnapshotProps = CommonViewModifierProps & {
   /** How many times smaller than the page the snapshot draws: 1 on the page. */
   scale: number;
   /** Where the first row and column start, in the snapshot's points. */
-  inset: { top: number; left: number };
+  inset: { top: number; left: number; lead?: number };
 };
 
 const NativeTerminalSnapshot: ComponentType<TerminalSnapshotProps> = requireNativeView(

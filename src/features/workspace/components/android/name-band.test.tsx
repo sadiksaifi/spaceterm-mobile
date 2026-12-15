@@ -17,17 +17,17 @@ jest.mock("@/modules/text-metrics", () => ({
   addTextSizeListener: () => ({ remove: () => {} }),
 }));
 
-it("measures each name at the width it shows in, inside the tile's sides", async () => {
+it("measures each name at the width it shows in, between the shell's edge and Close", async () => {
   const Probe = ({ width }: { width: number }) => {
     usePaneNameBand([{ name: "logs", width }]);
     return null;
   };
   await render(<Probe width={370} />);
-  expect(mockAsked.at(-1)).toEqual([{ text: "logs", width: 362 }]);
+  expect(mockAsked.at(-1)).toEqual([{ text: "logs", width: 318 }]);
 
   // A tile of another width cuts the name elsewhere, which can take a line of another height.
   await act(async () => screen.rerender(<Probe width={200} />));
-  expect(mockAsked.at(-1)).toEqual([{ text: "logs", width: 192 }]);
+  expect(mockAsked.at(-1)).toEqual([{ text: "logs", width: 148 }]);
 });
 
 it("measures nothing again for the names it shows, however many, as the canvas and cards both ask", async () => {

@@ -10,6 +10,12 @@ import { CanvasView, type TileProps } from "./components/canvas-view";
 // iOS's, which Jest renders for unless asked.
 import { usePaneNameBand } from "./pane-name";
 
+/**
+ * The space iOS gives a name at the default text size: the 36-point bar over the snapshot, and the
+ * 4-point inset under it, as `SHELL` in `pane-name.ios.ts` sets them.
+ */
+const LABEL = 40;
+
 // The native module on iOS as the tests set it: the line of a name, iOS Subheadline at the default size
 // until a test changes the text size, each change a new revision. A name with a Burmese letter in
 // it takes Burmese's taller line. Every measure is kept in `mockMeasured`, and
@@ -164,25 +170,25 @@ it("tells its Tab as it mounts, the space for the names once laid out, and nothi
     nativeEvent: { layout: { x: 0, y: 0, width: 402, height: 874 } },
   });
   const [[canvas]] = told;
-  expect(told.slice(1)).toEqual([[canvas, { tab: "t", height: 36 }]]);
+  expect(told.slice(1)).toEqual([[canvas, { tab: "t", height: LABEL + 10 }]]);
 
   await act(async () => screen.unmount());
   expect(told.at(-1)).toEqual([canvas, null]);
 });
 
-it("leaves the name the 26 points under each tile it had at the default text size", async () => {
+it("gives each tile's name the room it has at the default text size", async () => {
   const { tiles } = await renderCanvas();
 
-  expect(bands(tiles)).toEqual([26, 26, 26, 26, 26]);
-  expect([...tiles.values()].map(({ tile }) => tile.height)).toEqual([230, 230, 230, 230, 230]);
+  expect(bands(tiles)).toEqual(Array(5).fill(LABEL));
+  expect([...tiles.values()].map(({ tile }) => tile.height)).toEqual(Array(5).fill(204 + LABEL));
 });
 
-it("makes room under each tile for a name at the largest text size, the snapshots kept", async () => {
+it("makes room on each tile for a name at the largest text size, the snapshots kept", async () => {
   // iOS Subheadline at Accessibility Extra Extra Extra Large.
   await act(async () => changeTextSize(50.12));
   const { tiles } = await renderCanvas();
 
-  expect(bands(tiles)).toEqual([59, 59, 59, 59, 59]);
+  expect(bands(tiles)).toEqual(Array(5).fill(LABEL + 33));
   expect(new Set([...tiles.values()].map(({ snapshotHeight }) => snapshotHeight))).toEqual(
     new Set([204]),
   );
@@ -194,9 +200,9 @@ it("moves the tiles apart as the text size changes while the canvas shows", asyn
 
   await act(async () => changeTextSize(25.06));
 
-  expect(bands(tiles)).toEqual([34, 34, 34, 34, 34]);
-  expect(tiles.get("b")!.tile.y).toBe(204 + 34 + 8);
-  expect(content()).toBe(before + 5 * (34 - 26));
+  expect(bands(tiles)).toEqual(Array(5).fill(LABEL + 8));
+  expect(tiles.get("b")!.tile.y).toBe(204 + LABEL + 8 + 8);
+  expect(content()).toBe(before + 5 * 8);
 });
 
 it("measures at the new text size when React Native hears of it before the module", async () => {
@@ -204,11 +210,11 @@ it("measures at the new text size when React Native hears of it before the modul
 
   // React Native's font scale comes first, while the module still measures the size before.
   await act(async () => setFontScale(1.353));
-  expect(bands(tiles)).toEqual([26, 26, 26, 26, 26]);
+  expect(bands(tiles)).toEqual(Array(5).fill(LABEL));
   // Then the module hears of the new size.
   await act(async () => changeTextSize(25.06));
 
-  expect(bands(tiles)).toEqual([34, 34, 34, 34, 34]);
+  expect(bands(tiles)).toEqual(Array(5).fill(LABEL + 8));
 });
 
 it("takes a change of the text size the module told of before anything listened", async () => {
@@ -220,14 +226,14 @@ it("takes a change of the text size the module told of before anything listened"
   };
   const { band } = await renderBand([{ name: "a", width: 370 }]);
 
-  expect(band().height).toBe(34);
+  expect(band().height).toBe(LABEL + 8);
 });
 
-it("makes room under every tile for the tallest name, one in a taller script among them", async () => {
+it("makes room on every tile for the tallest name, one in a taller script among them", async () => {
   const { tiles } = await renderCanvas({ tab: burmese });
 
   // Burmese's line is 27.3 points at the default size, 9.4 more than San Francisco's.
-  expect(bands(tiles)).toEqual([36, 36, 36, 36, 36]);
+  expect(bands(tiles)).toEqual(Array(5).fill(LABEL + 10));
 });
 
 it("measures only a name that changes, and every name again at a new text size", async () => {
@@ -242,11 +248,11 @@ it("measures only a name that changes, and every name again at a new text size",
     { name: BURMESE, width: 370 },
   ]);
   expect(mockMeasured).toEqual([[BURMESE]]);
-  expect(band().height).toBe(36);
+  expect(band().height).toBe(LABEL + 10);
 
   await act(async () => changeTextSize(25.06));
   expect(mockMeasured.at(-1)).toEqual(["a", BURMESE]);
-  expect(band().height).toBe(36);
+  expect(band().height).toBe(LABEL + 10);
 });
 
 it("keeps the lines of only so many names", async () => {
@@ -338,7 +344,7 @@ it("keeps the tile of the Pane on screen in view as the names above it take more
   await act(async () => changeTextSize(50.12));
 
   const after = tiles.get("e")!.tile;
-  expect(after.y).toBe(before + 4 * (59 - 26));
+  expect(after.y).toBe(before + 4 * 33);
   // The canvas scrolls at once to show all of the tile at its new place, 874 points high.
   const last = scrollTo.mock.lastCall?.[0] as { y: number; animated?: boolean } | undefined;
   expect(last?.animated).toBe(false);

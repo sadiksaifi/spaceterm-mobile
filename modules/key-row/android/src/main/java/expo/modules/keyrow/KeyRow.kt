@@ -64,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -177,6 +178,11 @@ private val DOCKED_SIDE = 16.dp
 private val DOCKED_BELOW = 16.dp
 /** Room over the row for the stick's well, which swells past it. */
 private val ABOVE = 12.dp
+/**
+ * How far over the keys the surface under a docked row reaches: less than the terminal keeps
+ * clear over the row, so the surface never covers the grid's last row.
+ */
+private val DOCKED_COVER = 8.dp
 
 /**
  * How far the top of the row's keys is from the top of the system keyboard, or of the navigation
@@ -232,7 +238,13 @@ internal fun KeyRow(actions: RowActions) {
   Row(
     Modifier
       .fillMaxWidth()
-      .then(if (imeVisible) Modifier else Modifier.background(colors.surface))
+      .then(
+        if (imeVisible) Modifier
+        else Modifier.drawBehind {
+          val top = (ABOVE - DOCKED_COVER).toPx()
+          drawRect(colors.surface, Offset(0f, top), Size(size.width, size.height - top))
+        }
+      )
       // A touch between the controls stops here rather than reaching what the row covers, as the
       // pill bar's tabs while it is docked over them.
       .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }

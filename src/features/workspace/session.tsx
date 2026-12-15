@@ -32,6 +32,7 @@ import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceActi
 import { namedTiles, previewRoom, type Size } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
+import { cancelGrowth, dropGrownCover } from "./growing-pane";
 import { killState, staleKill } from "./kill-state";
 import { splitOf } from "./layout";
 import { usePaneNameBand } from "./pane-name";
@@ -692,6 +693,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       slide.keep();
       return;
     }
+    // A card growing into its Pane's screen on iOS gives way to the Tab picked.
+    dropGrownCover();
     const order = commands.tabs.map((each) => each.id);
     slide.move(
       tabSlide(order, tab?.id ?? null, next.id),
@@ -822,15 +825,18 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // earliest before the ask has rendered, and takes the sheet away: the Workspace under it stays,
   // and the Pane screen in it. With no sheet asked for, Back zooms out of a Pane screen as Zoom
   // Out does. Where the Machine's state covers that screen, Back leaves the Workspace as the
-  // header's Back does, rather than pop the covered screen and its saved zoom. Anything else is
-  // left to the stack.
+  // header's Back does, rather than pop the covered screen and its saved zoom. Under a card that
+  // grows into a Pane's screen, Back answers as Zoom Out does there. Anything else is left to the
+  // stack.
   const back = useEffectEvent((): boolean => {
     if (!navigation.isFocused()) return false;
     if (sheetAsked.current) {
       closeWorkspaces();
       return true;
     }
-    if (showingNow.current == null) return false;
+    // A card still growing has no screen to zoom out of yet: it goes back to its tile, as Zoom
+    // Out sends it, and the Workspace stays.
+    if (showingNow.current == null) return cancelGrowth();
     if (connected) zoomOut();
     else navigation.goBack();
     return true;
@@ -941,7 +947,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     },
     switchTab,
     reselectTab: (id) => {
-      if (id === tab?.id) zoomOut();
+      if (id !== tab?.id) return;
+      // A card still growing goes back to its tile, as Zoom Out sends it.
+      if (showingNow.current == null && cancelGrowth()) return;
+      zoomOut();
     },
     zoomOut,
     paneHref,

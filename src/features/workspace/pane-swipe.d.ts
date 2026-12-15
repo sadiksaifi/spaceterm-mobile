@@ -1,6 +1,6 @@
-import type { JSX, ReactNode } from "react";
+import type { JSX, ReactNode, Ref } from "react";
 
-import type { EdgeSwipeEvent } from "@/modules/edge-swipe";
+import type { EdgeSwipeEvent, EdgeSwipeRef } from "@/modules/edge-swipe";
 
 /**
  * A Pane screen's content. On iOS it takes the swipe right that lands within `edge` points of the
@@ -13,5 +13,7 @@ export default function PaneSwipe(props: {
   pane: string;
   edge: number | null;
   onSwipe: (event: EdgeSwipeEvent) => void;
+  /** On iOS, takes the screen away as the swipe does, with no finger on it: see `EdgeSwipeRef`. */
+  ref?: Ref<EdgeSwipeRef>;
   children: ReactNode;
 }): JSX.Element;

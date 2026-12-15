@@ -37,11 +37,6 @@ final class TerminalView: ExpoView {
   var gap: CGFloat = 0 {
     didSet { if gap != oldValue { setNeedsLayout() } }
   }
-  /** Where the lines show whole from: they fade out above it, into the header. */
-  var fade: CGFloat {
-    get { canvas.fade }
-    set { canvas.fade = newValue }
-  }
   /** The room the bars leave, with `gap` around the grid: where the grid lies. */
   var inset = UIEdgeInsets.zero {
     didSet {
@@ -49,9 +44,25 @@ final class TerminalView: ExpoView {
       setNeedsLayout()
     }
   }
+  /**
+   * Whether a program has the whole screen, on the alternate screen. Its grid then runs from the
+   * header to `fullScreenGap` above the bar or the keyboard, with no `gap` above or below it:
+   * the program draws its own edges.
+   */
+  private var fullScreen = false {
+    didSet { if fullScreen != oldValue { setNeedsLayout() } }
+  }
+  /**
+   * How far above the bar or the keyboard a program with the whole screen ends, the same over
+   * both: the part of a row that is left over goes above the grid instead.
+   */
+  private static let fullScreenGap: CGFloat = 9
   /** What the header covers, which the upload of attached files shows just below. */
   var header: CGFloat = 0 {
-    didSet { if header != oldValue { uploadTop?.constant = header + Self.uploadGap } }
+    didSet {
+      canvas.header = header
+      if header != oldValue { uploadTop?.constant = header + Self.uploadGap }
+    }
   }
   var uploadText = UploadText() {
     didSet {
@@ -561,13 +572,27 @@ final class TerminalView: ExpoView {
     upload.widest = bounds.width * Self.uploadMaxShare
     // The grid fits above the keyboard, as it does above the bar.
     let keyboard = max(0, bounds.maxY - keyboardLayoutGuide.layoutFrame.minY)
+    let bar = inset.bottom - self.gap
+    let gap = fullScreen ? Self.fullScreenGap : self.gap
     var shown = inset
-    shown.bottom = max(inset.bottom, keyboard > 0 ? keyboard + gap : 0)
+    if fullScreen {
+      shown.top = header
+      shown.bottom = bar + gap
+    }
+    shown.bottom = max(shown.bottom, keyboard > 0 ? keyboard + gap : 0)
     // Find's bar takes the room above the bar or the keyboard, and the grid ends above it.
-    let bar = inset.bottom - gap
     findAboveBar?.constant = -(bar + Self.findGap)
     if !findBar.isHidden {
       shown.bottom = max(bar, keyboard) + Self.findGap + TerminalFindBar.height + gap
+    }
+    if fullScreen {
+      // Its last row ends the same way above the bar and the keyboard: the part of a row that is
+      // left over goes above the grid, under the header, on the screen's pixels.
+      let scale = window?.screen.scale ?? traitCollection.displayScale
+      let room = bounds.height - shown.top - shown.bottom
+      let rows = (room / canvas.rowHeight).rounded(.down)
+      let over = room - rows * canvas.rowHeight
+      if rows > 0, over > 0 { shown.top += (over * scale).rounded(.down) / scale }
     }
     let moved = shown.bottom != scroll.inset.bottom
     let match = canvas.screen?.find?.currentLines
@@ -769,6 +794,9 @@ final class TerminalView: ExpoView {
     // Output waiting to be read aloud from a claim that went is not read over its next, even
     // where no screen of the reconnect between them showed.
     if let claim = screen?.claim, claim != canvas.screen?.claim { dropAnnouncement() }
+    // A Session that ended has no screen, and its next shell starts on the grid a shell gets.
+    // One that reconnects keeps its last screen meanwhile, and its layout with it.
+    fullScreen = screen?.alternateScreen ?? false
     canvas.show(screen)
     selection.show(screen)
     scroll.show(screen)

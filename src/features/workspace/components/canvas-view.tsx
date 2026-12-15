@@ -69,7 +69,7 @@ let lastSize: Measured = { window: { width: 0, height: 0 }, viewport: { width: 0
 
 export type TileProps = {
   tile: Tile;
-  /** The snapshot's height: the tile's, less the space its name takes under it. */
+  /** The snapshot's height: the tile's, less the space its name takes above or under it. */
   snapshotHeight: number;
   /** The line height the name is set at, in sp, where the platform sets one: see `NameBand`. */
   nameLineHeight?: number;

@@ -25,6 +25,7 @@ import {
   LiveTerminals,
   moreMenu,
 } from "./frame-model";
+import { cancelGrowth, useGrowingPane } from "./growing-pane";
 import { useLiveTerminals } from "./live-terminal-state";
 import { useWorkspace } from "./session";
 import { SlideStage } from "./slide-stage";
@@ -52,13 +53,16 @@ const RAISE = 8;
  */
 export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const session = useWorkspace();
-  const { commands, alerts, row, named, picking } = session;
+  const { commands, alerts, row, picking } = session;
+  // A card growing into its Pane's screen is named as it starts, before its screen is there.
+  const growing = useGrowingPane();
+  const named = session.named ?? growing;
   const insets = useSafeAreaInsets();
   const colors = useColors();
   const terminal = useTerminalColors();
   const bottom = Math.max(insets.bottom - INTO_SAFE_AREA, MIN_BOTTOM);
   const connected = session.view.kind === "tabs";
-  const header = headerText(session);
+  const header = headerText({ ...session, named });
   const [terminals, register] = useLiveTerminals();
   const page = session.zoomed ?? session.only;
   const shown = page === null ? null : (terminals.get(page.id) ?? null);
@@ -98,7 +102,9 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
       <Stack.Screen
         options={{
           title: header.title,
-          headerBackVisible: named === null && !session.backHeld,
+          // Back shows under a swipe that holds the Pane's screen, as the canvas's header does
+          // under that screen: it takes no tap until the swipe lets go, as `backHeld` says.
+          headerBackVisible: named === null && (!session.backHeld || session.swiping),
           gestureEnabled: named === null && session.zoomed === null && !session.backHeld,
         }}
       />
@@ -109,7 +115,8 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
           <Stack.Toolbar.Button
             icon="arrow.down.right.and.arrow.up.left"
             accessibilityLabel={text.zoomOut}
-            onPress={session.zoomOut}
+            // A card still growing has no screen to zoom out of yet: it goes back to its tile.
+            onPress={session.named === null ? () => void cancelGrowth() : session.zoomOut}
           />
         </Stack.Toolbar>
       )}

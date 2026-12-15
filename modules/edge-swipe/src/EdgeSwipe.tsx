@@ -1,5 +1,12 @@
 import { requireNativeView } from "expo";
+import type { Ref } from "react";
 import type { ColorValue, ViewProps } from "react-native";
+
+/**
+ * What an `EdgeSwipe` does when asked: `leave` takes its screen away as a swipe let go far enough
+ * does, from where it is, and says whether it could. `onSwipe` reports it as that swipe.
+ */
+export type EdgeSwipeRef = { leave: () => Promise<boolean> };
 
 /**
  * A swipe as the view reports it. `start`: the view holds its screen, whose picture follows the
@@ -26,13 +33,30 @@ export const EdgeSwipe = requireNativeView<
     scale?: number;
     fill?: ColorValue;
     onSwipe?: (event: { nativeEvent: EdgeSwipeEvent }) => void;
+    ref?: Ref<EdgeSwipeRef>;
   }
 >("SpaceTermEdgeSwipe", "EdgeSwipeView");
 
 /**
  * Its children, as the view a screen swiped away by an `EdgeSwipe` with this `name` lands on. Its
  * `anchor` and `scale`, when given, say how the screen lands on it, over the `EdgeSwipe`'s own.
+ * With a `bar`, a `shellInset` and a `shell` color, the view is a card with a shell: the screen comes
+ * out of its place in a shell of its own, with `title` in a bar that tall over it, the inset
+ * around its other sides, and corners of `corner`, and lands whole on the view.
  */
 export const EdgeSwipeTarget = requireNativeView<
-  ViewProps & { name: string; anchor?: { x: number; y: number }; scale?: number }
+  ViewProps & {
+    name: string;
+    anchor?: { x: number; y: number };
+    scale?: number;
+    bar?: number;
+    /** Not `inset`: React Native reads a prop of that name as the view's own layout offset. */
+    shellInset?: number;
+    corner?: number;
+    shell?: ColorValue;
+    title?: string;
+    /** The line the card draws around what lands on it, and whether Close's glyph ends its bar. */
+    ring?: ColorValue;
+    close?: boolean;
+  }
 >("SpaceTermEdgeSwipe", "EdgeSwipeTargetView");

@@ -35,6 +35,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 import uniffi.spaceterm_mobile.ClipboardAccess
@@ -97,11 +98,16 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
       placeUpload()
     }
 
-  /** The top app bar's color, as `0xRRGGBB`, which the lines fade into above the grid. */
-  var headerColor: Int
-    get() = canvas.fadeColor
+  /**
+   * Whether a program has the whole screen, on the alternate screen. Its grid then runs from the
+   * top app bar to `FULL_SCREEN_GAP` above the bar or the key row, with no gap of ours above or
+   * below it: the program draws its own edges.
+   */
+  private var fullScreen = false
     set(value) {
-      canvas.fadeColor = value
+      if (value == field) return
+      field = value
+      placeGrid()
     }
 
   /** What programs may do with the clipboard, as the person set it. */
@@ -436,14 +442,23 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     val keyboard = rowTop?.let { max(0, origin + height - it) } ?: 0
     // On whole pixels, so the rows and their text lie on the screen's pixels.
     val pixels = { dp: Double -> (dp * density).roundToInt().toFloat() }
-    val gap = pixels(inset.vertical)
+    val gap = pixels(if (fullScreen) FULL_SCREEN_GAP else inset.vertical)
     val bottom = (pixels(inset.bottom) + gap).coerceAtLeast(if (keyboard > 0) keyboard + gap else 0f)
+    var top = pixels(if (fullScreen) inset.top else inset.top + inset.lead)
+    if (fullScreen) {
+      // Its last row ends the same way above the bar and the key row: the part of a row that is
+      // left over goes above the grid, under the top app bar.
+      val room = height - top - bottom
+      val rows = floor(room / canvas.rowHeight + ROW_FITS)
+      val over = room - rows * canvas.rowHeight
+      if (rows > 0 && over > 0) top += floor(over)
+    }
     val moved = bottom != canvas.inset.bottom
     val match = canvas.screen?.find?.currentLines
     val matchShown = match?.let { scroll.shows(it.first, it.last) } ?: false
     canvas.inset = Edges(
       left = pixels(inset.horizontal),
-      top = pixels(inset.top + inset.lead),
+      top = top,
       right = pixels(inset.horizontal),
       bottom = bottom
     )
@@ -826,6 +841,9 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
     canvas.show(screen)
     scroll.show(screen)
     selection.show(screen)
+    // A Session that ended has no screen, and its next shell starts on the grid a shell gets.
+    // One that reconnects keeps its last screen meanwhile, and its layout with it.
+    fullScreen = screen?.alternateScreen ?: false
     swipe.takes = screen?.place?.swipes == Swipes.PROGRAM
     touch.takesPointer = screen?.mouseTracking == true
     selection.programTaps = touch.takesPointer
@@ -960,6 +978,15 @@ class TerminalView(context: Context, appContext: AppContext) : ExpoView(context,
 
 /** The space between the top app bar and the upload of attached files, in dp. */
 private const val UPLOAD_GAP = 8
+
+/**
+ * How far above the bar or the key row a program with the whole screen ends, in dp, the same over
+ * both: the part of a row that is left over goes above the grid instead.
+ */
+private const val FULL_SCREEN_GAP = 9.0
+
+/** A hair over, so a row that fits exactly still counts despite rounding, as the scroll's does. */
+private const val ROW_FITS = 0.001f
 /** The room under the top app bar the upload's capsule may take at its tallest, in dp. */
 private const val UPLOAD_ROOM = 160
 

@@ -9,13 +9,16 @@ import { splitOf, type Split } from "./layout";
  */
 export const CANVAS = {
   gap: 8,
-  minWidth: 200,
+  minWidth: 224,
   /** A tile's least height at the default text size, its name included. */
   minHeight: 230,
   /** The space the name takes under the snapshot at the default text size, the gap above it too. */
   label: 26,
-  /** The space between the canvas and the screen's left edge, and its right one at rest. */
-  side: 16,
+  /**
+   * The space between the canvas and the screen's left edge, and its right one at rest: the gap
+   * between tiles, which is also the space under the header.
+   */
+  side: 8,
 } as const;
 
 export type Size = { width: number; height: number };
@@ -30,6 +33,7 @@ export type CanvasLayout = Size & { tiles: readonly Tile[] };
 /**
  * The space under every tile for its name: `height` in all, the gap above the name included, and
  * the line height every name is set at for it, in sp, where the platform sets one: `lineHeight`.
+ * The name may sit under the snapshot or above it, as the platform draws its tiles.
  */
 export type NameBand = { height: number; lineHeight?: number };
 
@@ -40,14 +44,19 @@ const SAME = 1 / 1000;
  * The space a tile's name takes under its snapshot, where `lines` measure the names on their tiles
  * in their text style at the system's text size, and `standard` is the style's line at the
  * system's default size. A name keeps its one line at every text size and in every script, so the
- * space grows and shrinks with the tallest line, and keeps the room around it that `CANVAS.label`
- * has at the default size. Every name is set at the tallest line's height, so each draws inside
- * its line. It has no greatest size: the canvas moves its tiles apart instead. Every tile has the
- * same space, so the tiles line up.
+ * space grows and shrinks with the tallest line, and keeps the room around it that `label` has at
+ * the default size: `CANVAS.label`, or the platform's own where its name takes more room. Every
+ * name is set at the tallest line's height, so each draws inside its line. It has no greatest
+ * size: the canvas moves its tiles apart instead. Every tile has the same space, so the tiles
+ * line up.
  */
-export function nameBand(standard: number, lines: readonly TitleLine[]): NameBand {
+export function nameBand(
+  standard: number,
+  lines: readonly TitleLine[],
+  label: number = CANVAS.label,
+): NameBand {
   const reach = lines.length === 0 ? standard : Math.max(...lines.map(({ height }) => height));
-  const height = CANVAS.label + Math.ceil(reach - standard - SAME);
+  const height = label + Math.ceil(reach - standard - SAME);
   const set = lines.flatMap(({ lineHeight }) => (lineHeight === undefined ? [] : [lineHeight]));
   return set.length === 0 ? { height } : { height, lineHeight: Math.max(...set) };
 }

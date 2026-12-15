@@ -61,8 +61,9 @@ final class TerminalScroll: NSObject, UIScrollViewDelegate {
     view.alwaysBounceVertical = true
     view.contentInsetAdjustmentBehavior = .never
     view.backgroundColor = .clear
-    // The canvas fades the lines into the header itself, ending at its edge.
-    view.topEdgeEffect.isHidden = true
+    // The header's controls float on the system's hard edge: a surface with a line under it, which
+    // the lines blur behind and which ends at the header, so the grid's first line stays whole.
+    view.topEdgeEffect.style = .hard
     // Touches go to the views under it; its pan takes them on the terminal itself.
     view.isUserInteractionEnabled = false
   }

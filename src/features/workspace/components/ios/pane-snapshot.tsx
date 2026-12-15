@@ -14,6 +14,7 @@ import type { PaneScreen } from "@/shared/machines/model";
 import type { TerminalColors } from "@/shared/preferences/model";
 
 import {
+  PAGE_TEXT_GAP,
   paneTextScale,
   STATE_TEXT,
   stateColor,
@@ -93,7 +94,13 @@ export function PaneSnapshot({
       colors={terminal}
       fontSize={fontSize}
       scale={(zoom ?? paneTextScale(fontSize)) / scale}
-      inset={{ top: text.vertical * scale, left: text.horizontal * scale }}
+      // On the page a full-width first row colors up to the header; in a tile, which has a
+      // `zoom` of its own, all the room above it.
+      inset={{
+        top: text.vertical * scale,
+        left: text.horizontal * scale,
+        lead: zoom === undefined ? PAGE_TEXT_GAP : undefined,
+      }}
       modifiers={[hidden ? accessibilityHidden() : accessibilityLabel(screenText(screen))]}
     />
   );

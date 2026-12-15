@@ -144,14 +144,21 @@ jest.mock("@expo/ui/swift-ui", () => {
     }, [appear, disappear]);
     return children ?? null;
   }
-  return { Button: passing, Image: () => null, Text: () => null, ZStack: MockZStack };
+  return {
+    Button: passing,
+    HStack: passing,
+    Image: () => null,
+    Text: () => null,
+    VStack: passing,
+    ZStack: MockZStack,
+  };
 });
 jest.mock(
   "@expo/ui/swift-ui/modifiers",
   () =>
     new Proxy(
       {
-        shapes: { circle: () => ({}) },
+        shapes: { circle: () => ({}), rectangle: () => ({}), roundedRectangle: () => ({}) },
         onAppear: (handler: () => void) => ({ onAppear: handler }),
         onDisappear: (handler: () => void) => ({ onDisappear: handler }),
       } as Record<string, unknown>,
@@ -165,7 +172,9 @@ const mockCell = { width: 7.8, height: 19 };
 jest.mock("./terminal", () => ({
   useTerminalColors: () => ({ background: "#fff" }),
   useTerminalFontSize: () => 13,
-  usePageCell: () => mockCell,
+  // A hook, as the real one is: a tile that called it on some renders only would break.
+  usePageCell: () =>
+    jest.requireActual<typeof import("react")>("react").useMemo(() => mockCell, []),
 }));
 jest.mock("expo-sqlite/kv-store", () => ({
   __esModule: true,
@@ -227,6 +236,7 @@ jest.mock("react-native-reanimated", () => {
     cancelAnimation: () => {},
     useSharedValue: (value: unknown) => useRef({ value }).current,
     useAnimatedStyle: () => ({}),
+    useAnimatedReaction: () => {},
     withTiming: (to: number) => to,
     withSpring: (to: number) => to,
   };

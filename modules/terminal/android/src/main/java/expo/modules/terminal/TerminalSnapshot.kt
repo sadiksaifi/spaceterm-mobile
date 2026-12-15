@@ -2,7 +2,6 @@ package expo.modules.terminal
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Paint
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -39,7 +38,6 @@ data class TerminalSnapshotProps(
   val fontSize: Double = 13.0,
   val scale: Double = 1.0,
   val inset: SnapshotInset = SnapshotInset(),
-  val fade: String? = null,
   val modifiers: ModifierList = emptyList()
 ) : ComposeProps
 
@@ -99,7 +97,6 @@ private class SnapshotDrawing(context: Context) {
   private val faces = CellMetrics.Faces.load(context.assets)
   private val symbols = TerminalSymbols(density)
   private var drawer: LineDrawer? = null
-  private val fadePaint = Paint()
 
   fun draw(drawn: DrawnScreen, props: TerminalSnapshotProps, width: Float, canvas: Canvas) {
     val lines = drawn.lines
@@ -130,6 +127,13 @@ private class SnapshotDrawing(context: Context) {
     // any can be comes of the text and the scale alone, and the lines under the text stay where
     // they are as the screen's rows come and go.
     drawer.room = floor(rowHeight / scale + 0.001f) * scale
+    // As the live terminal: a full-width first row colors the room above it too.
+    val first = lines.firstOrNull()?.takeIf { it.edgeToEdge }
+    val lead = rowTop(0)
+    if (first != null && lead > 0f) {
+      drawer.height = lead
+      drawer.drawFills(first, canvas)
+    }
     // Every row's backgrounds, then every row's text, so a glyph that reaches past a short row
     // keeps its ink over the next row's background.
     for (foreground in listOf(false, true)) {
@@ -153,11 +157,6 @@ private class SnapshotDrawing(context: Context) {
       }
     }
     canvas.restore()
-    // The live terminal's fade into the top app bar, above its grid.
-    val fade = props.fade ?: return
-    val end = top / scale
-    fadePaint.shader = fade(rgb(fade).toInt(), 0f, end)
-    canvas.drawRect(0f, 0f, width, end, fadePaint)
   }
 }
 

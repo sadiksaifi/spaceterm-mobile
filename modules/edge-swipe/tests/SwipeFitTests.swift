@@ -72,3 +72,12 @@ private let own = SwipeFit(anchor: CGPoint(x: 8, y: 8), scale: 1.86)
   #expect(SwipeFit(anchor: card.anchor, scale: nil, or: own) == SwipeFit(anchor: card.anchor, scale: 1.86))
   #expect(SwipeFit(anchor: card.anchor, scale: 1.25, or: own) == card)
 }
+
+@Test func aShellsWellIsThePageWithNoShellAndTheCardsSnapshotWithAWholeOne() {
+  let shell = SwipeShell(bar: 36, inset: 4, corner: 20)
+  let size = CGSize(width: 224, height: 300)
+  #expect(shell.well(in: size, formed: 0) == CGRect(origin: .zero, size: size))
+  #expect(shell.well(in: size, formed: 1) == CGRect(x: 4, y: 36, width: 216, height: 260))
+  // A shell with more bar than card leaves no well, and never a negative one.
+  #expect(shell.well(in: CGSize(width: 6, height: 30), formed: 1).size == .zero)
+}

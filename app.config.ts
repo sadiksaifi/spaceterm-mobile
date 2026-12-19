@@ -72,10 +72,10 @@ const app = ({ config }: ConfigContext): ExpoConfig => ({
       {
         image: "./assets/brand/splash/light.png",
         imageWidth: 200,
-        backgroundColor: "#FBFCFF",
+        backgroundColor: "#FFFFFF",
         dark: {
           image: "./assets/brand/splash/dark.png",
-          backgroundColor: "#06070F",
+          backgroundColor: "#0A0A0B",
         },
       },
     ],

@@ -2,7 +2,7 @@ import CoreGraphics
 
 /// How a swiped page meets the tile it lands on: the point of the page that lands on the tile's
 /// top-left corner, and how many times smaller the tile draws the page's text. It and `SwipeHold`
-/// use no UIKit, so `pnpm test:swift` checks them on the Mac.
+/// use no UIKit, so `mise run test:swift` checks them on the Mac.
 struct SwipeFit: Equatable {
   var anchor: CGPoint
   var scale: CGFloat

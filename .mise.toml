@@ -12,6 +12,14 @@ ruby = "4.0.9"
 rust = { version = "1.98.1", profile = "minimal", targets = "aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-linux-android" }
 "cargo:cargo-ndk" = "4.1.2"
 
+[tasks."test:swift"]
+description = "Run every local module's Swift tests on a Mac"
+run = '''
+for manifest in modules/*/Package.swift; do
+  swift test --package-path "${manifest%/*}"
+done
+'''
+
 [hooks]
 postinstall = { task = "mcp:setup" }
 

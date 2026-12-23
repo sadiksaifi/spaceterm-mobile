@@ -42,8 +42,9 @@ modules/                            # Local Expo modules with native code
 
 - mise owns tool versions and tasks; `package.json` owns dependencies and scripts. Inspect rather than duplicate. List tasks via `pnpm run` or `mise task list --local` first; run commands directly only if no pnpm script or mise task wraps them.
 - Install Expo/RN packages with `pnpm expo install <package>` and dev tools with `pnpm add -D <package>`.
-- Use `*.test.ts` for Vitest and `*.test.tsx` for Jest (`jest-expo`). Swift that needs no UIKit can have Swift Testing tests in its module's SwiftPM package, which `pnpm test:swift` runs on a Mac. Diagnose dependency/configuration issues with `pnpm dlx expo-doctor`.
-- Before declaring a task done, run `pnpm fmt:check`, `pnpm lint`, `pnpm typecheck`, and `pnpm test`.
+- Use `*.test.ts` for Vitest and `*.test.tsx` for Jest (`jest-expo`).
+- Keep native tests in their module and run them through mise tasks.
+- Diagnose dependency/configuration issues with `pnpm dlx expo-doctor`.
 
 ## Expo APIs
 

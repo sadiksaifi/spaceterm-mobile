@@ -27,28 +27,19 @@ import uniffi.spaceterm_mobile.JoinState
 import uniffi.spaceterm_mobile.Machines
 import uniffi.spaceterm_mobile.MachinesException
 import uniffi.spaceterm_mobile.PairedMachine
-import uniffi.spaceterm_mobile.NewWorktreeBranch
 import uniffi.spaceterm_mobile.PanePreview
 import uniffi.spaceterm_mobile.PaneScreen
 import uniffi.spaceterm_mobile.PaneSide
 import uniffi.spaceterm_mobile.PaneSummary
-import uniffi.spaceterm_mobile.GroupSummary
-import uniffi.spaceterm_mobile.MissingDirectory
 import uniffi.spaceterm_mobile.PreviewRead
 import uniffi.spaceterm_mobile.SessionEnded
 import uniffi.spaceterm_mobile.PreviewTarget
-import uniffi.spaceterm_mobile.PreviewWindows
 import uniffi.spaceterm_mobile.RunColor
 import uniffi.spaceterm_mobile.RunUnderline
 import uniffi.spaceterm_mobile.ScreenColors
 import uniffi.spaceterm_mobile.ScreenRun
 import uniffi.spaceterm_mobile.TabSummary
 import uniffi.spaceterm_mobile.WorkspaceSummary
-import uniffi.spaceterm_mobile.WorktreeCreation
-import uniffi.spaceterm_mobile.WorktreeRemoval
-import uniffi.spaceterm_mobile.WorktreeRemovalCheck
-import uniffi.spaceterm_mobile.WorktreeRemovalFailure
-import uniffi.spaceterm_mobile.WorktreeSummary
 
 class LibspacetermModule : Module() {
   private val changesLock = Any()
@@ -181,81 +172,14 @@ class LibspacetermModule : Module() {
       withContext(Dispatchers.IO) { machines().close(machineId, workspaceId, tabId, paneId, seen, asked) }
     }
 
-    // `null` from a Machine that reads no previews.
     AsyncFunction("panePreviewWindows") Coroutine { machineId: String, targets: List<PreviewAsk>, columns: Int, rows: Int ->
       withContext(Dispatchers.IO) {
-        val read = machines().panePreviewWindows(
+        machines().panePreviewWindows(
           machineId,
           targets.map { PreviewTarget(it.pane, it.known) },
           columns.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort(),
           rows.coerceIn(0, UShort.MAX_VALUE.toInt()).toUShort()
-        )
-        when (read) {
-          is PreviewWindows.Read -> read.previews.map { it.toMap() }
-          is PreviewWindows.Unsupported -> null
-        }
-      }
-    }
-
-    AsyncFunction("worktreeContext") Coroutine { machineId: String, root: String ->
-      withContext(Dispatchers.IO) {
-        machines().worktreeContext(machineId, root)?.let { context ->
-          mapOf(
-            "root" to context.root,
-            "local" to context.local,
-            "remote" to context.remote,
-            "checkedOut" to context.checkedOut,
-            "startFrom" to context.startFrom,
-            "template" to context.template,
-            "home" to context.home
-          )
-        }
-      }
-    }
-
-    Function("worktreeLocation") { template: String, home: String, root: String, branch: String ->
-      machines().worktreeLocation(template, home, root, branch)
-    }
-
-    AsyncFunction("createWorktree") Coroutine { machineId: String, workspaceId: String, root: String, home: String, location: String, kind: String, name: String, base: String ->
-      val branch = when (kind) {
-        "existing" -> NewWorktreeBranch.Existing(name)
-        "remote" -> NewWorktreeBranch.Remote(base, name)
-        "new-from-remote" -> NewWorktreeBranch.New(name, base, true)
-        else -> NewWorktreeBranch.New(name, base, false)
-      }
-      withContext(Dispatchers.IO) {
-        when (val creation = machines().createWorktree(machineId, workspaceId, root, home, location, branch)) {
-          is WorktreeCreation.Created -> mapOf("kind" to "created", "workspaceId" to creation.workspace)
-          WorktreeCreation.InvalidName -> mapOf("kind" to "invalid-name")
-          WorktreeCreation.BranchExists -> mapOf("kind" to "branch-exists")
-          WorktreeCreation.NotEmpty -> mapOf("kind" to "not-empty")
-          WorktreeCreation.Failed -> mapOf("kind" to "failed")
-        }
-      }
-    }
-
-    AsyncFunction("checkWorktreeRemoval") Coroutine { machineId: String, root: String, path: String ->
-      withContext(Dispatchers.IO) {
-        when (val check = machines().checkWorktreeRemoval(machineId, root, path)) {
-          is WorktreeRemovalCheck.Review -> mapOf(
-            "kind" to "review",
-            "boot" to check.review.boot,
-            "confirmation" to check.review.confirmation,
-            "changes" to check.review.changes,
-            "submodules" to check.review.submodules,
-            "workspaces" to check.review.workspaces.toInt(),
-            "sessions" to check.review.sessions.toInt(),
-          )
-          is WorktreeRemovalCheck.Resumed -> mapOf("kind" to "resumed", "removal" to removalAnswer(check.removal))
-          is WorktreeRemovalCheck.Failed -> mapOf("kind" to "failed", "failure" to check.failure.toValue())
-        }
-      }
-    }
-
-    AsyncFunction("removeWorktree") Coroutine { machineId: String, root: String, path: String, boot: String, confirmation: String ->
-      withContext(Dispatchers.IO) {
-        removalAnswer(machines().removeWorktree(machineId, root, path, boot, confirmation))
+        ).map { it.toMap() }
       }
     }
 
@@ -380,6 +304,8 @@ private fun PairedMachine.toMap() = mapOf(
     Connection.CONNECTED -> "connected"
     Connection.CONNECTING -> "connecting"
     Connection.DISCONNECTED -> "disconnected"
+    Connection.CORE_TOO_OLD -> "core-too-old"
+    Connection.APP_TOO_OLD -> "app-too-old"
     Connection.UNAVAILABLE -> "unavailable"
   },
   "workspaces" to workspaces?.map { it.toMap() }
@@ -389,17 +315,9 @@ private fun WorkspaceSummary.toMap() = mapOf(
   "id" to id,
   "name" to name,
   "directory" to directory,
-  "branch" to branch,
   "terminalSessions" to terminalSessions.toInt(),
   "seen" to seen,
-  "tabs" to tabs.map { it.toMap() },
-  "worktree" to worktree?.toMap(),
-  "group" to group?.toMap(),
-  "missing" to when (missing) {
-    MissingDirectory.WORKTREE -> "worktree"
-    MissingDirectory.DIRECTORY -> "directory"
-    null -> null
-  }
+  "tabs" to tabs.map { it.toMap() }
 )
 
 private fun TabSummary.toMap() = mapOf(
@@ -498,32 +416,3 @@ private fun PaneSummary.toMap() = mapOf(
   "running" to running,
   "seen" to seen
 )
-
-private fun WorktreeSummary.toMap() = mapOf(
-  "root" to root,
-  "path" to path,
-  "name" to name,
-  "main" to main
-)
-
-private fun GroupSummary.toMap() = mapOf(
-  "id" to id,
-  "name" to name,
-  "namedAt" to namedAt.toDouble()
-)
-
-private fun removalAnswer(removal: WorktreeRemoval): Map<String, Any> = when (removal) {
-  WorktreeRemoval.Removed -> mapOf("kind" to "removed")
-  is WorktreeRemoval.Failed -> mapOf("kind" to "failed", "failure" to removal.failure.toValue())
-}
-
-private fun WorktreeRemovalFailure.toValue() = when (this) {
-  WorktreeRemovalFailure.MAIN -> "main"
-  WorktreeRemovalFailure.LOCKED -> "locked"
-  WorktreeRemovalFailure.MISSING -> "missing"
-  WorktreeRemovalFailure.CHANGED -> "changed"
-  WorktreeRemovalFailure.CHANGED_AFTER_CLOSING -> "changed-after-closing"
-  WorktreeRemovalFailure.INTERRUPTED -> "interrupted"
-  WorktreeRemovalFailure.UNANSWERED -> "unanswered"
-  WorktreeRemovalFailure.FAILED -> "failed"
-}

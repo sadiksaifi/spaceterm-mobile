@@ -343,7 +343,6 @@ mod tests {
             side: Side::Right,
             starting_directory: PathBuf::from("/srv/api"),
             current_directory: None,
-            repository_directory: None,
             presentation: presentation.map(Box::new),
             activity: None,
             confirmed_directory: None,
@@ -360,9 +359,6 @@ mod tests {
             pinned_directory: None,
             root_tab: tabs[0].id,
             tabs,
-            group: None,
-            group_version: 0,
-            split_from: None,
         }
     }
 
@@ -385,7 +381,6 @@ mod tests {
             })
             .collect();
         Inventory {
-            repositories: None,
             revision: 1,
             workspaces: vec![workspace.clone()],
             close: Some(CloseInventory {

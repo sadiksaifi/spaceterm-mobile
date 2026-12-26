@@ -5,7 +5,6 @@ use spaceterm_client::DirectRouteId;
 use spaceterm_client::connection::link::{CoreLink, DiscardedReply};
 use spaceterm_client::protocol::ReplyBody;
 use spaceterm_client::protocol::preview::{self as protocol, Target};
-use spaceterm_client::protocol::version::{self, ProtocolVersion};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -43,8 +42,7 @@ impl PreviewReads {
             }
             Arc::clone(reads.entry(route).or_default())
         };
-        let cells = window_cells(link.work());
-        let asked: Vec<Target> = asked.iter().map(|target| fit(*target, cells)).collect();
+        let asked: Vec<Target> = asked.iter().map(|target| fit(*target)).collect();
         let mut unanswered = read.lock().unwrap_or_else(|e| e.into_inner());
         // The Machine answers an earlier request first, or the link ends. Its answer was dropped
         // as it arrived.
@@ -90,24 +88,18 @@ impl PreviewReads {
     }
 }
 
-/// The most cells of one Pane's window a Machine sends on a connection at `work`: SpaceTerm Core's
-/// `MAX_WINDOW_CELLS`, which grew with work 3.4 to cover a card on a 1,400 by 1,600 point window
-/// at a tile's text. It is the Core's policy, not the protocol's.
-fn window_cells(work: Option<ProtocolVersion>) -> usize {
-    if work.is_some_and(version::ended_causes) {
-        72 * 1024
-    } else {
-        32 * 1024
-    }
-}
+/// The most cells of one Pane's window a Machine sends: SpaceTerm Core's `MAX_WINDOW_CELLS`, which
+/// covers a card on a 1,400 by 1,600 point window at a tile's text. It is the Core's policy, not
+/// the protocol's.
+const WINDOW_CELLS: usize = 72 * 1024;
 
-/// `target`, asking for at most `cells`. A Core keeps the columns of a larger window and drops its
+/// `target`, asking for at most [`WINDOW_CELLS`]. A Core keeps the columns of a larger window and drops its
 /// bottom rows, which would leave a tall card short; so a larger one asks for less both ways,
 /// keeping its shape, each a multiple of 8, as the app rounds them, and at least 8.
-fn fit(target: Target, cells: usize) -> Target {
+fn fit(target: Target) -> Target {
     let (columns, rows) = (f64::from(target.columns), f64::from(target.rows));
     let asked = columns * rows;
-    let most = cells as f64;
+    let most = WINDOW_CELLS as f64;
     if asked <= most {
         return target;
     }
@@ -133,6 +125,7 @@ pub(crate) mod tests {
         Anchor, Capture, PaneWindow, Stamp, Window, WindowState,
     };
     use spaceterm_client::protocol::screen::{Cells, Colors, Row, Run, StyleRef};
+    use spaceterm_client::protocol::version;
     use spaceterm_client::protocol::{
         ClientMessage, CoreMessage, Operation, RawFrame, Reply, RequestId,
     };
@@ -146,13 +139,8 @@ pub(crate) mod tests {
 
     impl Core {
         pub(crate) fn new() -> Self {
-            Self::at(version::WORK)
-        }
-
-        /// A Core whose connection selected `work`.
-        fn at(work: ProtocolVersion) -> Self {
             let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), Instant::now());
-            link.select_work(work);
+            link.select_work(version::WORK);
             Self {
                 link,
                 assembler: Assembler::default(),
@@ -373,56 +361,43 @@ pub(crate) mod tests {
         }
     }
 
-    /// A Machine sends the whole window a read asked for, at its connection's budget, and the read
-    /// brings all of it: every column, and every row down to the last.
+    /// A Machine sends the whole window a read asked for within its budget, and the read brings all
+    /// of it: every column, and every row down to the last.
     #[test]
-    fn a_read_brings_the_whole_window_the_machine_sends_at_either_budget() {
-        let whole = |work| {
-            let mut core = Core::at(work);
-            let reads = PreviewReads::default();
-            let asked = [Target {
-                columns: 376,
-                rows: 184,
-                ..target(1)
-            }];
-            let link = core.link.clone();
-            let found = std::thread::scope(|scope| {
-                let read = scope.spawn(|| {
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    reads.read(MAC, paired, &link, &asked, deadline)
-                });
-                let (id, targets) = core.next_requests().remove(0);
-                let (columns, rows) = (targets[0].columns, targets[0].rows);
-                core.answer_with(id, &targets, &full_screen(columns, rows));
-                read.join().unwrap()
+    fn a_read_brings_the_whole_window_the_machine_sends() {
+        let mut core = Core::new();
+        let reads = PreviewReads::default();
+        let asked = [Target {
+            columns: 376,
+            rows: 184,
+            ..target(1)
+        }];
+        let link = core.link.clone();
+        let found = std::thread::scope(|scope| {
+            let read = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                reads.read(MAC, paired, &link, &asked, deadline)
             });
-            let [
-                PanePreview {
-                    read: PreviewRead::Screen { screen },
-                    ..
-                },
-            ] = &found[..]
-            else {
-                panic!("no screen: {found:?}");
-            };
-            let last = screen.rows.last().map(|runs| runs[0].text.clone());
-            (
-                screen.columns,
-                screen.row_count,
-                screen.rows.len(),
-                last.as_deref().map(|text| text[..8].trim_end().to_owned()),
-                last.map(|text| text.len()),
-            )
+            let (id, targets) = core.next_requests().remove(0);
+            let (columns, rows) = (targets[0].columns, targets[0].rows);
+            core.answer_with(id, &targets, &full_screen(columns, rows));
+            read.join().unwrap()
+        });
+        let [
+            PanePreview {
+                read: PreviewRead::Screen { screen },
+                ..
+            },
+        ] = &found[..]
+        else {
+            panic!("no screen: {found:?}");
         };
-        let work_3_3 = ProtocolVersion { major: 3, minor: 3 };
+        let last = screen.rows.last().map(|runs| runs[0].text.clone());
         assert_eq!(
-            whole(version::WORK),
-            (376, 184, 184, Some("183".to_owned()), Some(376))
+            (screen.columns, screen.row_count, screen.rows.len()),
+            (376, 184, 184)
         );
-        assert_eq!(
-            whole(work_3_3),
-            (256, 120, 120, Some("119".to_owned()), Some(256))
-        );
+        assert!(last.is_some_and(|text| text.starts_with("183 ") && text.len() == 376));
     }
 
     #[test]
@@ -479,69 +454,12 @@ pub(crate) mod tests {
         assert_eq!(next, [not_started(1)]);
     }
 
-    /// Each connection says why a Session ended only at the work version it selected: a Machine
-    /// can go back to an older SpaceTerm, and then its next connection reads plain ends.
+    /// A Machine sends at most 73,728 cells of a Pane: a read asks for no more, keeping the
+    /// window's shape, so no card loses rows.
     #[test]
-    fn an_ended_session_s_cause_comes_on_a_work_3_4_connection_and_none_before() {
-        let reads = PreviewReads::default();
-        let asked = [target(1)];
-        let read_from = |mut core: Core, state: WindowState| {
-            let link = core.link.clone();
-            std::thread::scope(|scope| {
-                let read = scope.spawn(|| {
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    reads.read(MAC, paired, &link, &asked, deadline)
-                });
-                let sent = core.next_requests();
-                core.answer_with(sent[0].0, &sent[0].1, &state);
-                read.join().unwrap()
-            })
-        };
-        let ended = |cause| PanePreview {
-            pane: hex(&[1; 32]),
-            read: PreviewRead::Ended { cause },
-        };
-        let work_3_3 = ProtocolVersion { major: 3, minor: 3 };
-
-        assert_eq!(
-            read_from(
-                Core::at(version::WORK),
-                WindowState::EndedWithCause {
-                    session: Some([9; 32]),
-                    cause: Some(SessionEnd::Exited { code: 1 }),
-                }
-            ),
-            [ended(Some(SessionEnded::Exited { code: 1 }))]
-        );
-        assert_eq!(
-            read_from(
-                Core::at(version::WORK),
-                WindowState::EndedWithCause {
-                    session: Some([9; 32]),
-                    cause: None,
-                }
-            ),
-            [ended(None)],
-            "a Core that did not see why says so"
-        );
-        assert_eq!(
-            read_from(
-                Core::at(work_3_3),
-                WindowState::Ended {
-                    session: Some([9; 32])
-                }
-            ),
-            [ended(None)],
-            "a work 3.3 Core says only that it ended"
-        );
-    }
-
-    /// A Machine on work 3.3 sends at most 32,768 cells of a Pane, and one on work 3.4 at most
-    /// 73,728: a read asks each for no more, keeping the window's shape, so no card loses rows.
-    #[test]
-    fn a_read_asks_for_no_more_cells_than_its_connection_s_core_sends() {
-        let asked_on = |work, columns, rows| {
-            let mut core = Core::at(work);
+    fn a_read_asks_for_no_more_cells_than_the_machine_sends() {
+        let asked = |columns, rows| {
+            let mut core = Core::new();
             let target = Target {
                 columns,
                 rows,
@@ -551,16 +469,10 @@ pub(crate) mod tests {
             let (_, sent) = core.requests().remove(0);
             (sent[0].columns, sent[0].rows)
         };
-        let work_3_3 = ProtocolVersion { major: 3, minor: 3 };
-        // A 1,280 by 1,600 point window at a tile's text.
-        assert_eq!(asked_on(work_3_3, 344, 184), (240, 128));
-        assert_eq!(asked_on(version::WORK, 344, 184), (344, 184));
-        // A 1,400 by 1,600 point one, all of which fits on work 3.4.
-        assert_eq!(asked_on(version::WORK, 376, 184), (376, 184));
+        // A 1,400 by 1,600 point window at a tile's text, all of which fits.
+        assert_eq!(asked(376, 184), (376, 184));
         // A 1,800 by 1,600 point one, which does not.
-        assert_eq!(asked_on(version::WORK, 480, 184), (432, 168));
-        // A phone's fits either way.
-        assert_eq!(asked_on(work_3_3, 112, 104), (112, 104));
+        assert_eq!(asked(480, 184), (432, 168));
     }
 
     /// A Core that answers before it records why a Session ended says why on a later read.
@@ -586,14 +498,14 @@ pub(crate) mod tests {
             read: PreviewRead::Ended { cause },
         };
         assert_eq!(
-            read(WindowState::EndedWithCause {
+            read(WindowState::Ended {
                 session: Some([9; 32]),
                 cause: None,
             }),
             [ended(None)]
         );
         assert_eq!(
-            read(WindowState::EndedWithCause {
+            read(WindowState::Ended {
                 session: Some([9; 32]),
                 cause: Some(SessionEnd::Exited { code: 1 }),
             }),

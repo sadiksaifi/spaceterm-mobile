@@ -55,19 +55,6 @@ function fakeNative() {
     moveTab: vi.fn(async () => true),
     panePreviewWindows: vi.fn(async (): Promise<NativePanePreview[]> => []),
     close: vi.fn(async () => true),
-    worktreeContext: vi.fn(async () => null),
-    worktreeLocation: vi.fn(() => null),
-    createWorktree: vi.fn(async () => ({ kind: "failed" as const })),
-    checkWorktreeRemoval: vi.fn(async () => ({
-      kind: "review" as const,
-      boot: "b0",
-      confirmation: "c0",
-      changes: true,
-      submodules: false,
-      workspaces: 2,
-      sessions: 3,
-    })),
-    removeWorktree: vi.fn(async () => ({ kind: "removed" as const })),
     directoryHome: vi.fn(async (): Promise<string | null> => "/Users/ada"),
     listDirectory: vi.fn(async (): Promise<string[] | null> => []),
     createWorkspace: vi.fn(async (): Promise<NativeWorkspaceCreation> => ({
@@ -268,25 +255,17 @@ describe("the paired Machines", () => {
     id: "w1",
     name: "api",
     directory: "~/srv/api",
-    branch: "main",
     terminalSessions: 2,
     seen: "api seen",
     tabs: [],
-    worktree: null,
-    group: null,
-    missing: null,
   };
   const logs: NativeWorkspace = {
     id: "w2",
     name: "logs",
     directory: "/var/log",
-    branch: null,
     terminalSessions: 1,
     seen: "logs seen",
     tabs: [],
-    worktree: null,
-    group: null,
-    missing: null,
   };
 
   it("lists a connected Machine's Workspaces and others without a list", () => {
@@ -313,13 +292,9 @@ describe("the paired Machines", () => {
             id: "w1",
             name: "api",
             directory: "~/srv/api",
-            branch: "main",
             terminalSessions: 2,
             revision: "api seen",
             tabs: [],
-            worktree: null,
-            group: null,
-            missing: null,
           },
           {
             id: "w2",
@@ -328,9 +303,6 @@ describe("the paired Machines", () => {
             terminalSessions: 1,
             revision: "logs seen",
             tabs: [],
-            worktree: null,
-            group: null,
-            missing: null,
           },
         ],
       },
@@ -394,9 +366,6 @@ describe("the paired Machines", () => {
             terminalSessions: 1,
             revision: "logs seen",
             tabs: [],
-            worktree: null,
-            group: null,
-            missing: null,
           },
         ],
       },
@@ -421,9 +390,6 @@ describe("the paired Machines", () => {
               terminalSessions: 3,
               seen: "api with a third session",
               tabs: [],
-              worktree: null,
-              group: null,
-              missing: null,
             },
           ],
         },
@@ -477,6 +443,25 @@ describe("the paired Machines", () => {
     await connecting;
 
     expect(client.getSnapshot().machines[0]?.connection).toBe("still-not-connected");
+  });
+
+  it("keeps saying which side is too old after a Connect the Machine refuses again", async () => {
+    const { native, state, change } = fakeNative();
+    state.machines = [{ ...mini, connection: "connected", workspaces: [] }];
+    const client = createNativeClient(native);
+
+    for (const connection of ["core-too-old", "app-too-old"] as const) {
+      change({ machines: [{ ...mini, connection }] });
+      const connecting = client.connect("m1");
+      await flush();
+      change({ machines: [{ ...mini, connection: "connecting" }] });
+      change({ machines: [{ ...mini, connection }] });
+      await connecting;
+
+      expect(client.getSnapshot().machines).toEqual([
+        { id: "m1", name: "Mac mini", connection, workspaces: [] },
+      ]);
+    }
   });
 
   it("leaves a Machine alone that connected or started connecting before Connect reached it", async () => {
@@ -545,7 +530,6 @@ describe("the paired Machines", () => {
 });
 
 describe("a Workspace's Tabs through libspaceterm", () => {
-  const root = "/Users/you/Projects/api";
   const pane = {
     id: "p1",
     name: "zsh",
@@ -558,13 +542,9 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     id: "w1",
     name: "api",
     directory: "~/Projects/api",
-    branch: "main",
     terminalSessions: 1,
     seen: "api seen",
     tabs: [{ id: "t1", name: "zsh", panes: [pane], seen: "tab seen" }],
-    worktree: { root, path: `${root}-fix`, name: "fix", main: false },
-    group: { id: "g1", name: "api", namedAt: 7 },
-    missing: null,
   };
   const machine: NativePairedMachine = {
     id: "m1",
@@ -635,49 +615,6 @@ describe("a Workspace's Tabs through libspaceterm", () => {
     );
 
     expect(added).toEqual({ kind: "failed" });
-  });
-
-  it("asks for a Worktree from a remote branch as a new branch that tracks it", async () => {
-    const { native, client, shown } = listed();
-    const context = {
-      root,
-      local: [],
-      remote: ["origin/topic"],
-      checkedOut: [],
-      startFrom: null,
-      template: "~/.worktrees/{repository}/{branch}",
-      home: "/Users/you",
-    };
-
-    await client.createWorktree("m1", shown, context, {
-      branch: { kind: "remote", remote: "origin/topic", name: "topic" },
-      location: "~/.worktrees/api/topic",
-    });
-
-    expect(native.createWorktree).toHaveBeenCalledWith(
-      "m1",
-      "w1",
-      root,
-      "/Users/you",
-      "~/.worktrees/api/topic",
-      "remote",
-      "topic",
-      "origin/topic",
-    );
-  });
-
-  it("removes a Worktree with the check the person confirmed", async () => {
-    const { native, client, shown } = listed();
-    const worktree = shown.worktree!;
-
-    const check = await client.checkWorktreeRemoval("m1", worktree);
-    if (check.kind !== "review") throw new Error("no review");
-    const removal = await client.removeWorktree("m1", check.review);
-
-    expect(check.review).toMatchObject({ worktree, changes: true, workspaces: 2, sessions: 3 });
-    expect(native.checkWorktreeRemoval).toHaveBeenCalledWith("m1", root, `${root}-fix`);
-    expect(native.removeWorktree).toHaveBeenCalledWith("m1", root, `${root}-fix`, "b0", "c0");
-    expect(removal).toEqual({ kind: "removed" });
   });
 });
 
@@ -826,12 +763,7 @@ describe("Pane previews through libspaceterm", () => {
       d: expect.objectContaining({ session: "ended", stamp: null, rows: [] }),
       e: expect.objectContaining({ session: "ended", cause: { kind: "exited", code: 1 } }),
     });
-    expect(read).not.toBe("unsupported");
-    // A Machine before work 3.4, or one that did not see why, gives no cause.
-    expect(read !== "unsupported" && read.d).not.toHaveProperty("cause");
-
-    // A Machine on an older SpaceTerm sends none.
-    vi.mocked(native.panePreviewWindows).mockResolvedValue(null);
-    expect(await client.panePreviews("m1", asks, { columns: 112, rows: 104 })).toBe("unsupported");
+    // A Machine that did not see why gives no cause.
+    expect(read.d).not.toHaveProperty("cause");
   });
 });

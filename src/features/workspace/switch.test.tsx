@@ -22,7 +22,7 @@ import type {
 
 import { pruneCommands } from "./command-store";
 import type { ContentSlide } from "./content-slide";
-import { askSwitch, takeAction } from "./entry";
+import { takeAction } from "./entry";
 import { headerText } from "./frame-model";
 import PaneRoute from "./pane-route";
 import CanvasRoute from "./route";
@@ -146,18 +146,13 @@ function pane(id: string): Pane {
   return { id, name: id, source: null, side: "right", running: false };
 }
 
-function workspace(id: string, tabs: Tab[], inRepository = false, grouped = false): Workspace {
-  const root = `~/${id}`;
-  const worktree = inRepository ? { root, path: root, name: "main", main: true } : null;
+function workspace(id: string, tabs: Tab[]): Workspace {
   return {
     id,
     name: id,
-    directory: root,
+    directory: `~/${id}`,
     terminalSessions: 1,
     tabs,
-    worktree,
-    group: grouped ? { id: "g", name: "Group", namedAt: 1 } : null,
-    missing: null,
   };
 }
 
@@ -181,13 +176,11 @@ function fakeClient() {
     connection: ConnectionState,
     tabsOfA = [tab("ta", "a1", "a2")],
     listed = ["a", "b", "c"],
-    inRepositories = false,
-    grouped: readonly string[] = [],
   ) => {
     const all = [
-      workspace("a", tabsOfA, inRepositories, grouped.includes("a")),
-      workspace("b", [tab("tb", "b1", "b2")], inRepositories, grouped.includes("b")),
-      workspace("c", [tab("tc", "c1", "c2")], inRepositories, grouped.includes("c")),
+      workspace("a", tabsOfA),
+      workspace("b", [tab("tb", "b1", "b2")]),
+      workspace("c", [tab("tc", "c1", "c2")]),
     ];
     const machine = {
       id,
@@ -303,7 +296,6 @@ async function open(client: MachineClient, url: string) {
       "workspace/[machineId]/[workspaceId]/index": RecordedCanvas,
       "workspace/[machineId]/[workspaceId]/pane/[paneId]": PaneRoute,
       "settings/machines/[machineId]": () => null,
-      "new-worktree/[machineId]/[workspaceId]": () => null,
     },
     { initialUrl: url },
   );
@@ -750,21 +742,6 @@ describe("a switch from the Workspaces sheet", () => {
     expect(mockDrawn.slice(switched).filter((each) => each.startsWith("pane a1"))).toEqual([]);
   });
 
-  // The sheet is a window of its own, still on its way down as the Workspace picked comes in: a
-  // form opened then would be under it.
-  it("opens New Worktree from another Workspace's row over that Workspace, once the sheet has gone", async () => {
-    const machine = fakeClient();
-    await open(machine.client, `/workspace/${machine.id}/a`);
-    await act(async () => machine.publish("connected", undefined, undefined, true));
-    await act(async () => sessions.get("a")!.openWorkspaces());
-    await act(async () => sessions.get("a")!.worktreeMenu(rowOf("a", "b"))!.newWorktree.onPress!());
-    await nextFrame();
-    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
-
-    await act(async () => sessions.get("b")!.sheetGone());
-    expect(screen).toHavePathname(`/new-worktree/${machine.id}/b`);
-  });
-
   it("slides the content up for a Workspace listed below, and down for one above", async () => {
     const machine = fakeClient();
     await openSheet(machine);
@@ -775,24 +752,6 @@ describe("a switch from the Workspaces sheet", () => {
 
     expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
     expect(slides).toEqual(["up", "down"]);
-  });
-
-  it("slides by where the Workspace sits in the list it was picked from", async () => {
-    const machine = fakeClient();
-    // The Group of `a` and `c` lists `c` above `b`.
-    machine.publish("connected", undefined, undefined, false, ["a", "c"]);
-    await open(machine.client, `/workspace/${machine.id}/b`);
-    await act(async () => sessions.get("b")!.openWorkspaces());
-    await switchTo("b", "c");
-    await act(async () => sessions.get("c")!.sheetGone());
-
-    // Search lists `b` above `c`, as the Machine does, and New Tab in `b`'s menu switches.
-    await act(async () => sessions.get("c")!.openWorkspaces());
-    await act(async () => sessions.get("c")!.listedAs(sessions.get("c")!.rows));
-    await act(async () => sessions.get("c")!.alerts.handlers.onNewTab?.(rowOf("c", "b")));
-    await nextFrame();
-
-    expect(slides).toEqual(["down", "down"]);
   });
 
   it("takes the first Workspace picked, not a second tap as the sheet goes down", async () => {
@@ -895,31 +854,5 @@ describe("switching between a Tab of one Pane and a Tab zoomed into a Pane", () 
     await select("tm");
 
     expect(slides).toEqual(["right", "left"]);
-  });
-});
-
-describe("the Workspace New Worktree opened", () => {
-  it("takes this one's place once the Machine lists it", async () => {
-    const machine = fakeClient();
-    machine.publish("connected", undefined, ["a", "b"]);
-    await open(machine.client, `/workspace/${machine.id}/a`);
-
-    await act(async () => askSwitch(`${machine.id}/a`, `${machine.id}/c`));
-    await nextFrame();
-    expect(screen).toHavePathname(`/workspace/${machine.id}/a`);
-
-    await act(async () => machine.publish("connected"));
-    await nextFrame();
-    expect(screen).toHavePathname(`/workspace/${machine.id}/c`);
-  });
-
-  it("takes this one's place at once when the Machine listed it before it answered", async () => {
-    const machine = fakeClient();
-    await open(machine.client, `/workspace/${machine.id}/a`);
-
-    await act(async () => askSwitch(`${machine.id}/a`, `${machine.id}/c`));
-    await nextFrame();
-
-    expect(screen).toHavePathname(`/workspace/${machine.id}/c`);
   });
 });

@@ -19,15 +19,6 @@ pub struct PreviewTarget {
     pub known: Option<String>,
 }
 
-/// What a read of a Machine's Pane previews found.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum PreviewWindows {
-    /// What each Pane that answered in time found. None while the Machine is not connected.
-    Read { previews: Vec<PanePreview> },
-    /// The Machine's SpaceTerm reads no previews, as one before work 3.3: its cards show none.
-    Unsupported,
-}
-
 /// What a read found of one Pane.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PanePreview {
@@ -47,7 +38,7 @@ pub enum PreviewRead {
     /// No client has started its Terminal Session: the Machine starts one when a terminal attaches.
     NotStarted,
     /// Its Terminal Session ended, for `cause` where the Machine says. The Machine never sends an
-    /// ended Session's screen. One before work 3.4 never says why.
+    /// ended Session's screen.
     Ended { cause: Option<SessionEnded> },
 }
 
@@ -201,8 +192,7 @@ pub(crate) fn previews(windows: Vec<PaneWindow>) -> Vec<PanePreview> {
                     Capture::Unavailable => PreviewRead::Unavailable,
                 },
                 WindowState::NotStarted => PreviewRead::NotStarted,
-                WindowState::Ended { .. } => PreviewRead::Ended { cause: None },
-                WindowState::EndedWithCause { cause, .. } => PreviewRead::Ended {
+                WindowState::Ended { cause, .. } => PreviewRead::Ended {
                     cause: cause.map(SessionEnded::from),
                 },
                 WindowState::Missing => return None,
@@ -678,6 +668,7 @@ mod tests {
                 pane: [2; 32],
                 state: WindowState::Ended {
                     session: Some([9; 32]),
+                    cause: None,
                 },
             },
             live(3, Capture::Unavailable),
@@ -702,13 +693,12 @@ mod tests {
         );
     }
 
-    /// A Machine at work 3.4 or later says why a Session ended, unless it did not see why. One
-    /// before it says only that it ended.
+    /// The Machine says why a Session ended, unless it did not see why.
     #[test]
     fn an_ended_session_brings_its_cause_where_the_machine_says_one() {
         let ended = |pane: u8, cause| PaneWindow {
             pane: [pane; 32],
-            state: WindowState::EndedWithCause {
+            state: WindowState::Ended {
                 session: Some([9; 32]),
                 cause,
             },
@@ -718,10 +708,6 @@ mod tests {
             ended(2, Some(SessionEnd::Signaled)),
             ended(3, Some(SessionEnd::EndAllSessions)),
             ended(4, None),
-            PaneWindow {
-                pane: [5; 32],
-                state: WindowState::Ended { session: None },
-            },
         ]);
         let ended = |pane: u8, cause| PanePreview {
             pane: hex(&[pane; 32]),
@@ -734,7 +720,6 @@ mod tests {
                 ended(2, Some(SessionEnded::Signaled)),
                 ended(3, Some(SessionEnded::EndAllSessions)),
                 ended(4, None),
-                ended(5, None),
             ]
         );
     }

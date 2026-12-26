@@ -37,35 +37,11 @@ export type NativeWorkspace = {
   id: string;
   name: string;
   directory: string;
-  /** `null` when the directory is in no repository, or its `HEAD` is detached. */
-  branch: string | null;
   /** The Terminal Sessions that Kill Workspace ends. */
   terminalSessions: number;
   /** The Workspace as listed, which Rename and Kill send back. Opaque. */
   seen: string;
   tabs: NativeTab[];
-  /** The Worktree the Pinned Directory is in, `null` for a Scratch Workspace or outside one. */
-  worktree: NativeWorktree | null;
-  group: NativeGroup | null;
-  /** What of the Pinned Directory is gone, `null` while it is there. */
-  missing: "worktree" | "directory" | null;
-};
-
-export type NativeWorktree = {
-  /** The Main Worktree of its repository, as the Machine's path. */
-  root: string;
-  /** The Worktree's own root, as the Machine's path. */
-  path: string;
-  /** The branch it has checked out, or the short commit of a detached `HEAD`. */
-  name: string;
-  main: boolean;
-};
-
-export type NativeGroup = {
-  id: string;
-  name: string;
-  /** When the name was set, in milliseconds since the Unix epoch. */
-  namedAt: number;
 };
 
 /** What ended a Pane's Terminal Session, in the bounded facts the Machine sends. */
@@ -176,63 +152,27 @@ export type NativePane = {
   seen: string;
 };
 
-export type NativeWorktreeContext = {
-  root: string;
-  local: string[];
-  remote: string[];
-  checkedOut: string[];
-  startFrom: string | null;
-  template: string;
-  home: string;
-};
-
 export type NativeWorkspaceCreation =
   | { kind: "created"; workspaceId: string }
   /** The directory does not exist, so nothing was created. */
   | { kind: "missing-directory" }
   | { kind: "failed" };
 
-export type NativeWorktreeCreation =
-  | { kind: "created"; workspaceId: string }
-  | { kind: "invalid-name" }
-  | { kind: "branch-exists" }
-  | { kind: "not-empty" }
-  | { kind: "failed" };
-
-export type NativeWorktreeRemovalFailure =
-  | "main"
-  | "locked"
-  | "missing"
-  | "changed"
-  | "changed-after-closing"
-  | "interrupted"
-  | "unanswered"
-  | "failed";
-
-/** What removing a Worktree deletes and kills. `boot` and `confirmation` go back with the remove. */
-export type NativeWorktreeRemovalCheck =
-  | {
-      kind: "review";
-      boot: string;
-      confirmation: string;
-      changes: boolean;
-      submodules: boolean;
-      /** The Workspaces pinned in the Worktree, which the remove kills. */
-      workspaces: number;
-      sessions: number;
-    }
-  | { kind: "resumed"; removal: NativeWorktreeRemoval }
-  | { kind: "failed"; failure: NativeWorktreeRemovalFailure };
-
-export type NativeWorktreeRemoval =
-  | { kind: "removed" }
-  | { kind: "failed"; failure: NativeWorktreeRemovalFailure };
-
 export type NativePairedMachine = {
   id: string;
   name: string;
   address: string;
-  connection: "connected" | "connecting" | "disconnected" | "unavailable";
+  /**
+   * `core-too-old` and `app-too-old` say which side to update before the two can connect: the
+   * Machine's SpaceTerm Core, or this app.
+   */
+  connection:
+    | "connected"
+    | "connecting"
+    | "disconnected"
+    | "core-too-old"
+    | "app-too-old"
+    | "unavailable";
   /** The Machine's Workspaces while it is connected and has sent them, `null` otherwise. */
   workspaces: NativeWorkspace[] | null;
 };
@@ -341,48 +281,14 @@ export declare class LibspacetermModule extends NativeModule<LibspacetermEvents>
   ): Promise<boolean>;
   /**
    * A window `columns` by `rows` onto the screen of each Pane in `targets`, in the order asked. A
-   * Pane that is gone, or whose answer did not arrive in time, is left out. `null` from a Machine
-   * that sends no previews, as one before work 3.3.
+   * Pane that is gone, or whose answer did not arrive in time, is left out.
    */
   panePreviewWindows(
     machineId: string,
     targets: NativePreviewTarget[],
     columns: number,
     rows: number,
-  ): Promise<NativePanePreview[] | null>;
-  /** `null` when the Machine did not answer. */
-  worktreeContext(machineId: string, root: string): Promise<NativeWorktreeContext | null>;
-  /** Reads nothing from the Machine. */
-  worktreeLocation(template: string, home: string, root: string, branch: string): string | null;
-  /**
-   * `kind` is `new` or `new-from-remote` with `base` the branch to start from, `existing`, or
-   * `remote` with `base` the remote branch to track. `home` is the Machine's, from
-   * `worktreeContext`, which places a Location that starts with `~/`.
-   */
-  createWorktree(
-    machineId: string,
-    workspaceId: string,
-    root: string,
-    home: string,
-    location: string,
-    kind: "new" | "new-from-remote" | "existing" | "remote",
-    name: string,
-    base: string,
-  ): Promise<NativeWorktreeCreation>;
-  /** Changes nothing. */
-  checkWorktreeRemoval(
-    machineId: string,
-    root: string,
-    path: string,
-  ): Promise<NativeWorktreeRemovalCheck>;
-  /** `boot` and `confirmation` are from the `checkWorktreeRemoval` the person confirmed. */
-  removeWorktree(
-    machineId: string,
-    root: string,
-    path: string,
-    boot: string,
-    confirmation: string,
-  ): Promise<NativeWorktreeRemoval>;
+  ): Promise<NativePanePreview[]>;
 }
 
 export default requireNativeModule<LibspacetermModule>("Libspaceterm");

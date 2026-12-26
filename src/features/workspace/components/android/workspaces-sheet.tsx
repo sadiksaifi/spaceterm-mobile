@@ -1,10 +1,7 @@
-import branchIcon from "@expo/material-symbols/account_tree.xml";
 import addIcon from "@expo/material-symbols/add.xml";
 import checkIcon from "@expo/material-symbols/check.xml";
 import offlineIcon from "@expo/material-symbols/cloud_off.xml";
 import deleteIcon from "@expo/material-symbols/delete.xml";
-import collapseIcon from "@expo/material-symbols/keyboard_arrow_up.xml";
-import expandIcon from "@expo/material-symbols/keyboard_arrow_down.xml";
 import {
   Box,
   Column,
@@ -22,7 +19,6 @@ import {
 import {
   alpha,
   background,
-  clickable,
   clip,
   combinedClickable,
   defaultMinSize,
@@ -39,10 +35,7 @@ import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefOb
 import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
-import { useCollapsedGroups } from "@/features/home/collapsed-groups";
-import { listedRows, listEntries, type ListEntry } from "@/features/home/groups";
 import type { WorkspaceRow } from "@/features/home/model";
-import { text as homeText } from "@/features/home/text";
 import { SearchBar, type SearchBarRef } from "@/modules/search-bar";
 import { SwipeRow } from "@/modules/swipe-row";
 import { connectionStateText } from "@/shared/machines/text";
@@ -50,7 +43,6 @@ import { useColors } from "@/shared/theme/colors";
 
 import { useWorkspace } from "../../session";
 import { text } from "../../text";
-import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
 
 /** Below the content; the sheet keeps clear of the navigation bar itself. */
 const SHEET_BOTTOM = 16;
@@ -61,8 +53,6 @@ const ROW_HEIGHT = 64;
 const MENU_CORNER = 16;
 const MENU_ELEVATION = 3;
 const MENU_WIDTH = 196;
-/** Where a Group member's text starts, set in from a row's 16. */
-const MEMBER_INSET = 32;
 
 /** How long the Workspace stands before its sheet is put together, closed: see `WorkspacesSheet`. */
 const WARM_AFTER = 1200;
@@ -71,8 +61,7 @@ const FRESH_AFTER = 800;
 
 /**
  * Search and New Workspace, then the Workspaces Home lists, with the one on screen filled and
- * checked. Picking a Workspace closes the sheet on it. Touch and hold a row for its menu, whose
- * Worktree item opens the row's Worktrees in its place.
+ * checked. Picking a Workspace closes the sheet on it. Touch and hold a row for its menu.
  *
  * The sheet stays mounted, closed, between the times it is up. Put together only as it is asked
  * for, its window and its rows take some hundred milliseconds before the sheet first moves. It is
@@ -101,14 +90,11 @@ export function WorkspacesSheet({
 
   const search = useRef<SearchBarRef>(null);
   const [searching, setSearching] = useState(false);
-  // Where the native sheet is told to be, the count of the times it was told, and of the times it
-  // was told to come up. Two of them can reach the sheet as one: the count tells it of each, and
-  // names the close it answers.
-  const [told, setTold] = useState({ up: open, asked: 0, opened: 0 });
+  // Where the native sheet is told to be, and the count of the times it was told. Two of them can
+  // reach the sheet as one: the count tells it of each, and names the close it answers.
+  const [told, setTold] = useState({ up: open, asked: 0 });
   const tell = (up: boolean) =>
-    setTold((was) =>
-      was.up === up ? was : { up, asked: was.asked + 1, opened: up ? was.opened + 1 : was.opened },
-    );
+    setTold((was) => (was.up === up ? was : { up, asked: was.asked + 1 }));
   if (open && !told.up) tell(true);
 
   const gone = useEffectEvent(() => session.sheetGone());
@@ -196,7 +182,6 @@ export function WorkspacesSheet({
     >
       <SheetContent
         key={fresh}
-        opened={told.opened}
         search={search}
         searching={searching}
         onSearching={setSearching}
@@ -208,15 +193,12 @@ export function WorkspacesSheet({
 }
 
 function SheetContent({
-  opened,
   search,
   searching,
   onSearching,
   onClose,
   snackbar,
 }: {
-  /** Counts the times the sheet was told to come up. */
-  opened: number;
   search: RefObject<SearchBarRef | null>;
   searching: boolean;
   onSearching: (searching: boolean) => void;
@@ -230,46 +212,9 @@ function SheetContent({
   const material = useMaterialColors();
   const [query, setQuery] = useState("");
   const needle = query.trim().toLocaleLowerCase();
-  // Search lists the matches on their own, out of their Groups.
-  const shown: readonly ListEntry[] = rows
-    .filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle))
-    .map((row) => ({ kind: "workspace", row }));
-  // The full-screen search's results are all a row can be picked from while it is open.
-  useEffect(() => session.listedAs(listedRows(searching ? shown : listEntries(rows))));
-  const { collapsed, setCollapsed } = useCollapsedGroups();
-  // The Groups opened or closed while the sheet is up, over the Group of the Workspace on screen
-  // as it came up, which stays open as the sheet slides down for a switch. The content outlives a
-  // quick close, so a sheet opened again starts over.
-  const currentGroup = session.row.workspace.group?.id;
-  const [toggled, setToggled] = useState({
-    opened,
-    current: currentGroup,
-    groups: new Map<string, boolean>(),
-  });
-  if (toggled.opened !== opened) setToggled({ opened, current: currentGroup, groups: new Map() });
-  const { groups } = toggled;
-  const expanded = (group: string) =>
-    groups.get(group) ?? (group === toggled.current || !collapsed.has(group));
-  const sheetRow = (row: WorkspaceRow, rest: ColorValue, indented = false) => (
-    <SheetRow
-      key={row.key}
-      row={row}
-      checked={row.key === selected}
-      rest={rest}
-      indented={indented}
-      commands={rowCommands(row, alerts.handlers, alerts.underway.get(row.key) ?? null)}
-      detail={rowDetail(row)}
-      worktrees={session.worktreeMenu(row)}
-      closedAlerts={alerts.closed}
-      onMenu={onClose}
-      onPick={() => {
-        onClose();
-        session.switchTo(row);
-      }}
-    />
-  );
+  const matches = rows.filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle));
   const list = (
-    entries: readonly ListEntry[],
+    listed: readonly WorkspaceRow[],
     rest: ColorValue,
     inset: ReturnType<typeof padding> | undefined,
   ) => (
@@ -277,24 +222,21 @@ function SheetContent({
       verticalArrangement={{ spacedBy: 2 }}
       modifiers={[fillMaxWidth(), verticalScroll(), ...(inset ? [inset] : [])]}
     >
-      {entries.flatMap((entry) => {
-        if (entry.kind === "workspace") return [sheetRow(entry.row, rest)];
-        const open = expanded(entry.id);
-        return [
-          <SheetGroupRow
-            key={`group/${entry.id}`}
-            name={entry.name}
-            members={entry.rows.length}
-            expanded={open}
-            rest={rest}
-            onToggle={() => {
-              setToggled({ ...toggled, groups: new Map(groups).set(entry.id, !open) });
-              setCollapsed(entry.id, open);
-            }}
-          />,
-          ...(open ? entry.rows.map((row) => sheetRow(row, rest, true)) : []),
-        ];
-      })}
+      {listed.map((row) => (
+        <SheetRow
+          key={row.key}
+          row={row}
+          checked={row.key === selected}
+          rest={rest}
+          commands={rowCommands(row, alerts.handlers, alerts.underway.get(row.key) ?? null)}
+          closedAlerts={alerts.closed}
+          onMenu={onClose}
+          onPick={() => {
+            onClose();
+            session.switchTo(row);
+          }}
+        />
+      ))}
     </Column>
   );
 
@@ -321,7 +263,7 @@ function SheetContent({
             <SearchBar.Results>
               {/* Results sit above the keyboard. */}
               <Box modifiers={[fillMaxSize(), imePadding()]}>
-                {list(shown, material.surface, padding(16, 8, 16, SHEET_BOTTOM))}
+                {list(matches, material.surface, padding(16, 8, 16, SHEET_BOTTOM))}
                 {searching && snackbar}
               </Box>
             </SearchBar.Results>
@@ -349,78 +291,22 @@ function SheetContent({
             <Icon source={addIcon} contentDescription={text.newWorkspace} />
           </FilledIconButton>
         </Row>
-        {list(listEntries(rows), material.surfaceContainerLow, undefined)}
+        {list(rows, material.surfaceContainerLow, undefined)}
       </Column>
       {!searching && snackbar}
     </Box>
   );
 }
 
-/** A Group's name over how many Workspaces it holds, with the icon that expands or collapses it. */
-function SheetGroupRow({
-  name,
-  members,
-  expanded,
-  rest,
-  onToggle,
-}: {
-  name: string;
-  members: number;
-  expanded: boolean;
-  rest: ColorValue;
-  onToggle: () => void;
-}) {
-  const colors = useColors();
-  return (
-    <Surface
-      color={rest}
-      contentColor={colors.text}
-      modifiers={[fillMaxWidth(), clip(Shapes.RoundedCorner(ROW_CORNER)), clickable(onToggle)]}
-    >
-      <Row
-        verticalAlignment="center"
-        horizontalArrangement={{ spacedBy: 12 }}
-        modifiers={[
-          fillMaxWidth(),
-          defaultMinSize({ minHeight: ROW_HEIGHT }),
-          padding(16, 8, 16, 8),
-        ]}
-      >
-        <Column modifiers={[weight(1)]}>
-          <Text maxLines={1} overflow="ellipsis" style={{ typography: "bodyLarge" }}>
-            {name}
-          </Text>
-          <Text
-            maxLines={1}
-            overflow="ellipsis"
-            style={{ typography: "bodyMedium" }}
-            color={colors.secondaryText}
-          >
-            {homeText.members(members)}
-          </Text>
-        </Column>
-        <Icon
-          source={expanded ? collapseIcon : expandIcon}
-          tint={colors.secondaryText}
-          contentDescription={expanded ? homeText.collapse : homeText.expand}
-        />
-      </Row>
-    </Surface>
-  );
-}
-
 /**
- * The Workspace's name with its Machine at the end, over its Worktree's branch or its directory,
- * and the Machine's state while it is not connected.
+ * The Workspace's name with its Machine at the end, over its directory, and the Machine's state
+ * while it is not connected.
  */
 function SheetRow({
   row,
   checked,
   rest,
-  indented,
   commands,
-  detail,
-  worktrees,
   closedAlerts,
   onMenu,
   onPick,
@@ -429,11 +315,7 @@ function SheetRow({
   checked: boolean;
   /** The color behind the list, opaque, so the swipe's background shows only as the row moves. */
   rest: ColorValue;
-  /** A member of a Group, set in under it. */
-  indented: boolean;
   commands: ReturnType<typeof rowCommands>;
-  detail: ReturnType<typeof rowDetail>;
-  worktrees: WorktreeMenu | null;
   closedAlerts: number;
   /** A menu action that leaves the sheet, as changing Workspace does. */
   onMenu: () => void;
@@ -442,11 +324,11 @@ function SheetRow({
   const material = useMaterialColors();
   const colors = useColors();
   const [held, setHeld] = useState(false);
-  const { connection } = row;
+  const { connection, workspace } = row;
   const second =
     connection === "connected"
-      ? detail.text
-      : `${detail.text} · ${connectionStateText(connection)}`;
+      ? workspace.directory
+      : `${workspace.directory} · ${connectionStateText(connection)}`;
   const close = () => setHeld(false);
   const item = (label: string, { onPress }: Control, { leaves = false } = {}) => (
     <DropdownMenuItem
@@ -478,13 +360,6 @@ function SheetRow({
   const actions = [
     item(text.newTab, commands.newTab, { leaves: true }),
     item(text.renameWorkspace, commands.rename),
-    ...(worktrees === null
-      ? []
-      : [
-          <HorizontalDivider key="worktree-divider" />,
-          item(text.newWorktree, worktrees.newWorktree, { leaves: true }),
-          item(text.removeWorktree, worktrees.removeWorktree, { leaves: true }),
-        ]),
     <HorizontalDivider key="divider" />,
     item(text.killWorkspace, commands.kill),
   ];
@@ -538,7 +413,7 @@ function SheetRow({
                 modifiers={[
                   fillMaxWidth(),
                   defaultMinSize({ minHeight: ROW_HEIGHT }),
-                  padding(indented ? MEMBER_INSET : 16, 8, 16, 8),
+                  padding(16, 8, 16, 8),
                 ]}
               >
                 <Column modifiers={[weight(1)]}>
@@ -549,7 +424,7 @@ function SheetRow({
                       style={{ typography: "bodyLarge" }}
                       modifiers={[weight(1)]}
                     >
-                      {row.workspace.name}
+                      {workspace.name}
                     </Text>
                     <Text
                       maxLines={1}
@@ -569,17 +444,9 @@ function SheetRow({
                         modifiers={[size(16, 16)]}
                       />
                     )}
-                    {detail.kind === "worktree" && (
-                      <Icon
-                        source={branchIcon}
-                        tint={secondary}
-                        contentDescription={undefined}
-                        modifiers={[size(16, 16)]}
-                      />
-                    )}
                     <Text
                       maxLines={1}
-                      overflow="ellipsis"
+                      overflow="startEllipsis"
                       style={{ typography: "bodyMedium" }}
                       color={secondary}
                     >

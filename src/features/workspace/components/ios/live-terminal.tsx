@@ -8,7 +8,6 @@ import { StyleSheet, View } from "react-native";
 import { Centered, StateActions } from "@/features/home/components/ios/states/layout";
 import { text as homeText } from "@/features/home/text";
 import { Terminal, type TerminalHandle } from "@/modules/terminal";
-import type { Workspace } from "@/shared/machines/model";
 import { usePreferences } from "@/shared/preferences/provider";
 import { useColors } from "@/shared/theme/colors";
 import { secondary } from "@/shared/ui/ios/modifiers";
@@ -91,7 +90,6 @@ export function LiveTerminal({
       {cover.shown !== null && (
         <Cover
           cover={cover.shown}
-          missing={session.view.workspace.missing}
           onAction={
             cover.shown.kind === "connecting"
               ? () => void terminal.current?.retry()
@@ -111,20 +109,18 @@ export function LiveTerminal({
 /** The Pane's state over its terminal, in the system's colors, where the Machine's state shows. */
 function Cover({
   cover,
-  missing,
   onAction,
   onClosePane,
   onCancelUpload,
 }: {
   cover: TerminalCover;
-  missing: Workspace["missing"];
   onAction: (() => void) | undefined;
   onClosePane: (() => void) | undefined | null;
   onCancelUpload: (() => void) | null;
 }) {
   const colors = useColors();
   const bottom = use(BarInset);
-  const { title, body, action } = coverText(cover, missing);
+  const { title, body, action } = coverText(cover);
   const connecting = cover.kind === "connecting";
   return (
     // VoiceOver reads it alone, not the terminal and the snapshot it covers.

@@ -4,7 +4,11 @@ export type ConnectionState =
   | "connected"
   | "reconnecting"
   | "still-not-connected"
-  | "not-connected";
+  | "not-connected"
+  /** The two speak no protocol in common, and the Machine's SpaceTerm Core is the older one. */
+  | "core-too-old"
+  /** The two speak no protocol in common, and this app is the older one. */
+  | "app-too-old";
 
 export type UnreachableState = Exclude<ConnectionState, "connected">;
 
@@ -12,8 +16,6 @@ export type Workspace = {
   id: string;
   name: string;
   directory: string;
-  /** Absent when the directory is in no repository. */
-  branch?: string;
   /** The Terminal Sessions that Kill Workspace ends. */
   terminalSessions: number;
   /**
@@ -23,23 +25,6 @@ export type Workspace = {
   revision?: string;
   /** In the order the Machine keeps them. */
   tabs: readonly Tab[];
-  /** The Worktree the directory is in, `null` outside a repository. */
-  worktree: Worktree | null;
-  /** The Group it sits in on Home and in the Workspaces sheet, `null` for none. */
-  group: Group | null;
-  /** What of the directory is gone, `null` while it is there. */
-  missing: "worktree" | "directory" | null;
-};
-
-/**
- * Workspaces shown together under one name. The same Group can span Machines; where they name it
- * differently, the newest name wins.
- */
-export type Group = {
-  id: string;
-  name: string;
-  /** When the name was set, in milliseconds since the Unix epoch. */
-  namedAt: number;
 };
 
 /** The side of the Pane it was placed beside that a Pane takes. */
@@ -185,90 +170,6 @@ export type ScreenRun = {
   overline: boolean;
   strikethrough: boolean;
 };
-
-export type Worktree = {
-  /** The Main Worktree of its repository, as the Machine's path. */
-  root: string;
-  /** The Worktree's own root, as the Machine's path. */
-  path: string;
-  /** The branch it has checked out, or the short commit of a detached `HEAD`. */
-  name: string;
-  /** It is the Main Worktree, which Remove Worktree cannot remove. */
-  main: boolean;
-};
-
-/** What New Worktree reads from the Machine to fill its form. */
-export type WorktreeContext = {
-  root: string;
-  /** Newest first. */
-  local: readonly string[];
-  /** Remote branches the repository has fetched, such as `origin/topic`, newest first. */
-  remote: readonly string[];
-  /** Local branches a Worktree has checked out. */
-  checkedOut: readonly string[];
-  /** The branch Start From holds as the form opens, `null` with no local branch. */
-  startFrom: string | null;
-  /** The Machine's rule for where a Worktree goes, and its home directory. Opaque here. */
-  template: string;
-  home: string;
-};
-
-/** The branch a new Worktree checks out. */
-export type NewWorktreeBranch =
-  | { kind: "new"; name: string; base: string; baseIsRemote: boolean }
-  | { kind: "existing"; name: string }
-  /** A new local branch `name` that tracks the fetched remote branch `remote`. */
-  | { kind: "remote"; remote: string; name: string };
-
-export type WorktreeCreation =
-  /** The Worktree exists, with `workspaceId` the Workspace that opened in it. */
-  | { kind: "created"; workspaceId: string }
-  | { kind: "invalid-name" }
-  | { kind: "branch-exists" }
-  /** The Machine cannot use the Location: it is not empty, or not a place it can create one. */
-  | { kind: "not-empty" }
-  | { kind: "failed" };
-
-/** What Remove Worktree deletes and closes, as the Machine checked it. */
-export type WorktreeRemovalReview = {
-  worktree: Worktree;
-  /** It has uncommitted changes or untracked files. */
-  changes: boolean;
-  /** It has submodule checkouts. */
-  submodules: boolean;
-  /** The Workspaces in it, which the remove kills, and the Terminal Sessions it ends. */
-  workspaces: number;
-  sessions: number;
-  /** Opaque. Names the check, so the Machine refuses a remove when anything changed since. */
-  confirmation: string;
-};
-
-/** Why a Worktree was not removed, or could not be checked. */
-export type WorktreeRemovalFailure =
-  | "main"
-  | "locked"
-  /** Git no longer lists it. */
-  | "missing"
-  /** It, its Workspaces, or their Terminal Sessions changed after the check. Nothing was removed. */
-  | "changed"
-  /** It changed after its Workspaces were killed, so Git kept it. */
-  | "changed-after-closing"
-  /** The Machine stopped before it confirmed the result. */
-  | "interrupted"
-  /** The remove went out and no answer came back, so it may have removed the Worktree. */
-  | "unanswered"
-  /** The Machine did not answer, or refused for another reason. */
-  | "failed";
-
-export type WorktreeRemovalCheck =
-  | { kind: "review"; review: WorktreeRemovalReview }
-  /** An earlier remove of it whose answer was lost went again, and this is its answer. */
-  | { kind: "resumed"; removal: WorktreeRemoval }
-  | { kind: "failed"; failure: WorktreeRemovalFailure };
-
-export type WorktreeRemoval =
-  | { kind: "removed" }
-  | { kind: "failed"; failure: WorktreeRemovalFailure };
 
 /** What New Tab comes to: the Tab it opened, or a failure. */
 export type NewTabResult = { kind: "done"; tab: string } | { kind: "failed" };
@@ -442,31 +343,12 @@ export type MachineClient = {
   /**
    * What a read of `size` of each Pane's screen in `asks` finds, by Pane, for their cards, the
    * Panes read in the order asked. A Pane whose answer did not arrive in time is left out.
-   * `unsupported` from a Machine that sends no previews, whose cards show none.
    */
   panePreviews: (
     machineId: string,
     asks: readonly PreviewAsk[],
     size: PreviewSize,
-  ) => Promise<Readonly<Record<string, PaneRead>> | "unsupported">;
-  /** The branches and rule New Worktree needs, or `null` when the Machine did not answer. */
-  worktreeContext: (machineId: string, worktree: Worktree) => Promise<WorktreeContext | null>;
-  /** Where the Machine's rule places a Worktree for `branch`, `null` when the rule gives none. */
-  worktreeLocation: (context: WorktreeContext, branch: string) => string | null;
-  /**
-   * Creates a Worktree at `location`, which can start with `~/`, and opens a Workspace in it, in
-   * the Group of `workspace` or else a new Group named for the repository.
-   */
-  createWorktree: (
-    machineId: string,
-    workspace: Workspace,
-    context: WorktreeContext,
-    request: { branch: NewWorktreeBranch; location: string },
-  ) => Promise<WorktreeCreation>;
-  /** What removing `worktree` deletes and kills, for the person to confirm. Changes nothing. */
-  checkWorktreeRemoval: (machineId: string, worktree: Worktree) => Promise<WorktreeRemovalCheck>;
-  /** Removes the Worktree `review` names, killing every Workspace in it. */
-  removeWorktree: (machineId: string, review: WorktreeRemovalReview) => Promise<WorktreeRemoval>;
+  ) => Promise<Readonly<Record<string, PaneRead>>>;
   /** Closes this device's connection to a Machine. Nothing on the Machine changes. */
   disconnect: (machineId: string) => void;
   /**

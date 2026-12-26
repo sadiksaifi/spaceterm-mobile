@@ -91,8 +91,7 @@ impl Edits {
                 }
                 Ok(None) => {}
                 // Core answers Stale only when the sequence can no longer run this edit: another
-                // edit holds it, or Core's Workspaces started over. A queued edit is answered
-                // Pending, never Stale. So the journal lets this one go and nothing is sent again.
+                // edit holds it, or Core's Workspaces started over. So the journal lets this one go and nothing is sent again.
                 Err(EditError::Request(RequestError::Refused(Refusal::Stale))) => {
                     *slot = None;
                     if !self.abandon(route, machine) {
@@ -180,7 +179,7 @@ impl Edits {
 
     /// Deletes the journals of pairings `removed` says are gone. A removal whose save failed
     /// keeps its journal, and a later save of it calls no one, so each start sweeps. A journal of
-    /// work protocol 1 becomes its pairing's journal first, as the Machine's own update carries
+    /// work protocol 3 becomes its pairing's journal first, as the Machine's own update carries
     /// its clients' journals.
     pub(crate) fn sweep(&self, removed: impl Fn(&DirectRouteId) -> bool) {
         let Ok(entries) = fs::read_dir(&self.directory) else {
@@ -205,7 +204,7 @@ impl Edits {
         }
     }
 
-    /// Carries `route`'s work protocol 1 journal over, if it has one. Returns whether it has none
+    /// Carries `route`'s work protocol 3 journal over, if it has one. Returns whether it has none
     /// left, so its own journal holds every pending edit. One that could not be read or written
     /// stays, and no editor opens for the pairing until it is carried over: a journal written
     /// meanwhile would hide it.
@@ -221,7 +220,7 @@ impl Edits {
         true
     }
 
-    /// Writes the work protocol 1 journal at `path` as `route`'s journal, unless it has one
+    /// Writes the work protocol 3 journal at `path` as `route`'s journal, unless it has one
     /// already. Returns whether the old one can go: kept on disk, or one this build cannot read,
     /// which was never going to be sent again.
     fn upgrade(&self, path: &std::path::Path, route: &DirectRouteId) -> bool {
@@ -240,7 +239,7 @@ impl Edits {
         };
         let upgraded = bytes
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .and_then(|mut journal| upgrade_work_1(&mut journal).map(|()| journal))
+            .and_then(|mut journal| upgrade_work_3(&mut journal).map(|()| journal))
             .filter(readable_journal)
             .and_then(|journal| serde_json::to_vec(&journal).ok());
         let Some(upgraded) = upgraded else {
@@ -350,10 +349,10 @@ impl Recovered {
     }
 }
 
-/// Each pairing's journal, for work protocol 3.
-const JOURNAL_PREFIX: &str = "work-3-edits-";
-/// The journals of work protocol 1.
-const RETIRED_JOURNAL_PREFIX: &str = "workspace-edits-";
+/// Each pairing's journal, for work protocol 4.
+const JOURNAL_PREFIX: &str = "work-4-edits-";
+/// The journals of work protocol 3.
+const RETIRED_JOURNAL_PREFIX: &str = "work-3-edits-";
 
 fn journal_name(route: &DirectRouteId) -> String {
     format!("{JOURNAL_PREFIX}{}.json", hex(route))
@@ -368,7 +367,7 @@ fn journal_route(name: &str) -> Option<DirectRouteId> {
     route_named(name.strip_prefix(JOURNAL_PREFIX)?)
 }
 
-/// The pairing a journal of work protocol 1 belongs to, read back from its name.
+/// The pairing a journal of work protocol 3 belongs to, read back from its name.
 fn retired_journal_route(name: &str) -> Option<DirectRouteId> {
     route_named(name.strip_prefix(RETIRED_JOURNAL_PREFIX)?)
 }
@@ -385,48 +384,37 @@ fn route_named(rest: &str) -> Option<DirectRouteId> {
     Some(route)
 }
 
-/// Carries a journal of work protocol 1 to work protocol 3, as SpaceTerm Core's own update does
-/// for its clients' journals (`drop_work_1_edits` in its `migration/client_files.rs`). The edits
-/// that name an operation work 3 no longer has go, since the Machine retired their outcomes, and
-/// each unseen one dropped counts as forgotten. Every other edit stays, and its retry receives
-/// the outcome the Machine kept. `None` when the journal is not one.
-fn upgrade_work_1(journal: &mut Value) -> Option<()> {
-    let retired = |edit: &Value| {
-        edit.pointer("/mutation/Close/target/Worktree").is_some()
-            || edit.pointer("/mutation/Worktree/OpenTab").is_some()
+/// Carries a journal of work protocol 3 to work protocol 4, as SpaceTerm Core's own update does
+/// for its clients' journals (`retain_operations` in its `migration/client_files.rs`). The edits
+/// that name an operation work 4 no longer has go, since the Machine dropped their outcomes. Every
+/// other edit stays, and its retry receives the outcome the Machine kept. `None` when the journal
+/// is not one.
+fn upgrade_work_3(journal: &mut Value) -> Option<()> {
+    let removed = |edit: &Value| {
+        ["Worktree", "SetWorkspaceGroup", "RenameGroup", "Ungroup"]
+            .iter()
+            .any(|kind| edit.get("mutation").is_some_and(|m| m.get(kind).is_some()))
     };
+    // Create Workspace no longer names a Group.
     let current = |edit: &mut Value| {
-        // Create Workspace now names a Group, and an edit from before Groups names none.
         if let Some(create) = edit
             .pointer_mut("/mutation/CreateWorkspace")
             .and_then(Value::as_object_mut)
         {
-            create.entry("group").or_insert(Value::Null);
-        }
-        // Work 3 removes no Worktree for a pinned Workspace, and the Machine keeps that refusal
-        // as a Worktree changed since its review.
-        if let Some(failure) = edit
-            .pointer_mut("/outcome/WorktreeFailed")
-            .filter(|failure| *failure == "Pinned")
-        {
-            *failure = Value::from("Changed");
+            create.remove("group");
         }
     };
     let journal = journal.as_object_mut()?;
     for field in ["pending", "last"] {
         let edit = journal.get_mut(field)?;
-        if retired(edit) {
+        if removed(edit) {
             *edit = Value::Null;
         }
         current(edit);
     }
     let unseen = journal.get_mut("unseen").and_then(Value::as_array_mut)?;
-    let before = unseen.len();
-    unseen.retain(|edit| !retired(edit));
+    unseen.retain(|edit| !removed(edit));
     unseen.iter_mut().for_each(current);
-    let dropped = (before - unseen.len()) as u64;
-    let forgotten = journal.get("forgotten").and_then(Value::as_u64)?;
-    journal.insert("forgotten".into(), forgotten.saturating_add(dropped).into());
     Some(())
 }
 
@@ -590,39 +578,49 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_carries_a_work_1_journal_over_with_the_edits_work_3_still_has() {
+    fn a_sweep_carries_a_work_3_journal_over_with_the_edits_work_4_still_has() {
         use serde_json::json;
         let mut nonce = [0u8; 8];
         getrandom::fill(&mut nonce).unwrap();
         let directory = std::env::temp_dir().join(format!("spaceterm-upgrade-{}", hex(&nonce)));
         fs::create_dir_all(&directory).unwrap();
         let id = |byte: u8| json!(vec![byte; 32]);
-        let rename = json!({
-            "sequence": 6,
-            "mutation": { "RenameWorkspace": { "workspace": id(1), "version": 0, "name": "web" } },
-        });
-        let open_tab = json!({
+        let create = |group: Option<Value>| {
+            let mut fields =
+                json!({ "name": "web", "directory": "/src/web", "control": "Creator" });
+            if let Some(group) = group {
+                fields["group"] = group;
+            }
+            json!({ "sequence": 6, "mutation": { "CreateWorkspace": fields } })
+        };
+        let new_worktree = json!({
             "sequence": 5,
-            "mutation": { "Worktree": { "OpenTab": {
-                "workspace": id(1), "source": null, "root": "/src/api",
-                "path": "/worktrees/api/feature", "control": "Creator",
+            "mutation": { "Worktree": { "Create": {
+                "workspace": id(1), "root": "/src/api", "path": "/worktrees/api/feature",
+                "branch": { "Existing": { "name": "feature" } }, "control": "Unclaimed",
             } } },
             "outcome": { "Accepted": { "target": id(2) } },
         });
-        let journal = |last: Value, unseen: Value, forgotten: u64| {
+        let journal = |pending: Value, last: Value, unseen: Value| {
             json!({
                 "core": id(7),
                 "client": id(8),
-                "pending": rename,
+                "pending": pending,
                 "last": last,
                 "unseen": unseen,
-                "forgotten": forgotten,
+                "forgotten": 0,
                 "forgotten_presented": 0,
             })
         };
         let (kept, removed, unreadable) = ([1; 32], [2; 32], [3; 32]);
-        let retired = |route: &DirectRouteId| directory.join(retired_journal_name(route));
-        let before = journal(open_tab.clone(), json!([open_tab]), 0);
+        // The name the work protocol 3 app wrote, spelled out so a change to the prefix shows.
+        let retired =
+            |route: &DirectRouteId| directory.join(format!("work-3-edits-{}.json", hex(route)));
+        let before = journal(
+            create(Some(Value::Null)),
+            new_worktree.clone(),
+            json!([new_worktree]),
+        );
         for route in [kept, removed] {
             fs::write(retired(&route), serde_json::to_vec(&before).unwrap()).unwrap();
         }
@@ -633,7 +631,7 @@ mod tests {
         let upgraded: Value =
             serde_json::from_slice(&fs::read(directory.join(journal_name(&kept))).unwrap())
                 .unwrap();
-        assert_eq!(upgraded, journal(Value::Null, json!([]), 1));
+        assert_eq!(upgraded, journal(create(None), Value::Null, json!([])));
         for route in [removed, unreadable] {
             assert!(!directory.join(journal_name(&route)).exists());
         }

@@ -28,8 +28,6 @@ export type HomeView =
   | {
       kind: "workspaces";
       rows: readonly WorkspaceRow[];
-      /** The rows are what a search matched, listed on their own rather than in their Groups. */
-      searching: boolean;
       canCreateWorkspace: boolean;
     }
   | { kind: "no-results"; query: string; canCreateWorkspace: boolean };
@@ -43,6 +41,9 @@ const UNREACHABLE_PRIORITY: readonly UnreachableState[] = [
   "still-not-connected",
   "not-connected",
 ];
+
+/** The states that say which side to update, shown only when they are so of every Machine. */
+const TOO_OLD: readonly UnreachableState[] = ["core-too-old", "app-too-old"];
 
 /** Every Workspace this device knows, Machine by Machine in the order they were paired. */
 export function workspaceRows({ machines }: MachinesSnapshot): readonly WorkspaceRow[] {
@@ -69,7 +70,9 @@ export function homeView(snapshot: MachinesSnapshot, query = ""): HomeView {
     const state =
       UNREACHABLE_PRIORITY.find((candidate) =>
         machines.some((machine) => machine.connection === candidate),
-      ) ?? "not-connected";
+      ) ??
+      TOO_OLD.find((candidate) => machines.every((machine) => machine.connection === candidate)) ??
+      "not-connected";
     const machine = machines.length === 1 ? { id: machines[0].id, name: machines[0].name } : null;
     return { kind: "unreachable", state, machine };
   }
@@ -80,11 +83,11 @@ export function homeView(snapshot: MachinesSnapshot, query = ""): HomeView {
     if (matches.length === 0) {
       return { kind: "no-results", query: query.trim(), canCreateWorkspace: anyConnected };
     }
-    return { kind: "workspaces", rows: matches, searching: true, canCreateWorkspace: anyConnected };
+    return { kind: "workspaces", rows: matches, canCreateWorkspace: anyConnected };
   }
 
   if (rows.length === 0) return { kind: "no-workspaces", canCreateWorkspace: true };
-  return { kind: "workspaces", rows, searching: false, canCreateWorkspace: anyConnected };
+  return { kind: "workspaces", rows, canCreateWorkspace: anyConnected };
 }
 
 export function isSearchable(view: HomeView): view is SearchableHomeView {

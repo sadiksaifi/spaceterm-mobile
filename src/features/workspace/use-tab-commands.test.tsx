@@ -47,9 +47,6 @@ function workspace(tabs: Tab[], id = "w"): Workspace {
     directory: "~/srv/api",
     terminalSessions: tabs.length,
     tabs,
-    worktree: null,
-    group: null,
-    missing: null,
   };
 }
 

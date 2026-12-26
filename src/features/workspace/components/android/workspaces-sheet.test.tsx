@@ -59,7 +59,7 @@ jest.mock("@expo/ui/jetpack-compose", () => {
     jest.requireActual<typeof import("react-native")>("react-native");
   const Pass = ({ children }: MockProps) => <View>{children}</View>;
   const Trigger = ({ children }: MockProps) => <View>{children}</View>;
-  // A row's tap and its touch and hold, or a Group row's tap.
+  // A row's tap and its touch and hold.
   const clickable = (modifiers: unknown[] = []) =>
     modifiers.find((each) =>
       ["combinedClickable", "clickable"].includes((each as { name?: string }).name ?? ""),
@@ -182,11 +182,11 @@ jest.mock("@/modules/swipe-row", () => {
 const tab = (id: string): Tab => ({ id, name: id, panes: [] });
 
 /**
- * A Machine with Workspaces `a` and `b`, the `grouped` ones in one Group. Each test gets its own
- * Machine, so the commands and grid state the app keeps do not carry over.
+ * A Machine with Workspaces `a` and `b`. Each test gets its own Machine,
+ * so the commands and grid state the app keeps do not carry over.
  */
 let machines = 0;
-function fakeClient({ grouped = [] as readonly string[] } = {}) {
+function fakeClient() {
   const id = `mac-${(machines += 1)}`;
   const machine = {
     id,
@@ -198,9 +198,6 @@ function fakeClient({ grouped = [] as readonly string[] } = {}) {
       directory: `~/${each}`,
       terminalSessions: 1,
       tabs: [tab(`t${each}`)],
-      worktree: null,
-      group: grouped.includes(each) ? { id: "g", name: "Group", namedAt: 1 } : null,
-      missing: null,
     })),
   };
   const snapshot = {
@@ -409,43 +406,5 @@ describe("a sheet asked for again before it has left", () => {
     expect(mockNative).toEqual(["up", "up", "down"]);
     await act(async () => mockSlid());
     expect(sessions.get("a")!.sheet).toBe(false);
-  });
-});
-
-describe("a Group in the sheet", () => {
-  it("opens again with the one on screen's Group open, however soon the sheet comes back", async () => {
-    jest.useFakeTimers();
-    const machine = fakeClient({ grouped: ["a", "b"] });
-    await openSheet(machine);
-    expect(screen.getByText("b")).toBeTruthy();
-
-    await fireEvent.press(screen.getByText("Group"));
-    expect(screen.queryByText("b")).toBeNull();
-
-    await act(async () => sessions.get("a")!.closeWorkspaces());
-    // It slides down as it was.
-    expect(screen.queryByText("b")).toBeNull();
-    await act(async () => mockSlid());
-    // Before the sheet put away starts over.
-    await act(async () => jest.advanceTimersByTime(100));
-    await act(async () => sessions.get("a")!.openWorkspaces());
-    expect(screen.getByText("b")).toBeTruthy();
-  });
-
-  it("keeps the Group it opened with open as it slides down for a switch out of it", async () => {
-    jest.useFakeTimers();
-    const machine = fakeClient({ grouped: ["a"] });
-    await openSheet(machine);
-    // Collapsed on this device, and open only for the Workspace on screen.
-    await fireEvent.press(screen.getByText("Group"));
-    await act(async () => sessions.get("a")!.closeWorkspaces());
-    await act(async () => mockSlid());
-    await act(async () => jest.advanceTimersByTime(800));
-    await act(async () => sessions.get("a")!.openWorkspaces());
-    expect(screen.getAllByText("a").length).toBeGreaterThan(0);
-
-    await fireEvent.press(screen.getByText("b"));
-    expect(screen).toHavePathname(`/workspace/${machine.id}/b`);
-    expect(screen.getAllByText("a").length).toBeGreaterThan(0);
   });
 });

@@ -332,7 +332,7 @@ function fakeClient(machineId: string, reads: () => Readonly<Record<string, Pane
         id: machineId,
         name: "MacBook Pro",
         connection: "connected",
-        workspaces: [{ ...workspace, worktree: null, group: null, missing: null }],
+        workspaces: [{ ...workspace }],
       },
     ],
   } as unknown as MachinesSnapshot;

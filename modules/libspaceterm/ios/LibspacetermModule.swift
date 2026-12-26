@@ -228,85 +228,13 @@ public class LibspacetermModule: Module {
         asked: asked)
     }.runOnQueue(edits)
 
-    // `nil` from a Machine that reads no previews.
     AsyncFunction("panePreviewWindows") {
-      (machineId: String, targets: [PreviewAsk], columns: Int, rows: Int) -> [[String: Any]]? in
-      switch shared.panePreviewWindows(
+      (machineId: String, targets: [PreviewAsk], columns: Int, rows: Int) -> [[String: Any]] in
+      shared.panePreviewWindows(
         machineId: machineId,
         targets: targets.map { PreviewTarget(pane: $0.pane, known: $0.known) },
         columns: UInt16(clamping: columns), rows: UInt16(clamping: rows)
-      ) {
-      case .read(let previews): previews.map(panePreview)
-      case .unsupported: nil
-      }
-    }.runOnQueue(edits)
-
-    AsyncFunction("worktreeContext") { (machineId: String, root: String) -> [String: Any]? in
-      shared.worktreeContext(machineId: machineId, root: root).map { context in
-        [
-          "root": context.root,
-          "local": context.local,
-          "remote": context.remote,
-          "checkedOut": context.checkedOut,
-          "startFrom": context.startFrom as Any? ?? NSNull(),
-          "template": context.template,
-          "home": context.home,
-        ]
-      }
-    }.runOnQueue(edits)
-
-    Function("worktreeLocation") {
-      (template: String, home: String, root: String, branch: String) -> String? in
-      shared.worktreeLocation(template: template, home: home, root: root, branch: branch)
-    }
-
-    AsyncFunction("createWorktree") {
-      (machineId: String, workspaceId: String, root: String, home: String, location: String,
-        kind: String,
-        name: String, base: String) -> [String: Any] in
-      let branch: NewWorktreeBranch
-      switch kind {
-      case "existing": branch = .existing(name: name)
-      case "remote": branch = .remote(remote: base, name: name)
-      case "new-from-remote": branch = .new(name: name, base: base, baseIsRemote: true)
-      default: branch = .new(name: name, base: base, baseIsRemote: false)
-      }
-      switch shared.createWorktree(
-        machineId: machineId, workspaceId: workspaceId, root: root, home: home, location: location,
-        branch: branch)
-      {
-      case .created(let workspace): return ["kind": "created", "workspaceId": workspace]
-      case .invalidName: return ["kind": "invalid-name"]
-      case .branchExists: return ["kind": "branch-exists"]
-      case .notEmpty: return ["kind": "not-empty"]
-      case .failed: return ["kind": "failed"]
-      }
-    }.runOnQueue(edits)
-
-    AsyncFunction("checkWorktreeRemoval") {
-      (machineId: String, root: String, path: String) -> [String: Any] in
-      switch shared.checkWorktreeRemoval(machineId: machineId, root: root, path: path) {
-      case .review(let review):
-        return [
-          "kind": "review",
-          "boot": review.boot,
-          "confirmation": review.confirmation,
-          "changes": review.changes,
-          "submodules": review.submodules,
-          "workspaces": Int(review.workspaces),
-          "sessions": Int(review.sessions),
-        ]
-      case .resumed(let removal): return ["kind": "resumed", "removal": removalAnswer(removal)]
-      case .failed(let failure): return ["kind": "failed", "failure": removalFailure(failure)]
-      }
-    }.runOnQueue(edits)
-
-    AsyncFunction("removeWorktree") {
-      (machineId: String, root: String, path: String, boot: String, confirmation: String)
-        -> [String: Any] in
-      removalAnswer(
-        shared.removeWorktree(
-          machineId: machineId, root: root, path: path, boot: boot, confirmation: confirmation))
+      ).map(panePreview)
     }.runOnQueue(edits)
   }
 
@@ -362,13 +290,9 @@ private func workspace(_ workspace: WorkspaceSummary) -> [String: Any] {
     "id": workspace.id,
     "name": workspace.name,
     "directory": workspace.directory,
-    "branch": workspace.branch as Any? ?? NSNull(),
     "terminalSessions": Int(workspace.terminalSessions),
     "seen": workspace.seen,
     "tabs": workspace.tabs.map(tab),
-    "worktree": workspace.worktree.map(worktree) as Any? ?? NSNull(),
-    "group": workspace.group.map(group) as Any? ?? NSNull(),
-    "missing": workspace.missing.map(missing) as Any? ?? NSNull(),
   ]
 }
 
@@ -508,46 +432,13 @@ private func side(_ side: PaneSide) -> String {
   }
 }
 
-private func worktree(_ worktree: WorktreeSummary) -> [String: Any] {
-  ["root": worktree.root, "path": worktree.path, "name": worktree.name, "main": worktree.main]
-}
-
-private func group(_ group: GroupSummary) -> [String: Any] {
-  ["id": group.id, "name": group.name, "namedAt": Double(group.namedAt)]
-}
-
-private func missing(_ missing: MissingDirectory) -> String {
-  switch missing {
-  case .worktree: return "worktree"
-  case .directory: return "directory"
-  }
-}
-
 private func connection(_ connection: Connection) -> String {
   switch connection {
   case .connected: return "connected"
   case .connecting: return "connecting"
   case .disconnected: return "disconnected"
+  case .coreTooOld: return "core-too-old"
+  case .appTooOld: return "app-too-old"
   case .unavailable: return "unavailable"
-  }
-}
-
-private func removalAnswer(_ removal: WorktreeRemoval) -> [String: Any] {
-  switch removal {
-  case .removed: return ["kind": "removed"]
-  case .failed(let failure): return ["kind": "failed", "failure": removalFailure(failure)]
-  }
-}
-
-private func removalFailure(_ failure: WorktreeRemovalFailure) -> String {
-  switch failure {
-  case .main: return "main"
-  case .locked: return "locked"
-  case .missing: return "missing"
-  case .changed: return "changed"
-  case .changedAfterClosing: return "changed-after-closing"
-  case .interrupted: return "interrupted"
-  case .unanswered: return "unanswered"
-  case .failed: return "failed"
   }
 }

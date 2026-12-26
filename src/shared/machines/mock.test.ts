@@ -14,7 +14,6 @@ const mac: MockMachine = {
     "/Users/you/Projects/app": [],
     "/var/root": "unavailable",
   },
-  branches: { "/Users/you/Projects/app": "main" },
   workspaces: [],
 };
 
@@ -24,9 +23,6 @@ const workspace = {
   directory: "~/Projects/app",
   terminalSessions: 1,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };
 
 describe("the mock client", () => {
@@ -58,7 +54,6 @@ describe("the mock client", () => {
     expect(workspaces?.[0]).toMatchObject({
       name: "app",
       directory: "~/Projects/app",
-      branch: "main",
     });
     expect(changes).toBe(1);
   });
@@ -232,9 +227,6 @@ describe("the mock client", () => {
             ...workspace,
             terminalSessions: 3,
             tabs: [],
-            worktree: null,
-            group: null,
-            missing: null,
           },
         ],
       },
@@ -244,7 +236,7 @@ describe("the mock client", () => {
     expect(await client.restartCore("away")).toEqual({ kind: "failed" });
     expect(await client.restartCore("mac")).toEqual({ kind: "done" });
     expect(client.getSnapshot().machines[0]?.workspaces).toEqual([
-      { ...workspace, terminalSessions: 0, tabs: [], worktree: null, group: null, missing: null },
+      { ...workspace, terminalSessions: 0, tabs: [] },
     ]);
   });
 

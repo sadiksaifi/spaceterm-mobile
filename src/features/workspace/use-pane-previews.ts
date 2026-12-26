@@ -195,15 +195,6 @@ const listedBy = (snapshot: MachinesSnapshot, machineId: string): ReadonlySet<st
       ?.workspaces?.flatMap((each) => each.tabs.flatMap((tab) => tab.panes.map(({ id }) => id))),
   );
 
-/** Lets go of every screen of `machineId`'s Panes, as of a Machine that sends none. */
-function forget(machineId: string) {
-  for (const map of [lastRead, marks]) {
-    for (const each of map.keys()) {
-      if (each.startsWith(`${machineId}/`)) map.delete(each);
-    }
-  }
-}
-
 /** Lets go of the last screens of Panes `snapshot` no longer lists, and of unpaired Machines. */
 export function pruneScreens(snapshot: MachinesSnapshot) {
   if (snapshot.starting) return;
@@ -238,7 +229,6 @@ export async function readAhead(
     const { asks, held } = asking([panes], new Set(), shownOf);
     const asked = ask();
     const reply = await client.panePreviews(machineId, asks, size).catch(() => NO_READS);
-    if (reply === "unsupported") return forget(machineId);
     const { read } = screensOf(reply, held);
     const answer = settle(machineId, read, shownOf, asked, Date.now());
     remember(machineId, answer, listedBy(client.getSnapshot(), machineId));
@@ -391,14 +381,6 @@ export function usePanePreviews(
         const asked = ask();
         const reply = await panePreviews(machineId, asks, { columns, rows }).catch(() => NO_READS);
         if (stopped) return;
-        if (reply === "unsupported") {
-          forget(machineId);
-          late.current = new Set();
-          warming.current.clear();
-          setScreens(NONE);
-          timer = setTimeout(next, PREVIEW_EVERY);
-          return;
-        }
         const now = Date.now();
         const { read, late: unavailable } = screensOf(reply, held);
         // A Pane stays asked for until a read answers with its screen or its state: one left out,

@@ -21,14 +21,13 @@ import {
 } from "react";
 import { AppState, BackHandler, useWindowDimensions } from "react-native";
 
-import { listedRows, listEntries } from "@/features/home/groups";
 import { workspaceRows, type WorkspaceRow } from "@/features/home/model";
 import { useRowAlerts, type RowAlerts } from "@/features/home/row-alerts";
 import { newWorkspaceHref } from "@/features/new-workspace/entry";
 import { useMachineClient, useMachines } from "@/shared/machines/client";
 import type { Pane, SplitSide, Tab, Workspace } from "@/shared/machines/model";
 
-import { askAction, takeAction, takeSwitch, useSwitchesAsked, type WorkspaceAction } from "./entry";
+import { askAction, takeAction, type WorkspaceAction } from "./entry";
 import { namedTiles, previewRoom, type Size } from "./canvas";
 import { useContentSlide } from "./content-slide";
 import { headerText, type HeaderText } from "./frame-model";
@@ -42,10 +41,8 @@ import { useSavedView, useSavedViews } from "./saved-views";
 import { previewSize } from "./snapshot";
 import { useTerminalFontSize } from "./terminal";
 import { readAhead, usePanePreviews, useTilesShown, type Screens } from "./use-pane-previews";
-import { useRemoveWorktree, type RemoveWorktree } from "./use-remove-worktree";
 import { stillShows, useTabCommands, type SplitView, type TabCommands } from "./use-tab-commands";
 import { tabSlide, workspaceSlide } from "./slide";
-import { worktreeMenu, type WorktreeMenu } from "./worktree-menu";
 import { zoomStep } from "./zoom-step";
 
 /** How a Pane screen comes in: zoomed in from its tile, from a split's side, faded in, or at once. */
@@ -79,7 +76,6 @@ export type WorkspaceSession = {
   row: WorkspaceRow;
   commands: TabCommands;
   alerts: RowAlerts;
-  removal: RemoveWorktree;
   /** The last screens of the Workspace's Panes, by Pane. */
   screens: Screens;
   /**
@@ -204,13 +200,6 @@ export type WorkspaceSession = {
    */
   swipe: (phase: "moving" | "back" | "gone") => void;
   switchTo: (row: WorkspaceRow) => void;
-  /**
-   * The Workspaces as the Workspaces sheet lists them now, Grouped or as search results. A
-   * Workspace picked from it, or from a row's menu in it, slides in from where it sits there.
-   */
-  listedAs: (rows: readonly WorkspaceRow[]) => void;
-  /** The Worktree items of a Workspaces sheet row's menu. */
-  worktreeMenu: (row: WorkspaceRow) => WorktreeMenu | null;
   /** Absent while no connected Machine can take a new Workspace. */
   onNewWorkspace: (() => void) | undefined;
   onBack: () => void;
@@ -331,14 +320,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }),
     );
   };
-  // What opens once the sheet has gone down: a screen that would open under the sheet, which is a
-  // window of its own, and stay there. It opens over the Workspace that asked for it only.
-  const afterSheet = useRef<{ key: string; open: () => void } | null>(null);
-  const leaveSheetFor = (open: () => void) => {
-    if (!sheetUp.current) return open();
-    afterSheet.current = { key, open };
-    showSheet(false);
-  };
   const slide = useContentSlide();
   // What the header said as another Workspace took this one's place, which it says until that
   // Workspace's content starts to slide in. The picture of this one stands still until then, some
@@ -378,19 +359,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
     return true;
   };
-  // As the Workspaces sheet listed them last: the list every switch but New Worktree's comes from.
-  const sheetListed = useRef<readonly WorkspaceRow[] | null>(null);
-  const switchTo = (
-    next: WorkspaceRow,
-    action?: WorkspaceAction,
-    listed: readonly WorkspaceRow[] = sheetListed.current ?? listedRows(listEntries(rows)),
-  ) => {
+  const switchTo = (next: WorkspaceRow, action?: WorkspaceAction) => {
     if (sheetUp.current) {
       if (switched.current) return;
       switched.current = true;
       showSheet(false);
     }
-    const order = listed.map((each) => each.key);
+    const order = rows.map((each) => each.key);
     slide.move(
       workspaceSlide(order, key, next.key),
       () => {
@@ -508,7 +483,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   // The Pane screen on top as of the last event, not the last render, for a split that answers
   // after the person moved on.
   const showingNow = useRef<ShownPane | null | undefined>(undefined);
-  // Whether the Workspace route is on top: not under Settings, a New Worktree, or another screen.
+  // Whether the Workspace route is on top: not under Settings or another screen.
   const focused = useIsFocused();
   // What the Workspace shows. The commands below read the same view of the Tabs.
   const shown = shownView(saved, workspace.tabs);
@@ -613,7 +588,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     );
   });
 
-  // The Pane screens follow the shown Tab's saved zoom: a change of Tab or of Worktree, or the
+  // The Pane screens follow the shown Tab's saved zoom: a change of Tab or of Workspace, or the
   // zoomed Pane closing, goes to that Tab's zoomed Pane or its canvas at once. This is the one
   // place a Pane screen is told to leave. `heading` is where the last step went. Under another
   // screen, as Machine Settings opened from the Machine's state, it waits until the Workspace is on
@@ -703,41 +678,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     );
   };
 
-  // New Tab, New Worktree, or Remove Worktree from another Workspace's menu, once the Tabs show.
-  const newWorktreeHref: Href = {
-    pathname: "/new-worktree/[machineId]/[workspaceId]",
-    params: { machineId, workspaceId },
-  };
-  const removal = useRemoveWorktree({
-    client,
-    machineId,
-    workspaceId,
-    worktree: shownWorkspace?.worktree ?? null,
-    connected,
-    gone: (machine, other) =>
-      workspaceView(client.getSnapshot(), machine, other, null).kind === "gone",
-  });
+  // New Tab from another Workspace's menu, once the Tabs show.
   const runAction = useEffectEvent(() => {
-    const action = takeAction(key);
-    if (action === "new-tab") commands.newTab();
-    // From another Workspace's row the sheet is still on its way down as this one comes in.
-    else if (action === "new-worktree") leaveSheetFor(() => router.navigate(newWorktreeHref));
-    else if (action === "remove-worktree") removal.start?.();
+    if (takeAction(key) === "new-tab") commands.newTab();
   });
   useEffect(() => {
     if (connected) runAction();
   }, [connected, key]);
-
-  // The Workspace New Worktree opened takes this one's place once it is listed and this one is on
-  // top again.
-  const switchAsked = useEffectEvent(() => {
-    if (!navigation.isFocused()) return;
-    const to = takeSwitch(key, (other) => rows.some((each) => each.key === other));
-    const next = rows.find((each) => each.key === to);
-    if (next !== undefined) switchTo(next, undefined, listedRows(listEntries(rows)));
-  });
-  const switchesAsked = useSwitchesAsked();
-  useEffect(() => switchAsked(), [snapshot, focused, key, switchesAsked]);
 
   // The app going to the background leaves the view, for a split answered meanwhile.
   const toBackground = useEffectEvent(() => commands.leaveView());
@@ -894,7 +841,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     row,
     commands,
     alerts,
-    removal,
     screens,
     tilesShown: tilesShown.tell,
     bandShown,
@@ -918,10 +864,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         sheetAgain.current = true;
         return;
       }
-      // Opened again on its way down, it is a new sheet, which takes a switch of its own, and
-      // nothing opens in its place.
+      // Opened again on its way down, it is a new sheet, which takes a switch of its own.
       switched.current = false;
-      afterSheet.current = null;
       showSheet(true);
     },
     sheetGone: () => {
@@ -933,9 +877,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       sheetUp.current = false;
       switched.current = false;
-      const after = afterSheet.current;
-      afterSheet.current = null;
-      if (after?.key === key) after.open();
       reopenSheet();
     },
     closeWorkspaces,
@@ -1022,19 +963,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     switchTo: (next) => {
       if (next.key !== key) switchTo(next);
     },
-    listedAs: (listed) => {
-      sheetListed.current = listed;
-    },
-    worktreeMenu: (other) =>
-      worktreeMenu(other, {
-        // The form opens once the sheet is down: opened at once, it would be under the sheet.
-        onNewWorktree:
-          other.key === key
-            ? () => leaveSheetFor(() => router.navigate(newWorktreeHref))
-            : () => switchTo(other, "new-worktree"),
-        onRemoveWorktree:
-          other.key === key ? removal.start : () => switchTo(other, "remove-worktree"),
-      }),
     onNewWorkspace: (() => {
       const href = newWorkspaceHref(snapshot);
       return href === null ? undefined : () => router.navigate(href);
@@ -1071,7 +999,4 @@ const EMPTY: Workspace = {
   directory: "",
   terminalSessions: 0,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };

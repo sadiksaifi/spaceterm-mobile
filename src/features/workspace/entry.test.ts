@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { MachinesSnapshot, Pane, Tab, Workspace } from "@/shared/machines/model";
 
-import { askSwitch, restoredPane, takeAction, takeSwitch, workspaceHref } from "./entry";
+import { restoredPane, takeAction, workspaceHref } from "./entry";
 
 describe("workspaceHref", () => {
   it("links the Workspace's canvas", () => {
@@ -60,9 +60,6 @@ describe("restoredPane", () => {
       directory: "~/w",
       terminalSessions: tabs.length,
       tabs,
-      worktree: null,
-      group: null,
-      missing: null,
     };
     const machine = { id: "mac", name: "mac", connection: "connected", workspaces: [workspace] };
     return { starting: false, machines: [machine as MachinesSnapshot["machines"][number]] };
@@ -84,22 +81,5 @@ describe("restoredPane", () => {
       restoredPane(listing([tab("t1", "a")]), "mac", "w", { tab: "t1", zoom: { t1: "a" } }),
     ).toBeNull();
     expect(restoredPane(listing([]), "mac", "other", { tab: "t1", zoom: { t1: "a" } })).toBeNull();
-  });
-});
-
-describe("a switch New Worktree asks for", () => {
-  it("waits until the Workspace is listed, then is taken once", () => {
-    askSwitch("mac/w", "mac/w2", 0);
-
-    expect(takeSwitch("mac/w", () => false, 1)).toBeNull();
-    expect(takeSwitch("mac/w", (key) => key === "mac/w2", 2)).toBe("mac/w2");
-    expect(takeSwitch("mac/w", () => true, 3)).toBeNull();
-  });
-
-  it("is let go of when the Workspace is not listed in time", () => {
-    askSwitch("mac/w", "mac/w2", 0);
-
-    expect(takeSwitch("mac/w", () => false, 60_000)).toBeNull();
-    expect(takeSwitch("mac/w", () => true, 60_001)).toBeNull();
   });
 });

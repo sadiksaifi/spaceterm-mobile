@@ -42,7 +42,6 @@ import { ScreenHost } from "@/shared/ui/android/screen-host";
 import { SnackbarSlot, useSnackbar } from "@/shared/ui/android/snackbar";
 
 import { FindBar } from "./components/android/find-bar";
-import { RemovalDialogs } from "./components/android/removal-dialogs";
 import { TabDialogs } from "./components/android/tab-dialogs";
 import { WorkspacesSheet } from "./components/android/workspaces-sheet";
 import type FrameContract from "./frame";
@@ -84,7 +83,7 @@ const COVER_KEPT = 300;
  */
 export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const session = useWorkspace();
-  const { commands, alerts, row, picking } = session;
+  const { commands, alerts, picking } = session;
   // A card growing into its Pane's screen is named as it starts, before its screen is there.
   const growing = useGrowingPane();
   const named = session.named ?? growing;
@@ -235,7 +234,6 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
               snackbar={<SnackbarSlot {...snackbar} bottom={insets.bottom + 16} />}
             />
             <TabDialogs commands={commands} />
-            <RemovalDialogs removal={session.removal} machine={row.machineName} />
             <RowAlertsView alerts={alerts} />
           </ScreenHost>
         </View>

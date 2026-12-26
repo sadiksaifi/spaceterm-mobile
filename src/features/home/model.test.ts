@@ -8,23 +8,15 @@ const mobile: Workspace = {
   id: "w1",
   name: "spaceterm-mobile",
   directory: "~/Projects/spaceterm-mobile",
-  branch: "main",
   terminalSessions: 1,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };
 const desktop: Workspace = {
   id: "w2",
   name: "spaceterm-desktop",
   directory: "~/Projects/spaceterm-desktop",
-  branch: "fix/sidebar",
   terminalSessions: 1,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };
 const logs: Workspace = {
   id: "w3",
@@ -32,9 +24,6 @@ const logs: Workspace = {
   directory: "/var/log",
   terminalSessions: 1,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };
 
 function connected(name: string, workspaces: readonly Workspace[]): Machine {
@@ -154,6 +143,20 @@ describe("homeView", () => {
       starting: false,
     });
     expect(view).toMatchObject({ kind: "unreachable", state: "still-not-connected" });
+  });
+
+  it("says a side is too old only once that is so of every Machine", () => {
+    const old = unreachable("Home Server", "core-too-old");
+    const state = (machine: Machine) => homeView({ machines: [old, machine], starting: false });
+    expect(state(unreachable("Mac mini", "not-connected"))).toMatchObject({
+      state: "not-connected",
+    });
+    expect(state(unreachable("Mac mini", "app-too-old"))).toMatchObject({
+      state: "not-connected",
+    });
+    expect(state(unreachable("Mac mini", "core-too-old"))).toMatchObject({
+      state: "core-too-old",
+    });
   });
 });
 

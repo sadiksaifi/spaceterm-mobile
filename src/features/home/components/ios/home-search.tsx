@@ -25,26 +25,16 @@ export function HomeSearch({
   alerts: RowAlerts;
 }) {
   const [query, setQuery] = useState("");
-  // Search hides the navigation bar. When it comes back, a long SwiftUI List keeps the offset it
-  // had without the bar and opens a gap under the title, so the list starts again from the top.
-  // Remove the key once a long list comes back after Cancel without the gap.
-  const [session, setSession] = useState(0);
 
   return (
     <>
-      <HomeContent
-        key={session}
-        view={homeView(snapshot, query)}
-        actions={actions}
-        alerts={alerts}
-      />
+      <HomeContent view={homeView(snapshot, query)} actions={actions} alerts={alerts} />
       <Stack.SearchBar
         placeholder={text.searchWorkspaces}
+        // As the bar hides and comes back, a SwiftUI List moves past its place and jumps back.
+        hideNavigationBar={false}
         onChangeText={(event) => setQuery(event.nativeEvent.text)}
-        onCancelButtonPress={() => {
-          setQuery("");
-          setSession((count) => count + 1);
-        }}
+        onCancelButtonPress={() => setQuery("")}
       />
       <Stack.Toolbar placement="bottom">
         <Stack.Toolbar.SearchBarSlot />

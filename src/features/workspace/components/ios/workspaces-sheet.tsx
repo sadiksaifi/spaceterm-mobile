@@ -13,6 +13,7 @@ import {
   Text,
   TextField,
   VStack,
+  ZStack,
   type TextFieldRef,
 } from "@expo/ui/swift-ui";
 import {
@@ -21,6 +22,7 @@ import {
   animation,
   Animation,
   autocorrectionDisabled,
+  blur,
   buttonStyle,
   contentShape,
   disabled,
@@ -31,10 +33,10 @@ import {
   labelStyle,
   lineLimit,
   listStyle,
+  opacity,
   padding,
   presentationDetents,
   presentationDragIndicator,
-  contentTransition,
   type PresentationDetent,
   shapes,
   submitLabel,
@@ -170,14 +172,9 @@ export function WorkspacesSheet({
                   accessibilityLabel(raised ? text.cancelSearch : text.newWorkspace),
                 ]}
               >
-                {/* As the system's bar: the plus gives way to the X with the system's symbol
-                    transition. The glass is a circle as tall as Search, so the two line up. */}
-                <Image
-                  systemName={raised ? "xmark" : "plus"}
+                {/* The glass is a circle as tall as Search, so the two line up. */}
+                <ZStack
                   modifiers={[
-                    font({ size: 22, weight: "medium" }),
-                    contentTransition("symbolEffect"),
-                    animation(Animation.snappy(), raised),
                     frame({ width: FIELD_HEIGHT, height: FIELD_HEIGHT }),
                     glassEffect({
                       glass: { variant: "regular", interactive: true },
@@ -185,7 +182,10 @@ export function WorkspacesSheet({
                     }),
                     contentShape(shapes.circle()),
                   ]}
-                />
+                >
+                  <BlurredSymbol name="plus" shown={!raised} />
+                  <BlurredSymbol name="xmark" shown={raised} />
+                </ZStack>
               </Button>
             </HStack>
             <List modifiers={[listStyle("plain")]}>
@@ -213,6 +213,26 @@ export function WorkspacesSheet({
         )}
       </Group>
     </BottomSheet>
+  );
+}
+
+/**
+ * One of two symbols that take each other's place in a blur, as the system's bar changes New
+ * Workspace to Cancel on Home. The system's symbol transition draws the plus off to a dot instead.
+ */
+function BlurredSymbol({ name, shown }: { name: "plus" | "xmark"; shown: boolean }) {
+  return (
+    <Image
+      systemName={name}
+      modifiers={[
+        font({ size: 22, weight: "medium" }),
+        blur(shown ? 0 : 8),
+        opacity(shown ? 1 : 0),
+        animation(Animation.easeOut({ duration: 0.2 }), shown),
+        // The button names itself.
+        accessibilityHidden(),
+      ]}
+    />
   );
 }
 

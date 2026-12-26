@@ -88,7 +88,7 @@ export const macbook: MockMachine = {
     {
       id: "w-mobile-scroll",
       name: "spaceterm-mobile",
-      directory: "~/Projects/spaceterm-mobile-fix-scroll",
+      directory: "~/Developer/clients/spaceterm/checkouts/spaceterm-mobile-fix-scroll",
       terminalSessions: 1,
       tabs: [tab("t-scroll", [pane("p-scroll", "zsh")])],
     },

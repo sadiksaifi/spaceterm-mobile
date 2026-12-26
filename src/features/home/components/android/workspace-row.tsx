@@ -105,7 +105,7 @@ export function WorkspaceRowView({
   const directory = (
     <Text
       maxLines={maxLines}
-      overflow="ellipsis"
+      overflow="startEllipsis"
       style={{ typography: "bodyMedium" }}
       color={colors.secondaryText}
     >

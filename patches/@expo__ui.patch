@@ -615,6 +615,25 @@ index 9ca09321e7068ced9a490fdd06dac7a2d8ec3949..28e9c828cb8648559b4a6e1c552a99d0
      Children(UIComposableScope(), filter = { !isSlotView(it) })
    }
  
+diff --git a/android/src/main/java/expo/modules/ui/TextView.kt b/android/src/main/java/expo/modules/ui/TextView.kt
+index 9bd672aa1aa9dda660f13986493388e93bdbdd7a..09e3df7f35abc4803d76a7ee07280c798e989156 100644
+--- a/android/src/main/java/expo/modules/ui/TextView.kt
++++ b/android/src/main/java/expo/modules/ui/TextView.kt
+@@ -108,12 +108,14 @@ enum class TextDecorationType(val value: String) : Enumerable {
+ enum class TextOverflowType(val value: String) : Enumerable {
+   CLIP("clip"),
+   ELLIPSIS("ellipsis"),
++  START_ELLIPSIS("startEllipsis"),
+   VISIBLE("visible");
+ 
+   fun toComposeTextOverflow(): TextOverflow {
+     return when (this) {
+       CLIP -> TextOverflow.Clip
+       ELLIPSIS -> TextOverflow.Ellipsis
++      START_ELLIPSIS -> TextOverflow.StartEllipsis
+       VISIBLE -> TextOverflow.Visible
+     }
+   }
 diff --git a/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt b/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt
 index 292a3a8ec1671a6abb12273a3c2e555f3381ee2d..f6c5c68a95d0e63d59dc2ac87cf1c688d47a1283 100644
 --- a/android/src/main/java/expo/modules/ui/menu/DropdownMenu.kt
@@ -1056,6 +1075,22 @@ index ba36efa65298eff84f5614318ee5b3e8c76ec0f7..5eeed117c568a6835927510e77581019
          }
      };
  }
+diff --git a/build/jetpack-compose/Text/index.d.ts b/build/jetpack-compose/Text/index.d.ts
+index de05205085689d3fd7a33e9d930ed17ff59ce46f..95654d4e5d859197864c3957a94f533510daf73d 100644
+--- a/build/jetpack-compose/Text/index.d.ts
++++ b/build/jetpack-compose/Text/index.d.ts
+@@ -21,9 +21,10 @@ export type TextDecoration = 'none' | 'underline' | 'lineThrough';
+  * Text overflow behavior options.
+  * - 'clip': Clips the overflowing text to fit its container
+  * - 'ellipsis': Uses an ellipsis to indicate that the text has overflowed
++ * - 'startEllipsis': Shows the end of the text after an ellipsis; needs `maxLines` of 1
+  * - 'visible': Renders overflow text outside its container
+  */
+-export type TextOverflow = 'clip' | 'ellipsis' | 'visible';
++export type TextOverflow = 'clip' | 'ellipsis' | 'startEllipsis' | 'visible';
+ /**
+  * Line break strategy options.
+  * - 'simple': Basic line breaking.
 diff --git a/ios/BottomSheetView.swift b/ios/BottomSheetView.swift
 index b331018ac492033c951ab5d51add0a98292e0989..32f60138ffe78879d135aa8dc02d14ff42355ade 100644
 --- a/ios/BottomSheetView.swift
@@ -1222,3 +1257,19 @@ index c3225b1d9c7c0636d366203e2b23f536fec9e54e..b6670c6487db847fdaa1ab2336b60069
    };
  }
  
+diff --git a/src/jetpack-compose/Text/index.tsx b/src/jetpack-compose/Text/index.tsx
+index 609ed2e29647c98275f67e2311b92854d472d25b..459d2b61a24dac97c8eb2382fe671dc1e183a4f9 100644
+--- a/src/jetpack-compose/Text/index.tsx
++++ b/src/jetpack-compose/Text/index.tsx
+@@ -42,9 +42,10 @@ export type TextDecoration = 'none' | 'underline' | 'lineThrough';
+  * Text overflow behavior options.
+  * - 'clip': Clips the overflowing text to fit its container
+  * - 'ellipsis': Uses an ellipsis to indicate that the text has overflowed
++ * - 'startEllipsis': Shows the end of the text after an ellipsis; needs `maxLines` of 1
+  * - 'visible': Renders overflow text outside its container
+  */
+-export type TextOverflow = 'clip' | 'ellipsis' | 'visible';
++export type TextOverflow = 'clip' | 'ellipsis' | 'startEllipsis' | 'visible';
+ 
+ /**
+  * Line break strategy options.

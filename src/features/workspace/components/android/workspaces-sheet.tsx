@@ -446,7 +446,7 @@ function SheetRow({
                     )}
                     <Text
                       maxLines={1}
-                      overflow="ellipsis"
+                      overflow="startEllipsis"
                       style={{ typography: "bodyMedium" }}
                       color={secondary}
                     >

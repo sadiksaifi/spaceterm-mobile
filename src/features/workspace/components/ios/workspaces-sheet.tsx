@@ -40,6 +40,7 @@ import {
   submitLabel,
   textInputAutocapitalization,
   tint,
+  truncationMode,
 } from "@expo/ui/swift-ui/modifiers";
 import { Color } from "expo-router";
 import {
@@ -320,7 +321,14 @@ function SheetRow({
               {row.machineName}
             </Text>
           </HStack>
-          <Text modifiers={[font({ textStyle: "subheadline" }), secondary, lineLimit(1)]}>
+          <Text
+            modifiers={[
+              font({ textStyle: "subheadline" }),
+              secondary,
+              lineLimit(1),
+              truncationMode("head"),
+            ]}
+          >
             {second}
           </Text>
         </VStack>

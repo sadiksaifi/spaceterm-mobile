@@ -34,6 +34,7 @@ import {
   submitLabel,
   textCase,
   textInputAutocapitalization,
+  truncationMode,
 } from "@expo/ui/swift-ui/modifiers";
 import { Stack } from "expo-router";
 import { useImperativeHandle, useRef, useState, type ComponentProps, type Ref } from "react";
@@ -249,6 +250,7 @@ function PathField({
         textInputAutocapitalization("never"),
         autocorrectionDisabled(),
         keyboardType("ascii-capable"),
+        truncationMode("head"),
         submitLabel("go"),
         onSubmit(() => submit(field.get())),
         disabled(!enabled),

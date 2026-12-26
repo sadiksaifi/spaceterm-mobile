@@ -593,9 +593,12 @@ mod tests {
             }
             json!({ "sequence": 6, "mutation": { "CreateWorkspace": fields } })
         };
-        let ungroup = json!({
+        let new_worktree = json!({
             "sequence": 5,
-            "mutation": { "Ungroup": { "group": id(6) } },
+            "mutation": { "Worktree": { "Create": {
+                "workspace": id(1), "root": "/src/api", "path": "/worktrees/api/feature",
+                "branch": { "Existing": { "name": "feature" } }, "control": "Unclaimed",
+            } } },
             "outcome": { "Accepted": { "target": id(2) } },
         });
         let journal = |pending: Value, last: Value, unseen: Value| {
@@ -610,8 +613,14 @@ mod tests {
             })
         };
         let (kept, removed, unreadable) = ([1; 32], [2; 32], [3; 32]);
-        let retired = |route: &DirectRouteId| directory.join(retired_journal_name(route));
-        let before = journal(create(Some(Value::Null)), ungroup.clone(), json!([ungroup]));
+        // The name the work protocol 3 app wrote, spelled out so a change to the prefix shows.
+        let retired =
+            |route: &DirectRouteId| directory.join(format!("work-3-edits-{}.json", hex(route)));
+        let before = journal(
+            create(Some(Value::Null)),
+            new_worktree.clone(),
+            json!([new_worktree]),
+        );
         for route in [kept, removed] {
             fs::write(retired(&route), serde_json::to_vec(&before).unwrap()).unwrap();
         }

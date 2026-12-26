@@ -257,6 +257,9 @@ impl Machines {
             Arc::clone(&uploads),
             Arc::clone(&preview_reads),
         ));
+        // Before anything connects: a subscription reports no earlier change, and a Machine that
+        // refuses may make no later one.
+        let routes = connections.subscribe();
         connections.resume_retained();
         // After the Saved Connections are read, so only a durably removed pairing is swept.
         edits.sweep(|route| records.durably_without(route));
@@ -265,7 +268,6 @@ impl Machines {
         // connection that came back holds already, which it sent before anything followed it.
         let (_, revisions) = inventories.listen();
         let refusals = Arc::new(Refusals::default());
-        let routes = connections.subscribe();
         for (changes, follows) in [(revisions, false), (routes, true)] {
             let swept = (
                 connections.clone(),

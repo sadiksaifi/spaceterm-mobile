@@ -59,6 +59,11 @@ impl Inventories {
         }
         (sender, receiver)
     }
+
+    /// Tells every listener of a change that is no revision.
+    pub(crate) fn changed(&self) {
+        notify(&self.listeners);
+    }
 }
 
 fn notify(listeners: &Mutex<Vec<async_channel::Sender<()>>>) {

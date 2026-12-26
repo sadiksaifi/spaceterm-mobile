@@ -124,6 +124,8 @@ export function createNativeClient(
       return { id, name, connection: "still-not-connected", workspaces: known };
     if (connection === "connected" || connection === "connecting")
       return { id, name, connection: "reconnecting", workspaces: known };
+    if (connection === "core-too-old" || connection === "app-too-old")
+      return { id, name, connection, workspaces: known };
     const state = stillNotConnected.has(id) ? "still-not-connected" : "not-connected";
     return { id, name, connection: state, workspaces: known };
   }

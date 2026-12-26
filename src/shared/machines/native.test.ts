@@ -445,6 +445,25 @@ describe("the paired Machines", () => {
     expect(client.getSnapshot().machines[0]?.connection).toBe("still-not-connected");
   });
 
+  it("keeps saying which side is too old after a Connect the Machine refuses again", async () => {
+    const { native, state, change } = fakeNative();
+    state.machines = [{ ...mini, connection: "connected", workspaces: [] }];
+    const client = createNativeClient(native);
+
+    for (const connection of ["core-too-old", "app-too-old"] as const) {
+      change({ machines: [{ ...mini, connection }] });
+      const connecting = client.connect("m1");
+      await flush();
+      change({ machines: [{ ...mini, connection: "connecting" }] });
+      change({ machines: [{ ...mini, connection }] });
+      await connecting;
+
+      expect(client.getSnapshot().machines).toEqual([
+        { id: "m1", name: "Mac mini", connection, workspaces: [] },
+      ]);
+    }
+  });
+
   it("leaves a Machine alone that connected or started connecting before Connect reached it", async () => {
     const { native, state, change } = fakeNative();
     state.machines = [{ ...mini, connection: "connected", workspaces: [] }];

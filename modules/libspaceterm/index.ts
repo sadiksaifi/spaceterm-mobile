@@ -162,7 +162,17 @@ export type NativePairedMachine = {
   id: string;
   name: string;
   address: string;
-  connection: "connected" | "connecting" | "disconnected" | "unavailable";
+  /**
+   * `core-too-old` and `app-too-old` say which side to update before the two can connect: the
+   * Machine's SpaceTerm Core, or this app.
+   */
+  connection:
+    | "connected"
+    | "connecting"
+    | "disconnected"
+    | "core-too-old"
+    | "app-too-old"
+    | "unavailable";
   /** The Machine's Workspaces while it is connected and has sent them, `null` otherwise. */
   workspaces: NativeWorkspace[] | null;
 };

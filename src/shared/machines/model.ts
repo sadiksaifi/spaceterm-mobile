@@ -4,7 +4,11 @@ export type ConnectionState =
   | "connected"
   | "reconnecting"
   | "still-not-connected"
-  | "not-connected";
+  | "not-connected"
+  /** The two speak no protocol in common, and the Machine's SpaceTerm Core is the older one. */
+  | "core-too-old"
+  /** The two speak no protocol in common, and this app is the older one. */
+  | "app-too-old";
 
 export type UnreachableState = Exclude<ConnectionState, "connected">;
 

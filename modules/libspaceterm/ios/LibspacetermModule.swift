@@ -437,6 +437,8 @@ private func connection(_ connection: Connection) -> String {
   case .connected: return "connected"
   case .connecting: return "connecting"
   case .disconnected: return "disconnected"
+  case .coreTooOld: return "core-too-old"
+  case .appTooOld: return "app-too-old"
   case .unavailable: return "unavailable"
   }
 }

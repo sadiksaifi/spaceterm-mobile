@@ -182,6 +182,12 @@ export const scenarios = {
   "one-machine": [macMini],
   /** One Machine that is not connected. */
   "not-connected": [homeServer],
+  /** One Machine whose SpaceTerm Core is too old for this app, and one this app is too old for. */
+  "too-old": [
+    macbook,
+    { ...buildServer, connection: "app-too-old" },
+    { ...homeServer, connection: "core-too-old" },
+  ],
 } satisfies Record<string, readonly MockMachine[]>;
 
 export type Scenario = keyof typeof scenarios;

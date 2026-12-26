@@ -56,7 +56,7 @@ export type MockPairing = {
  * Changes last until the app restarts. `latency` is how long each answer takes, in milliseconds.
  * With `refuse`, the Machine refuses the first attempt of each command and every other one after,
  * so the failure and its Try Again can both be seen. Without `pairing`, no Invitation Link can be
- * used.
+ * used. A Machine seeded as too old, or as newer than this app, stays so however often it is tried.
  */
 export function createMockClient(
   seed: readonly MockMachine[],
@@ -373,13 +373,17 @@ export function createMockClient(
       if (target.connection === "reconnecting") return;
       // Numbered before subscribers hear of it, so a Disconnect from one of them ends this try.
       const connectTry = ++target.connectTry;
+      const tooOld =
+        target.connection === "core-too-old" || target.connection === "app-too-old"
+          ? target.connection
+          : null;
       target.connection = "reconnecting";
       changed();
       const reached = !refuses("connect");
       await answer(undefined, () => {
         // Disconnect, or Unpair, may have ended the try while it ran.
         if (!machines.includes(target) || target.connectTry !== connectTry) return;
-        target.connection = reached ? "connected" : "still-not-connected";
+        target.connection = tooOld ?? (reached ? "connected" : "still-not-connected");
         changed();
       });
     },

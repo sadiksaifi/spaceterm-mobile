@@ -9,6 +9,7 @@ mod keys;
 mod preview_reads;
 mod previews;
 mod record_file;
+mod refusals;
 mod tabs;
 mod terminal;
 mod uploads;
@@ -20,6 +21,7 @@ use inventories::Inventories;
 use preview_reads::PreviewReads;
 use previews::{PanePreview, PreviewTarget};
 use record_file::{PrivateRecordFile, hex};
+use refusals::{Older, Refusals, refused};
 use spaceterm_client::direct::{DirectError, Endpoint, Invitation, default_port};
 use spaceterm_client::hierarchy::{
     Axis, CloseTarget, CreateControl, Id, Mutation, Outcome, TabPosition,
@@ -27,6 +29,7 @@ use spaceterm_client::hierarchy::{
 use spaceterm_client::pane::control::ClientName;
 use spaceterm_client::pane::directories;
 use spaceterm_client::protocol::preview;
+use spaceterm_client::protocol::version::Incompatible;
 use spaceterm_client::protocol::{InventoryRevision, Operation, ReplyBody};
 use spaceterm_client::records::PrivateRecords;
 use spaceterm_client::{
@@ -126,6 +129,10 @@ pub enum Connection {
     Connected,
     Connecting,
     Disconnected,
+    /// The Machine's SpaceTerm Core is too old for this app.
+    CoreTooOld,
+    /// This app is too old for the Machine's SpaceTerm Core.
+    AppTooOld,
     /// The Machine refused this device, or this device cannot use the pairing.
     Unavailable,
 }
@@ -182,6 +189,7 @@ pub struct Machines {
     uploads: Arc<UploadsByPane>,
     /// Each Machine's Pane preview reads: see `pane_preview_windows`.
     preview_reads: Arc<PreviewReads>,
+    refusals: Arc<Refusals>,
 }
 
 type UploadsByPane = Mutex<HashMap<(DirectRouteId, Id), Arc<Uploads>>>;
@@ -256,12 +264,14 @@ impl Machines {
         // Each new Inventory may close Panes whose uploads then end, and so may the one a
         // connection that came back holds already, which it sent before anything followed it.
         let (_, revisions) = inventories.listen();
+        let refusals = Arc::new(Refusals::default());
         let routes = connections.subscribe();
         for (changes, follows) in [(revisions, false), (routes, true)] {
             let swept = (
                 connections.clone(),
                 Arc::clone(&uploads),
                 Arc::clone(&inventories),
+                Arc::clone(&refusals),
             );
             std::thread::Builder::new()
                 .name("libspaceterm uploads".to_owned())
@@ -269,6 +279,7 @@ impl Machines {
                     while changes.recv_blocking().is_ok() {
                         if follows {
                             swept.2.follow(&swept.0);
+                            swept.3.follow(&swept.0, &swept.2);
                         }
                         sweep_uploads(&swept.0, &swept.1);
                     }
@@ -289,6 +300,7 @@ impl Machines {
             ),
             uploads,
             preview_reads,
+            refusals,
         })
     }
 
@@ -406,7 +418,16 @@ impl Machines {
             .filter_map(|id| {
                 let status = statuses.iter().find(|(route, _)| route == id)?.1;
                 let route = self.connections.route(id)?;
-                let connection = connection_of(status);
+                let connection = if refused(status) {
+                    match self.refusals.older(&self.connections, id) {
+                        Older::Asking => Connection::Connecting,
+                        Older::Known(Incompatible::ListenerTooOld) => Connection::CoreTooOld,
+                        Older::Known(Incompatible::CallerTooOld) => Connection::AppTooOld,
+                        Older::Unknown => Connection::Unavailable,
+                    }
+                } else {
+                    connection_of(status)
+                };
                 let workspaces = match connection {
                     Connection::Connected => self.inventory(id).map(|revision| {
                         let client = self.connections.core(id).map(|core| core.paired().client);

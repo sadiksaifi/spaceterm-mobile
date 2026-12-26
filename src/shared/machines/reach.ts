@@ -18,8 +18,7 @@ export async function reachUnconnected(
   const tries = Promise.all(
     machines
       .filter(
-        (machine) =>
-          machine.connection === "not-connected" || machine.connection === "still-not-connected",
+        (machine) => machine.connection !== "connected" && machine.connection !== "reconnecting",
       )
       .map((machine) => client.connect(machine.id)),
   );

@@ -304,6 +304,8 @@ private fun PairedMachine.toMap() = mapOf(
     Connection.CONNECTED -> "connected"
     Connection.CONNECTING -> "connecting"
     Connection.DISCONNECTED -> "disconnected"
+    Connection.CORE_TOO_OLD -> "core-too-old"
+    Connection.APP_TOO_OLD -> "app-too-old"
     Connection.UNAVAILABLE -> "unavailable"
   },
   "workspaces" to workspaces?.map { it.toMap() }

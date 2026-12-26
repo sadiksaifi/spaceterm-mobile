@@ -40,6 +40,9 @@ const UNREACHABLE_PRIORITY: readonly UnreachableState[] = [
   "reconnecting",
   "still-not-connected",
   "not-connected",
+  // Only once every Machine is too old, as it names no Machine where several are paired.
+  "core-too-old",
+  "app-too-old",
 ];
 
 /** Every Workspace this device knows, Machine by Machine in the order they were paired. */

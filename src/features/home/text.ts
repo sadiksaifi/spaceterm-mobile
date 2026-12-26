@@ -81,5 +81,15 @@ export function unreachableText(
             title: cased("Machine Not Connected", "Machine not connected"),
             body: `${machine} is not connected.`,
           };
+    case "core-too-old":
+      return {
+        title: cased("SpaceTerm Core Is Too Old", "SpaceTerm Core is too old"),
+        body: `Update SpaceTerm on ${machine ?? "your Machines"} to connect.`,
+      };
+    case "app-too-old":
+      return {
+        title: cased("This SpaceTerm Is Too Old", "This SpaceTerm is too old"),
+        body: `Update SpaceTerm on this device to connect to ${machine ?? "your Machines"}.`,
+      };
   }
 }

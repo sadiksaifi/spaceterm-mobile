@@ -10,6 +10,10 @@ export function connectionStateText(state: UnreachableState): string {
       return cased("Still Not Connected", "Still not connected");
     case "not-connected":
       return cased("Not Connected", "Not connected");
+    case "core-too-old":
+      return cased("Needs Update", "Needs update");
+    case "app-too-old":
+      return cased("Update This App", "Update this app");
   }
 }
 

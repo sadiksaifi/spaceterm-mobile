@@ -144,6 +144,17 @@ describe("homeView", () => {
     });
     expect(view).toMatchObject({ kind: "unreachable", state: "still-not-connected" });
   });
+
+  it("says a side is too old only once that is so of every Machine", () => {
+    const old = unreachable("Home Server", "core-too-old");
+    const state = (machine: Machine) => homeView({ machines: [old, machine], starting: false });
+    expect(state(unreachable("Mac mini", "not-connected"))).toMatchObject({
+      state: "not-connected",
+    });
+    expect(state(unreachable("Mac mini", "core-too-old"))).toMatchObject({
+      state: "core-too-old",
+    });
+  });
 });
 
 describe("homeView search", () => {

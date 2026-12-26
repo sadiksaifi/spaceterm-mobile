@@ -40,10 +40,10 @@ const UNREACHABLE_PRIORITY: readonly UnreachableState[] = [
   "reconnecting",
   "still-not-connected",
   "not-connected",
-  // Only once every Machine is too old, as it names no Machine where several are paired.
-  "core-too-old",
-  "app-too-old",
 ];
+
+/** The states that say which side to update, shown only when they are so of every Machine. */
+const TOO_OLD: readonly UnreachableState[] = ["core-too-old", "app-too-old"];
 
 /** Every Workspace this device knows, Machine by Machine in the order they were paired. */
 export function workspaceRows({ machines }: MachinesSnapshot): readonly WorkspaceRow[] {
@@ -70,7 +70,9 @@ export function homeView(snapshot: MachinesSnapshot, query = ""): HomeView {
     const state =
       UNREACHABLE_PRIORITY.find((candidate) =>
         machines.some((machine) => machine.connection === candidate),
-      ) ?? "not-connected";
+      ) ??
+      TOO_OLD.find((candidate) => machines.every((machine) => machine.connection === candidate)) ??
+      "not-connected";
     const machine = machines.length === 1 ? { id: machines[0].id, name: machines[0].name } : null;
     return { kind: "unreachable", state, machine };
   }

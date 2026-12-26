@@ -151,6 +151,9 @@ describe("homeView", () => {
     expect(state(unreachable("Mac mini", "not-connected"))).toMatchObject({
       state: "not-connected",
     });
+    expect(state(unreachable("Mac mini", "app-too-old"))).toMatchObject({
+      state: "not-connected",
+    });
     expect(state(unreachable("Mac mini", "core-too-old"))).toMatchObject({
       state: "core-too-old",
     });

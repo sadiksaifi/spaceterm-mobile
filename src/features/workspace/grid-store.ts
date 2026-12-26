@@ -6,7 +6,7 @@ import { NO_GRID_STATE, unexpired, type GridState } from "./grid";
 
 /**
  * Each Workspace's grid state, by `machineId/workspaceId`, while the app runs. It outlives the
- * screen, so a Workspace shows the same Worktree when the person comes back to it.
+ * screen, so a Workspace shows the same state when the person comes back to it.
  */
 const states = new Map<string, GridState>();
 const listeners = new Set<() => void>();
@@ -27,7 +27,7 @@ export function readGridState(key: string): GridState {
   return now;
 }
 
-/** Changes `key`'s grid state from outside its screen, as New Worktree does once it opens a Tab. */
+/** Changes `key`'s grid state from outside its screen. */
 export function changeGridState(key: string, change: (state: GridState) => GridState) {
   // Against what is stored: a Tab let go of here, past its time, is a change to tell of too.
   const before = states.get(key) ?? NO_GRID_STATE;

@@ -8,23 +8,15 @@ const mobile: Workspace = {
   id: "w1",
   name: "spaceterm-mobile",
   directory: "~/Projects/spaceterm-mobile",
-  branch: "main",
   terminalSessions: 1,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };
 const desktop: Workspace = {
   id: "w2",
   name: "spaceterm-desktop",
   directory: "~/Projects/spaceterm-desktop",
-  branch: "fix/sidebar",
   terminalSessions: 1,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };
 const logs: Workspace = {
   id: "w3",
@@ -32,9 +24,6 @@ const logs: Workspace = {
   directory: "/var/log",
   terminalSessions: 1,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };
 
 function connected(name: string, workspaces: readonly Workspace[]): Machine {

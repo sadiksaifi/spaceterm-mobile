@@ -11,9 +11,6 @@ function workspace(id: string): Workspace {
     directory: `~/${id}`,
     terminalSessions: 1,
     tabs: [],
-    worktree: null,
-    group: null,
-    missing: null,
   };
 }
 

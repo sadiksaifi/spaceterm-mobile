@@ -13,13 +13,12 @@ mod tabs;
 mod terminal;
 mod uploads;
 mod workspaces;
-mod worktrees;
 
 use crate::uploads::Uploads;
 use edits::{Edits, Repeat};
 use inventories::Inventories;
 use preview_reads::PreviewReads;
-use previews::{PreviewTarget, PreviewWindows};
+use previews::{PanePreview, PreviewTarget};
 use record_file::{PrivateRecordFile, hex};
 use spaceterm_client::direct::{DirectError, Endpoint, Invitation, default_port};
 use spaceterm_client::hierarchy::{
@@ -34,7 +33,6 @@ use spaceterm_client::{
     CredentialError, CredentialStore, DeviceName, DirectConnections, DirectRouteId,
     DirectRouteStatus, Interaction, JoinId, JoinStatus, RouteCleanup, UnpairKey,
 };
-use spaceterm_protocol::worktree::{self, Read, ReadReply};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -42,10 +40,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tabs::read_confirmation;
 use terminal::{PaneTerminal, TerminalListener, TerminalSize, TerminalStyle};
 use workspaces::{Seen, WorkspaceSummary, summaries};
-use worktrees::{
-    NewWorktreeBranch, WorktreeContext, WorktreeCreation, WorktreeRemoval, WorktreeRemovalCheck,
-    WorktreeRemovalFailure,
-};
 use zeroize::Zeroizing;
 
 /// The build identity of released SpaceTerm. An Invitation Link names the identity of the Core
@@ -563,8 +557,6 @@ impl Machines {
         let mutation = Mutation::CreateWorkspace {
             name,
             directory: Some(directory),
-            // New Workspace never places a Workspace in a Group.
-            group: None,
             // No device controls the new shell, so whichever opens it first takes it.
             control: CreateControl::Unclaimed,
         };
@@ -699,41 +691,30 @@ impl Machines {
 
     /// A window `columns` by `rows` from the top-left of each Pane's screen in `targets`, on a
     /// connected Machine, for their cards: in the order asked, without a Pane asked twice or one
-    /// that is gone. A window of more cells than the Machine sends asks for less both ways, as its
-    /// connection's work version tells. Up to [`preview::MAX_WINDOW_PANES`] Panes go in each request, and each request
-    /// waits for the answer before the next, so large screens never fill the connection's queue.
+    /// that is gone. A window of more cells than the Machine sends asks for less both ways.
+    /// Up to [`preview::MAX_WINDOW_PANES`] Panes go in each request, and each request waits for the answer before the next, so large screens never fill the connection's queue.
     /// That holds across reads too: one Machine's reads run one at a time, and a request the read
-    /// stopped waiting for keeps the next read from sending until the Machine answers it. A Machine
-    /// before work 3.3 sends no previews: see [`PreviewWindows::Unsupported`].
+    /// stopped waiting for keeps the next read from sending until the Machine answers it. None while the
+    /// Machine is not connected.
     pub fn pane_preview_windows(
         &self,
         machine_id: String,
         targets: Vec<PreviewTarget>,
         columns: u16,
         rows: u16,
-    ) -> PreviewWindows {
-        let none = || PreviewWindows::Read {
-            previews: Vec::new(),
-        };
+    ) -> Vec<PanePreview> {
         let Ok(route) = self.known(&machine_id) else {
-            return none();
+            return Vec::new();
         };
         let Some(link) = self
             .connections
             .core(&route)
             .and_then(|machine| machine.work().live_link())
         else {
-            return none();
+            return Vec::new();
         };
-        // Checked on each connection: a Machine can go back to an older SpaceTerm after pairing.
-        let supported = link
-            .work()
-            .is_some_and(|work| Operation::PanePreviewWindows(Vec::new()).supported_at(work));
-        if !supported {
-            return PreviewWindows::Unsupported;
-        }
         if columns == 0 || rows == 0 {
-            return none();
+            return Vec::new();
         }
         // Every request shares one wait, the wait for an earlier read included.
         let deadline = Instant::now() + PREVIEW_WAIT;
@@ -754,10 +735,8 @@ impl Machines {
             });
         }
         let paired = |route: &DirectRouteId| self.connections.route(route).is_some();
-        let found = self
-            .preview_reads
-            .read(route, paired, &link, &asked, deadline);
-        PreviewWindows::Read { previews: found }
+        self.preview_reads
+            .read(route, paired, &link, &asked, deadline)
     }
 
     /// Opens a live terminal on a Pane of a paired Machine, drawn at `size` with `style` on a
@@ -806,181 +785,6 @@ impl Machines {
             max_frames_per_second,
             listener,
             revisions,
-        ))
-    }
-
-    /// What New Worktree needs from the Machine for the repository whose Main Worktree is `root`.
-    /// `None` when the Machine did not answer.
-    pub fn worktree_context(&self, machine_id: String, root: String) -> Option<WorktreeContext> {
-        let root = PathBuf::from(root);
-        let Ok(ReadReply::Context {
-            settings,
-            home,
-            branches,
-            default_branch,
-        }) = self.read_worktree(&machine_id, Read::Context { root: root.clone() })?
-        else {
-            return None;
-        };
-        let inventory = self
-            .known(&machine_id)
-            .ok()
-            .and_then(|route| self.inventory(&route));
-        Some(worktrees::context(
-            &root,
-            inventory.as_ref().map(|revision| &revision.inventory),
-            settings.template,
-            &home,
-            branches,
-            default_branch,
-        ))
-    }
-
-    /// Where the Machine's rule places a Worktree of `root` for `branch`, from a
-    /// `WorktreeContext`. Reads nothing from the Machine.
-    pub fn worktree_location(
-        &self,
-        template: String,
-        home: String,
-        root: String,
-        branch: String,
-    ) -> Option<String> {
-        worktrees::location(&template, &home, &root, &branch)
-    }
-
-    /// Creates a Worktree of the repository whose Main Worktree is `root` at `location`, which can
-    /// start with `~/` for the Machine's `home`. The Machine makes a Workspace pinned there, in the
-    /// Group of `workspace_id` or in a new Group named after the repository.
-    pub fn create_worktree(
-        &self,
-        machine_id: String,
-        workspace_id: String,
-        root: String,
-        home: String,
-        location: String,
-        branch: NewWorktreeBranch,
-    ) -> WorktreeCreation {
-        let Some(workspace) = decode(&workspace_id) else {
-            return WorktreeCreation::Failed;
-        };
-        let root = PathBuf::from(root);
-        let branch = worktrees::branch(branch);
-        // A Create of this branch at this Location whose answer was lost may have made the
-        // Worktree, which the Location check would then find not empty. It goes again instead,
-        // as it would anyway before any other edit, and its answer is this one's.
-        let resumed = self.resume(&machine_id, |pending| {
-            matches!(pending, Mutation::Worktree(worktree::Operation::Create {
-                workspace: listed,
-                root: from,
-                path,
-                branch: checked_out,
-                ..
-            }) if *listed == workspace
-                && *from == root
-                && *checked_out == branch
-                && worktrees::same_location(path, &home, &location))
-        });
-        if let Some(outcome) = resumed {
-            return worktrees::creation(outcome);
-        }
-        // The Machine expands the Location and checks it is missing or empty.
-        let path = match self.read_worktree(
-            &machine_id,
-            Read::Location {
-                root: root.clone(),
-                location,
-            },
-        ) {
-            Some(Ok(ReadReply::Location(path))) => path,
-            Some(Err(error)) => return worktrees::failure(error),
-            _ => return WorktreeCreation::Failed,
-        };
-        worktrees::creation(self.outcome(
-            &machine_id,
-            Mutation::Worktree(worktree::Operation::Create {
-                workspace,
-                root,
-                path,
-                branch,
-                control: CreateControl::Unclaimed,
-            }),
-            Repeat::Same,
-        ))
-    }
-
-    /// What removing the Worktree at `path`, of the repository whose Main Worktree is `root`,
-    /// deletes and closes, for the person to confirm. Changes nothing, except to send again a
-    /// remove of it whose answer was lost.
-    pub fn check_worktree_removal(
-        &self,
-        machine_id: String,
-        root: String,
-        path: String,
-    ) -> WorktreeRemovalCheck {
-        let (root, path) = (PathBuf::from(root), PathBuf::from(path));
-        // A remove of this Worktree whose answer was lost may have removed it. It goes again
-        // first, as it would before any other edit: the same remove changes nothing more, so its
-        // answer is the lost one. The Machine kills the Workspaces pinned in it before Git removes
-        // the Worktree, so that answer is the person's to see. Only a refusal
-        // that comes before anything closes leaves the Worktree to check again.
-        let resumed = self.resume(&machine_id, |pending| {
-            matches!(pending, Mutation::Worktree(worktree::Operation::Remove {
-                root: from,
-                path: removed,
-                ..
-            }) if *from == root && *removed == path)
-        });
-        match resumed.map(worktrees::removal) {
-            None
-            | Some(WorktreeRemoval::Failed {
-                failure:
-                    WorktreeRemovalFailure::Main
-                    | WorktreeRemovalFailure::Locked
-                    | WorktreeRemovalFailure::Changed,
-            }) => {}
-            Some(removal) => return WorktreeRemovalCheck::Resumed { removal },
-        }
-        let read = Read::CheckRemoval { root, path };
-        match self.read_worktree(&machine_id, read) {
-            Some(Ok(ReadReply::Removal(removal))) => WorktreeRemovalCheck::Review {
-                review: worktrees::review(removal),
-            },
-            Some(Err(error)) => WorktreeRemovalCheck::Failed {
-                failure: worktrees::removal_failure(error),
-            },
-            _ => WorktreeRemovalCheck::Failed {
-                failure: WorktreeRemovalFailure::Failed,
-            },
-        }
-    }
-
-    /// Removes the Worktree at `path` of the repository whose Main Worktree is `root`, as the
-    /// check with `boot` and `confirmation` found it, killing the Workspaces pinned in it. The
-    /// Machine refuses when any of that changed since the check.
-    pub fn remove_worktree(
-        &self,
-        machine_id: String,
-        root: String,
-        path: String,
-        boot: String,
-        confirmation: String,
-    ) -> WorktreeRemoval {
-        let (Some(boot), Some(confirmation)) = (decode(&boot), decode(&confirmation)) else {
-            return WorktreeRemoval::Failed {
-                failure: WorktreeRemovalFailure::Failed,
-            };
-        };
-        // Removing the same Worktree again changes nothing more, so a lost answer is this one's,
-        // and the next check sends it again before anything else.
-        worktrees::removal(self.outcome(
-            &machine_id,
-            Mutation::Worktree(worktree::Operation::Remove {
-                root: PathBuf::from(root),
-                path: PathBuf::from(path),
-                boot,
-                confirmation,
-            }),
-            Repeat::Same,
         ))
     }
 
@@ -1096,24 +900,6 @@ impl Machines {
         let link = self.connections.core(&route)?.work().live_link()?;
         match link.request(operation).ok()?.wait_for(READ_WAIT)? {
             Ok(ReplyBody::Directory(reply)) => Some(reply),
-            _ => None,
-        }
-    }
-
-    /// Asks a connected Machine for Worktree facts and waits for the answer, `None` without one.
-    fn read_worktree(
-        &self,
-        machine_id: &str,
-        read: Read,
-    ) -> Option<Result<ReadReply, worktree::Error>> {
-        let route = self.known(machine_id).ok()?;
-        let link = self.connections.core(&route)?.work().live_link()?;
-        match link
-            .request(Operation::WorktreeRead(read))
-            .ok()?
-            .wait_for(READ_WAIT)?
-        {
-            Ok(ReplyBody::Worktree(reply)) => Some(reply),
             _ => None,
         }
     }

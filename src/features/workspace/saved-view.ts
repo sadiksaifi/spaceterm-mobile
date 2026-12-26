@@ -15,8 +15,8 @@ export const NO_SAVED_VIEW: SavedView = { tab: null, zoom: {} };
 export type ShownView = { tab: Tab | null; pane: Pane | null };
 
 /**
- * What a Workspace shows from what was `saved`, among the `visible` Tabs, those of the active
- * Worktree: the saved Tab, else the first. A Tab shows zoomed into its saved Pane while it is
+ * What a Workspace shows from what was `saved`, among its `visible` Tabs: the
+ * saved Tab, else the first. A Tab shows zoomed into its saved Pane while it is
  * listed and the Tab has another Pane beside it; a Tab of one Pane shows that Pane on its own.
  */
 export function shownView(saved: SavedView, visible: readonly Tab[]): ShownView {

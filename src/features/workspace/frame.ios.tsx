@@ -13,7 +13,6 @@ import { PillBar, type Pill } from "@/modules/pill-bar/ui-kit";
 import type { Tab } from "@/shared/machines/model";
 import { useColors } from "@/shared/theme/colors";
 
-import { RemovalAlertsView } from "./components/ios/removal-alerts";
 import { TabAlertsView } from "./components/ios/tab-alerts";
 import { WorkspacesSheet } from "./components/ios/workspaces-sheet";
 import type FrameContract from "./frame";
@@ -89,9 +88,7 @@ export default function WorkspaceFrame({ children }: { children: ReactNode }) {
   const alertsView = (active: boolean) => (content: ReactNode) => (
     <RowAlertsView alerts={alerts} active={active}>
       <TabAlertsView commands={commands} active={active}>
-        <RemovalAlertsView removal={session.removal} machine={row.machineName} active={active}>
-          {content}
-        </RemovalAlertsView>
+        {content}
       </TabAlertsView>
     </RowAlertsView>
   );

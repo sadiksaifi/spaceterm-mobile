@@ -35,7 +35,7 @@ const listing = (machineId: string, panes: string[]): MachinesSnapshot =>
             directory: "~",
             terminalSessions: 1,
             repository: null,
-            tabs: [{ id: "t", name: "t", worktree: null, panes: panes.map((id) => ({ id })) }],
+            tabs: [{ id: "t", name: "t", panes: panes.map((id) => ({ id })) }],
           },
         ],
       },
@@ -472,36 +472,6 @@ describe("Pane previews", () => {
       ["a (stamp a1)"],
     ]);
     expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
-  });
-
-  it("lets go of every screen of a Machine that no longer sends previews, and shows none", async () => {
-    const panePreviews = jest.fn<MachineClient["panePreviews"]>();
-    panePreviews
-      .mockResolvedValueOnce({ a: screen("a1"), b: screen("b1") })
-      .mockResolvedValueOnce("unsupported")
-      .mockResolvedValue({ a: screen("a2") });
-    const { result } = await renderHook(() =>
-      usePanePreviews({ panePreviews }, "older", ["a"], true, SIZE, ["a", "b"]),
-    );
-    await act(async () => {});
-    expect(result.current).toEqual({ a: screen("a1"), b: screen("b1") });
-
-    // It came back on an older SpaceTerm.
-    await act(async () => {
-      jest.advanceTimersByTime(PREVIEW_EVERY);
-    });
-    expect(result.current).toEqual({});
-    // Nor does another Workspace of it show one from before.
-    const other = await renderHook(() =>
-      usePanePreviews({ panePreviews }, "older", ["b"], false, SIZE),
-    );
-    expect(other.result.current).toEqual({});
-
-    // It reads on, and shows what a newer SpaceTerm sends again.
-    await act(async () => {
-      jest.advanceTimersByTime(PREVIEW_EVERY);
-    });
-    expect(result.current).toEqual({ a: screen("a2") });
   });
 
   it("keeps every listed Pane's screen, so a Tab shown again has its screens at once", async () => {

@@ -25,9 +25,6 @@ function workspace(tabs: Tab[], revision = "1"): Workspace {
     terminalSessions: tabs.reduce((sum, tab) => sum + tab.panes.length, 0),
     revision,
     tabs,
-    worktree: null,
-    group: null,
-    missing: null,
   };
 }
 

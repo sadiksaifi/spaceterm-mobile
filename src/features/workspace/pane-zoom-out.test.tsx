@@ -270,7 +270,7 @@ function fakeClient(machineId: string, tabs: Tab[]) {
         id: machineId,
         name: "MacBook Pro",
         connection: "connected",
-        workspaces: [{ ...workspace, worktree: null, group: null, missing: null }],
+        workspaces: [{ ...workspace }],
       },
     ],
   } as unknown as MachinesSnapshot;

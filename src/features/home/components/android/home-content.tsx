@@ -26,7 +26,6 @@ export function HomeContent({
     return (
       <WorkspaceList
         rows={view.rows}
-        searching={view.searching}
         onOpen={actions.onOpenWorkspace}
         alerts={alerts}
         bottomPadding={bottomPadding}

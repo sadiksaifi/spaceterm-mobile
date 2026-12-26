@@ -25,7 +25,6 @@ describe("homeControls", () => {
     const view: HomeView = {
       kind: "workspaces",
       rows: [],
-      searching: false,
       canCreateWorkspace: true,
     };
     expect(homeControls(view, all)).toEqual({
@@ -42,7 +41,6 @@ describe("homeControls", () => {
     const view: HomeView = {
       kind: "workspaces",
       rows: [],
-      searching: false,
       canCreateWorkspace: true,
     };
     homeControls(view, { ...all, onRefresh }).refresh?.onPress?.();
@@ -53,7 +51,6 @@ describe("homeControls", () => {
     const view: HomeView = {
       kind: "workspaces",
       rows: [],
-      searching: false,
       canCreateWorkspace: false,
     };
     expect(homeControls(view, all)).toMatchObject({
@@ -131,9 +128,6 @@ describe("rowCommands", () => {
     directory: "~/Projects/spaceterm-mobile",
     terminalSessions: 5,
     tabs: [],
-    worktree: null,
-    group: null,
-    missing: null,
   };
   const row = (connection: WorkspaceRow["connection"]): WorkspaceRow => ({
     key: "m1/w1",

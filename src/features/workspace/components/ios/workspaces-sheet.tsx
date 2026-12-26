@@ -2,7 +2,6 @@ import {
   BottomSheet,
   Button,
   ContextMenu,
-  DisclosureGroup,
   Divider,
   Group,
   HStack,
@@ -54,9 +53,6 @@ import {
 import type { ColorValue } from "react-native";
 
 import { rowCommands, type Control } from "@/features/home/actions";
-import { useCollapsedGroups } from "@/features/home/collapsed-groups";
-import { listedRows, listEntries } from "@/features/home/groups";
-import { GroupLabel } from "@/features/home/components/ios/workspace-list";
 import type { WorkspaceRow } from "@/features/home/model";
 import { connectionStateText } from "@/shared/machines/text";
 import { useColors } from "@/shared/theme/colors";
@@ -64,11 +60,11 @@ import { secondary } from "@/shared/ui/ios/modifiers";
 
 import { useWorkspace } from "../../session";
 import { text } from "../../text";
-import { rowDetail, type WorktreeMenu } from "../../worktree-menu";
 
 /**
- * Search and New Workspace, then the Workspaces Home lists, with the one on screen checked and its
- * Group open. Picking a Workspace closes the sheet on it. Touch and hold a row for its menu. `alertsView` shows Rename and Kill over the sheet while it is open.
+ * Search and New Workspace, then the Workspaces Home lists, with the one on screen checked. Picking
+ * a Workspace closes the sheet on it. Touch and hold a row for its menu. `alertsView` shows Rename
+ * and Kill over the sheet while it is open.
  * Search takes the sheet to full height, as the system's search in a sheet does, and New Workspace
  * turns into Cancel, which clears and leaves Search and brings the sheet back to the height it had.
  * Dragging the sheet down from Search cancels it and leaves the sheet at half height.
@@ -95,27 +91,7 @@ export function WorkspacesSheet({
   const raised = searching || query !== "";
   const field = useRef<TextFieldRef>(null);
   const needle = query.trim().toLocaleLowerCase();
-  // Search lists the matches on their own, out of their Groups.
-  const entries =
-    needle === ""
-      ? listEntries(rows)
-      : rows
-          .filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle))
-          .map((row) => ({ kind: "workspace" as const, row }));
-  useEffect(() => session.listedAs(listedRows(entries)));
-  const { collapsed, setCollapsed } = useCollapsedGroups();
-  // The Groups opened or closed in this sheet. Until then the Group of the Workspace on screen as
-  // it came up is open, and stays open as the sheet slides down for a switch.
-  const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
-  const currentGroup = session.row.workspace.group?.id;
-  const [up, setUp] = useState({ open, group: currentGroup });
-  if (up.open !== open) setUp({ open, group: open ? currentGroup : up.group });
-  const expanded = (group: string) =>
-    toggled.get(group) ?? (group === up.group || !collapsed.has(group));
-  const toggle = (group: string, open: boolean) => {
-    setToggled((current) => new Map(current).set(group, open));
-    setCollapsed(group, !open);
-  };
+  const shown = rows.filter((row) => row.workspace.name.toLocaleLowerCase().includes(needle));
   // Cancel ends Search and leaves the sheet at the height it had before.
   const cancel = () => {
     setQuery("");
@@ -139,25 +115,8 @@ export function WorkspacesSheet({
     setQuery("");
     setSearching(false);
     setBrowsing("medium");
-    setToggled(new Map());
     session.sheetGone();
   };
-
-  const sheetRow = (row: WorkspaceRow) => (
-    <SheetRow
-      key={row.key}
-      row={row}
-      checked={row.key === selected}
-      commands={rowCommands(row, alerts.handlers, alerts.underway.get(row.key) ?? null)}
-      detail={rowDetail(row)}
-      worktrees={session.worktreeMenu(row)}
-      onMenu={close}
-      onPick={() => {
-        close();
-        session.switchTo(row);
-      }}
-    />
-  );
 
   return (
     <BottomSheet
@@ -230,22 +189,23 @@ export function WorkspacesSheet({
             </HStack>
             <List modifiers={[listStyle("plain")]}>
               <Section>
-                {entries.map((entry) =>
-                  entry.kind === "workspace" ? (
-                    sheetRow(entry.row)
-                  ) : (
-                    <DisclosureGroup
-                      key={`group/${entry.id}`}
-                      isExpanded={expanded(entry.id)}
-                      onIsExpandedChange={(open) => toggle(entry.id, open)}
-                    >
-                      <DisclosureGroup.Label>
-                        <GroupLabel name={entry.name} members={entry.rows.length} />
-                      </DisclosureGroup.Label>
-                      {entry.rows.map(sheetRow)}
-                    </DisclosureGroup>
-                  ),
-                )}
+                {shown.map((row) => (
+                  <SheetRow
+                    key={row.key}
+                    row={row}
+                    checked={row.key === selected}
+                    commands={rowCommands(
+                      row,
+                      alerts.handlers,
+                      alerts.underway.get(row.key) ?? null,
+                    )}
+                    onMenu={close}
+                    onPick={() => {
+                      close();
+                      session.switchTo(row);
+                    }}
+                  />
+                ))}
               </Section>
             </List>
           </VStack>,
@@ -318,31 +278,29 @@ function SearchField({
 }
 
 /**
- * The Workspace's name with its Machine at the end, over its Worktree's branch or its directory,
- * and the Machine's state while it is not connected. The one on screen is checked.
+ * The Workspace's name with its Machine at the end, over its directory, and the Machine's state
+ * while it is not connected. The one on screen is checked.
  */
 function SheetRow({
   row,
   checked,
   commands,
-  detail,
-  worktrees,
   onMenu,
   onPick,
 }: {
   row: WorkspaceRow;
   checked: boolean;
   commands: ReturnType<typeof rowCommands>;
-  detail: ReturnType<typeof rowDetail>;
-  worktrees: WorktreeMenu | null;
   /** A menu action that leaves the sheet, as changing Workspace does. */
   onMenu: () => void;
   onPick: () => void;
 }) {
   const colors = useColors();
-  const { connection } = row;
+  const { connection, workspace } = row;
   const connected = connection === "connected";
-  const second = connected ? detail.text : `${detail.text} · ${connectionStateText(connection)}`;
+  const second = connected
+    ? workspace.directory
+    : `${workspace.directory} · ${connectionStateText(connection)}`;
   const button = (
     <Button onPress={onPick} modifiers={[disabled(commands.underway !== null)]}>
       <HStack spacing={8} modifiers={[foregroundStyle({ type: "color", color: colors.text })]}>
@@ -355,24 +313,16 @@ function SheetRow({
                 ...(connected ? [] : [secondary]),
               ]}
             >
-              {row.workspace.name}
+              {workspace.name}
             </Text>
             <Spacer minLength={8} />
             <Text modifiers={[font({ textStyle: "subheadline" }), secondary, lineLimit(1)]}>
               {row.machineName}
             </Text>
           </HStack>
-          <HStack spacing={4}>
-            {detail.kind === "worktree" && (
-              <Image
-                systemName="arrow.triangle.branch"
-                modifiers={[font({ textStyle: "caption" }), secondary, accessibilityHidden()]}
-              />
-            )}
-            <Text modifiers={[font({ textStyle: "subheadline" }), secondary, lineLimit(1)]}>
-              {second}
-            </Text>
-          </HStack>
+          <Text modifiers={[font({ textStyle: "subheadline" }), secondary, lineLimit(1)]}>
+            {second}
+          </Text>
         </VStack>
         <Image
           systemName="checkmark"
@@ -399,20 +349,6 @@ function SheetRow({
           checked ? commands.newTab : leaving(commands.newTab),
         )}
         {menuItem(text.renameWorkspace, "pencil", commands.rename)}
-        {worktrees !== null && <Divider />}
-        {worktrees !== null &&
-          menuItem(
-            text.newWorktree,
-            "arrow.triangle.branch",
-            checked ? worktrees.newWorktree : leaving(worktrees.newWorktree),
-          )}
-        {worktrees !== null &&
-          menuItem(
-            text.removeWorktree,
-            "trash",
-            checked ? worktrees.removeWorktree : leaving(worktrees.removeWorktree),
-            true,
-          )}
         <Divider />
         {menuItem(text.killWorkspace, "xmark", commands.kill, true)}
       </ContextMenu.Items>

@@ -24,9 +24,6 @@ const workspace: Workspace = {
   directory: "~/api",
   terminalSessions: 2,
   tabs: [],
-  worktree: null,
-  group: null,
-  missing: null,
 };
 const machine = { id: "mac", name: "Mac" };
 const connected: WorkspaceSession["view"] = { kind: "tabs", machine, workspace };

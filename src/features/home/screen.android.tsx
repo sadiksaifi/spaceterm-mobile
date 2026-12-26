@@ -4,7 +4,6 @@ import { Stack } from "expo-router";
 import { useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { RemovalDialogs } from "@/features/workspace/components/android/removal-dialogs";
 import { useColors } from "@/shared/theme/colors";
 import { SnackbarSlot, useSnackbar } from "@/shared/ui/android/snackbar";
 import { ScreenHost } from "@/shared/ui/android/screen-host";
@@ -26,7 +25,7 @@ const LIST_MARGIN = 16;
 /** The snackbar sits above New Workspace: the button's margin, its height, and a gap. */
 const ABOVE_BUTTON = 16 + 56 + 16;
 
-export default function HomeScreen({ snapshot, removal, ...actions }: HomeScreenProps) {
+export default function HomeScreen({ snapshot, ...actions }: HomeScreenProps) {
   const view = homeView(snapshot);
   const controls = homeControls(view, actions);
   const alerts = useRowAlerts(actions, snapshot);
@@ -85,7 +84,6 @@ export default function HomeScreen({ snapshot, removal, ...actions }: HomeScreen
           {/* These come and go, so they follow the snackbar; it sits clear of the button. */}
           {controls.newWorkspace && <NewWorkspaceButton control={controls.newWorkspace} />}
           <RowAlertsView alerts={alerts} />
-          {alerts.alert === null && <RemovalDialogs removal={removal} machine="" retry={false} />}
         </Box>
       </ScreenHost>
     </>

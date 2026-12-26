@@ -1,9 +1,8 @@
 import type { MockMachine } from "./mock";
-import type { Group, Pane, Tab, Worktree } from "./model";
+import type { Pane, Tab } from "./model";
 
 const MAC_HOME = "/Users/you";
 const LINUX_HOME = "/home/you";
-const MOBILE = `${MAC_HOME}/Projects/spaceterm-mobile`;
 
 /** A Pane as the mockups draw it: idle unless `running`. */
 function pane(id: string, name: string, place: Partial<Pane> = {}): Pane {
@@ -21,14 +20,6 @@ function pane(id: string, name: string, place: Partial<Pane> = {}): Pane {
 function tab(id: string, panes: Pane[]): Tab {
   return { id, name: panes[0].name, panes };
 }
-
-/** A Worktree of the repository whose Main Worktree is `root`. */
-function worktree(root: string, path: string, name: string): Worktree {
-  return { root, path, name, main: path === root };
-}
-
-/** As SpaceTerm Core names the Group it opens for a repository's Worktrees. */
-const MOBILE_GROUP: Group = { id: "g-mobile", name: "spaceterm-mobile", namedAt: 1 };
 
 export const macbook: MockMachine = {
   id: "macbook-pro",
@@ -55,25 +46,11 @@ export const macbook: MockMachine = {
     "/var/root": "unavailable",
     "/var/tmp": [],
   },
-  branches: {
-    [`${MAC_HOME}/Projects/accesskit`]: "main",
-    [`${MAC_HOME}/Projects/spaceterm-desktop`]: "fix/sidebar",
-    [`${MAC_HOME}/Projects/spaceterm-mobile`]: "main",
-    [`${MAC_HOME}/Projects/zed`]: "main",
-  },
-  git: {
-    [MOBILE]: {
-      local: ["main", "feat/pairing", "feat/home", "fix/scroll"],
-      remote: ["origin/main", "origin/feat/pairing", "origin/feat/themes", "origin/fix/scroll"],
-    },
-  },
-  worktreeTemplate: "~/Projects/{repository}-{branch}",
   workspaces: [
     {
       id: "w-mobile",
       name: "spaceterm-mobile",
       directory: "~/Projects/spaceterm-mobile",
-      branch: "main",
       terminalSessions: 14,
       // The mockups' example: Claude Code, a Tab of three Panes, and an idle shell. Between them,
       // SpaceTerm Desktop's split from its screenshots, wider than a phone, and a column of Panes
@@ -100,38 +77,25 @@ export const macbook: MockMachine = {
         ]),
         tab("t-zsh", [pane("p-zsh", "zsh")]),
       ],
-      worktree: worktree(MOBILE, MOBILE, "main"),
-      group: MOBILE_GROUP,
-      missing: null,
     },
     {
       id: "w-mobile-pairing",
       name: "spaceterm-mobile",
       directory: "~/Projects/spaceterm-mobile-feat-pairing",
-      branch: "feat/pairing",
       terminalSessions: 1,
       tabs: [tab("t-pairing", [pane("p-pairing", "zsh")])],
-      worktree: worktree(MOBILE, `${MOBILE}-feat-pairing`, "feat/pairing"),
-      group: MOBILE_GROUP,
-      missing: null,
     },
     {
       id: "w-mobile-scroll",
       name: "spaceterm-mobile",
       directory: "~/Projects/spaceterm-mobile-fix-scroll",
-      branch: "fix/scroll",
       terminalSessions: 1,
       tabs: [tab("t-scroll", [pane("p-scroll", "zsh")])],
-      // Removed with Git outside SpaceTerm, so the Machine lists it as missing.
-      worktree: worktree(MOBILE, `${MOBILE}-fix-scroll`, "fix/scroll"),
-      group: MOBILE_GROUP,
-      missing: "worktree",
     },
     {
       id: "w-desktop",
       name: "spaceterm-desktop",
       directory: "~/Projects/spaceterm-desktop",
-      branch: "fix/sidebar",
       terminalSessions: 3,
       tabs: [
         tab("t-cargo", [
@@ -140,13 +104,6 @@ export const macbook: MockMachine = {
           pane("p-nvim", "nvim", { source: "p-desktop-zsh", side: "down" }),
         ]),
       ],
-      worktree: worktree(
-        `${MAC_HOME}/Projects/spaceterm-desktop`,
-        `${MAC_HOME}/Projects/spaceterm-desktop`,
-        "fix/sidebar",
-      ),
-      group: null,
-      missing: null,
     },
   ],
 };
@@ -168,24 +125,16 @@ const buildServer: MockMachine = {
     "/var": ["log"],
     "/var/log": [],
   },
-  branches: {
-    [`${LINUX_HOME}/srv/api`]: "main",
-    [`${LINUX_HOME}/srv/worker`]: "main",
-  },
   workspaces: [
     {
       id: "w-api",
       name: "api",
       directory: "~/srv/api",
-      branch: "main",
       terminalSessions: 2,
       tabs: [
         tab("t-api", [pane("p-api", "go run ./cmd/api", { running: true })]),
         tab("t-api-zsh", [pane("p-api-zsh", "zsh")]),
       ],
-      worktree: worktree(`${LINUX_HOME}/srv/api`, `${LINUX_HOME}/srv/api`, "main"),
-      group: null,
-      missing: null,
     },
     {
       id: "w-logs",
@@ -193,9 +142,6 @@ const buildServer: MockMachine = {
       directory: "/var/log",
       terminalSessions: 1,
       tabs: [tab("t-logs", [pane("p-logs", "zsh")])],
-      worktree: null,
-      group: null,
-      missing: null,
     },
   ],
 };
@@ -213,9 +159,6 @@ const homeServer: MockMachine = {
       directory: "~/homelab",
       terminalSessions: 1,
       tabs: [tab("t-homelab", [pane("p-homelab", "zsh")])],
-      worktree: null,
-      group: null,
-      missing: null,
     },
   ],
 };

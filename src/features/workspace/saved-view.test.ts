@@ -95,7 +95,7 @@ describe("settledView", () => {
     });
   });
 
-  it("saves the Tab shown in place of one of another Worktree", () => {
+  it("saves the Tab shown in place of one that is gone", () => {
     const saved = { tab: "t3", zoom: {} };
 
     expect(settledView(saved, shownView(saved, [one, split]), tabs)).toEqual({
@@ -184,9 +184,6 @@ describe("stillListed", () => {
         directory: "~",
         terminalSessions: 0,
         tabs: [],
-        worktree: null,
-        group: null,
-        missing: null,
       })),
     }) as Machine;
 

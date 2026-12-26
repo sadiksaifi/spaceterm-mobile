@@ -1,22 +1,13 @@
 import type { SessionEnded } from "@/modules/terminal";
-import type {
-  PaneProgress,
-  PaneScreen,
-  Workspace,
-  WorktreeRemovalFailure,
-} from "@/shared/machines/model";
+import type { PaneProgress, PaneScreen } from "@/shared/machines/model";
 import { cased } from "@/shared/text";
 
 import type { TerminalCover } from "./terminal-state";
-import type { RemovalAlert } from "./use-remove-worktree";
 import type { TabAlert, TabFailure } from "./use-tab-commands";
 
 export const text = {
   back: "Back",
   more: cased("More", "More options"),
-  newWorktree: "New Worktree",
-  removeWorktree: "Remove Worktree",
-  ok: "OK",
   renameWorkspace: "Rename Workspace",
   killWorkspace: "Kill Workspace",
   newTab: "New Tab",
@@ -158,12 +149,9 @@ export function spokenSession(screen: PaneScreen | undefined): string | undefine
 
 /**
  * What a Pane's page says in place of its terminal, and its action: why the Pane has no shell, or
- * that its terminal is connecting. `missing` is what of the Workspace's directory is gone.
+ * that its terminal is connecting.
  */
-export function coverText(
-  cover: TerminalCover,
-  missing: Workspace["missing"],
-): { title: string; body?: string; action: string } {
+export function coverText(cover: TerminalCover): { title: string; body?: string; action: string } {
   switch (cover.kind) {
     case "ended":
       return {
@@ -172,17 +160,11 @@ export function coverText(
         action: "Start Terminal Session",
       };
     case "directory-unavailable":
-      return missing === "worktree"
-        ? {
-            title: cased("Worktree Missing", "Worktree missing"),
-            body: `Restore it with Git and choose ${text.tryAgain}.`,
-            action: text.tryAgain,
-          }
-        : {
-            title: cased("Directory Unavailable", "Directory unavailable"),
-            body: `Restore access and choose ${text.tryAgain}.`,
-            action: text.tryAgain,
-          };
+      return {
+        title: cased("Directory Unavailable", "Directory unavailable"),
+        body: `Restore access and choose ${text.tryAgain}.`,
+        action: text.tryAgain,
+      };
     case "connecting":
       return { title: cover.again ? "Reconnecting…" : "Connecting…", action: text.tryAgain };
   }
@@ -245,98 +227,4 @@ export function failureText(failure: TabFailure): string {
     case "new-pane":
       return cased("Couldn’t Open a New Pane", "Couldn’t open a new Pane");
   }
-}
-
-/**
- * Remove Worktree's alert: what it deletes on `machine` and what it kills, to confirm, or why
- * nothing was removed. `action` is the confirming button's, absent on a failure that leaves
- * nothing to do; `destructive` when it removes.
- */
-export function removalAlertText(
-  alert: RemovalAlert,
-  machine: string,
-  /** Whether the alert can try again: not on Home, once the Workspace that asked is gone. */
-  retry = true,
-): { title: string; body: string; action?: string; destructive?: boolean } {
-  if (alert.kind === "confirm") {
-    const { worktree, changes, submodules, workspaces, sessions } = alert.review;
-    const deleted =
-      changes && submodules
-        ? ", including uncommitted changes, untracked files, and submodule directories."
-        : changes
-          ? ", including uncommitted changes and untracked files."
-          : submodules
-            ? ", including submodule directories."
-            : ".";
-    const closed =
-      workspaces === 0
-        ? ""
-        : ` Kills ${count(workspaces, "Workspace")} in it.` +
-          (sessions === 0 ? "" : ` Ends ${count(sessions, "Terminal Session")}.`);
-    return {
-      title: cased(`Remove Worktree “${worktree.name}”?`, `Remove Worktree ${worktree.name}?`),
-      body: `Deletes its directory on “${machine}”${deleted}${closed}`,
-      action: changes
-        ? cased("Remove and Discard Changes", "Remove and discard changes")
-        : "Remove",
-      destructive: true,
-    };
-  }
-  const { worktree, failure, checking } = alert;
-  // Named, as Home can show two of these in a row for different Worktrees.
-  const check = cased(`Check Worktree “${worktree.name}”`, `Check Worktree ${worktree.name}`);
-
-  if (failure === "interrupted") {
-    return {
-      title: check,
-      body: "SpaceTerm Core stopped before it confirmed the result. Check the Worktrees before trying again.",
-    };
-  }
-  if (failure === "failed") {
-    return checking
-      ? {
-          title: cased("Couldn’t Check Worktree Changes", "Couldn’t check Worktree changes"),
-          body: "Try again before removing the Worktree.",
-        }
-      : {
-          // Git deletes the checkout before its own records, so a failure may leave part of it.
-          title: check,
-          body: "The Machine didn’t finish removing it. Its Workspaces may have been killed, and Git may have deleted part of it. Check the Worktrees before trying again.",
-        };
-  }
-  if (failure === "unanswered") {
-    return retry
-      ? {
-          title: check,
-          body: "The Machine didn’t answer, so it may have removed the Worktree. Try again to find out.",
-          action: text.tryAgain,
-        }
-      : {
-          title: check,
-          body: "The Machine didn’t answer, so it may have removed the Worktree. Check the Worktrees before trying again.",
-        };
-  }
-  return {
-    title: cased(`Couldn’t Remove “${worktree.name}”`, `Couldn’t remove ${worktree.name}`),
-    body: removalFailureBody[failure],
-  };
-}
-
-/** The failures whose alert says the Worktree was not removed. */
-const removalFailureBody: Record<
-  Exclude<WorktreeRemovalFailure, "interrupted" | "unanswered" | "failed">,
-  string
-> = {
-  main: "The Main Worktree can’t be removed.",
-  locked: "Unlock the Worktree with Git before removing it.",
-  missing: "Another device or Git removed it.",
-  changed:
-    "Nothing was removed. Review the updated Worktree and Terminal Sessions before removing it.",
-  "changed-after-closing":
-    "Git kept the Worktree because it changed after its Workspaces were killed. Review it before removing it.",
-};
-
-/** `1 Tab`, `2 Tabs`. */
-function count(n: number, noun: string): string {
-  return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }

@@ -29,7 +29,7 @@ describe("sessionText", () => {
 
   it("says what ended a Terminal Session where the Machine says, as the Pane's page does", () => {
     const ended = (cause: SessionEnded) => {
-      const page = coverText({ kind: "ended", cause, starting: false }, null);
+      const page = coverText({ kind: "ended", cause, starting: false });
       expect(sessionText({ session: "ended", cause })).toEqual([page.title, page.body]);
       return sessionText({ session: "ended", cause })?.[1];
     };

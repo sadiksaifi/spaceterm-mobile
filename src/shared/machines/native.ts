@@ -45,11 +45,6 @@ export type NativeMachines = Pick<
   | "moveTab"
   | "close"
   | "panePreviewWindows"
-  | "worktreeContext"
-  | "worktreeLocation"
-  | "createWorktree"
-  | "checkWorktreeRemoval"
-  | "removeWorktree"
   | "directoryHome"
   | "listDirectory"
   | "createWorkspace"
@@ -65,8 +60,8 @@ const LIST_WAIT = 30_000;
 
 /**
  * The client for the Machines this device has paired through libspaceterm. Pairing, Saved
- * Connections, connecting, the Workspace list with its Tabs and Worktrees, the commands on them,
- * and New Workspace are real. Restarting SpaceTerm Core fails until libspaceterm is wired for it.
+ * Connections, connecting, the Workspace list with its Tabs, the commands on them, and New
+ * Workspace are real. Restarting SpaceTerm Core fails until libspaceterm is wired for it.
  */
 export function createNativeClient(
   native: NativeMachines,
@@ -149,9 +144,8 @@ export function createNativeClient(
     unlisted.delete(id);
   }
 
-  function toWorkspace({ branch, seen, tabs, ...listed }: NativeWorkspace): Workspace {
-    const workspace: Workspace = { ...listed, revision: seen, tabs: tabs.map(toTab) };
-    return branch === null ? workspace : { ...workspace, branch };
+  function toWorkspace({ seen, tabs, ...listed }: NativeWorkspace): Workspace {
+    return { ...listed, revision: seen, tabs: tabs.map(toTab) };
   }
 
   function toTab({ seen, panes, ...tab }: NativeTab): Tab {
@@ -268,40 +262,7 @@ export function createNativeClient(
       const previews = await native
         .panePreviewWindows(machineId, [...asks], columns, rows)
         .catch(() => []);
-      if (previews === null) return "unsupported";
       return Object.fromEntries(previews.map((preview) => [preview.pane, paneRead(preview)]));
-    },
-    worktreeContext: (machineId, { root }) => native.worktreeContext(machineId, root),
-    worktreeLocation: ({ template, home, root }, branch) =>
-      native.worktreeLocation(template, home, root, branch),
-    createWorktree: (machineId, { id }, { root, home }, { branch, location }) => {
-      const [kind, name, base] =
-        branch.kind === "new"
-          ? ([branch.baseIsRemote ? "new-from-remote" : "new", branch.name, branch.base] as const)
-          : branch.kind === "existing"
-            ? (["existing", branch.name, ""] as const)
-            : (["remote", branch.name, branch.remote] as const);
-      return native.createWorktree(machineId, id, root, home, location, kind, name, base);
-    },
-    checkWorktreeRemoval: async (machineId, worktree) => {
-      const check = await native.checkWorktreeRemoval(machineId, worktree.root, worktree.path);
-      if (check.kind !== "review") return check;
-      const { boot, confirmation, changes, submodules, workspaces, sessions } = check;
-      return {
-        kind: "review",
-        review: {
-          worktree,
-          changes,
-          submodules,
-          workspaces,
-          sessions,
-          confirmation: `${boot}/${confirmation}`,
-        },
-      };
-    },
-    removeWorktree: (machineId, { worktree, confirmation }) => {
-      const [boot = "", check = ""] = confirmation.split("/");
-      return native.removeWorktree(machineId, worktree.root, worktree.path, boot, check);
     },
     restartCore: async () => ({ kind: "failed" }),
     disconnect: (machineId) => {

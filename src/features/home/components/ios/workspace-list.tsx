@@ -1,5 +1,10 @@
 import { List, Section } from "@expo/ui/swift-ui";
-import { listStyle, refreshable, scrollDismissesKeyboard } from "@expo/ui/swift-ui/modifiers";
+import {
+  listSectionMargins,
+  listStyle,
+  refreshable,
+  scrollDismissesKeyboard,
+} from "@expo/ui/swift-ui/modifiers";
 
 import { rowCommands, type HomeActions, type RowCommand, type RowHandlers } from "../../actions";
 import type { WorkspaceRow } from "../../model";
@@ -28,7 +33,8 @@ export function WorkspaceList({
         ...(onRefresh === undefined ? [] : [refreshable(onRefresh)]),
       ]}
     >
-      <Section>
+      {/* The list's own top margin is made for a small title, and leaves a gap under a large one. */}
+      <Section modifiers={[listSectionMargins({ edges: "top", length: 8 })]}>
         {rows.map((row) => (
           <WorkspaceRowView
             key={row.key}
